@@ -23,9 +23,11 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.messaging.MessageHeaders;
+import org.springframework.util.NumberUtils;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
@@ -70,7 +72,8 @@ class SnsAwareSqsHeaderMapperTests {
 				  "MessageAttributes": {
 				    "stringAttribute": { "Type": "String", "Value": "myString" },
 				    "numberAttribute": { "Type": "Number.java.lang.Integer", "Value": "10" },
-				    "binaryAttribute": { "Type": "Binary", "Value": "bXlCaW5hcnk=" }
+				    "binaryAttribute": { "Type": "Binary", "Value": "bXlCaW5hcnk=" },
+				    "stringArrayAttribute": { "Type": "String.Array", "Value": "[\\"a\\", \\"b\\"]" }
 				  }
 				}
 				""").messageId(UUID.randomUUID().toString()).build();
@@ -80,11 +83,40 @@ class SnsAwareSqsHeaderMapperTests {
 		assertThat(headers.get("stringAttribute")).isEqualTo("myString");
 		assertThat(headers.get("numberAttribute")).isEqualTo(10);
 		assertThat(headers.get("binaryAttribute")).isEqualTo(SdkBytes.fromUtf8String("myBinary"));
+		assertThat(headers.get("stringArrayAttribute")).isEqualTo("[\"a\", \"b\"]");
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@CsvSource({ "Number, java.math.BigDecimal", "Number.java.lang.Byte, java.lang.Byte",
+			"Number.java.lang.Short, java.lang.Short", "Number.java.lang.Integer, java.lang.Integer",
+			"Number.java.lang.Long, java.lang.Long", "Number.java.lang.Float, java.lang.Float",
+			"Number.java.lang.Double, java.lang.Double", "Number.java.math.BigInteger, java.math.BigInteger",
+			"Number.java.math.BigDecimal, java.math.BigDecimal", "Number.byte, java.lang.Byte",
+			"Number.short, java.lang.Short", "Number.int, java.lang.Integer", "Number.long, java.lang.Long",
+			"Number.float, java.lang.Float", "Number.double, java.lang.Double", "Number.Int, java.lang.Integer",
+			"Number.java.lang.Number, java.math.BigDecimal" })
+	void shouldMapNumberAttributeToStandardNumberType(String dataType, Class<? extends Number> expectedType) {
+		SnsAwareSqsHeaderMapper mapper = new SnsAwareSqsHeaderMapper(new JsonMapper());
+		Message message = Message.builder().messageId(UUID.randomUUID().toString()).body("""
+				{
+				  "Type": "Notification",
+				  "Message": "payload",
+				  "MessageAttributes": {
+				    "numberAttribute": { "Type": "%s", "Value": "10" }
+				  }
+				}
+				""".formatted(dataType)).build();
+
+		MessageHeaders headers = mapper.toHeaders(message);
+
+		assertThat(headers.get("numberAttribute")).isEqualTo(NumberUtils.parseNumber("10", expectedType));
 	}
 
 	@ParameterizedTest(name = "{0}")
 	@ValueSource(strings = { "{\"Type\":\"Number.com.example.Missing\",\"Value\":\"10\"}",
-			"{\"Type\":\"String\",\"Value\":null}", "{\"Type\":\"Binary\",\"Value\":\"!\"}", "false", "null" })
+			"{\"Type\":\"Number.java.util.concurrent.atomic.AtomicInteger\",\"Value\":\"10\"}",
+			"{\"Type\":\"Number.java.lang.Long\",\"Value\":\"notANumber\"}", "{\"Type\":\"String\",\"Value\":null}",
+			"{\"Type\":\"Binary\",\"Value\":\"!\"}", "false", "null" })
 	void shouldSkipOnlyInvalidSnsMessageAttribute(String invalidAttribute) {
 		SnsAwareSqsHeaderMapper mapper = new SnsAwareSqsHeaderMapper(new JsonMapper());
 		Message message = Message.builder().messageId(UUID.randomUUID().toString()).body("""

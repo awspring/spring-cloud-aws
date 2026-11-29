@@ -18,13 +18,14 @@ package io.awspring.cloud.sqs.support.converter;
 import io.awspring.cloud.sqs.support.converter.SnsNotification.MessageAttribute;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.messaging.MessageHeaders;
-import org.springframework.messaging.MessagingException;
 import org.springframework.util.Assert;
+import org.springframework.util.NumberUtils;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.sqs.model.Message;
 import tools.jackson.core.JacksonException;
@@ -32,17 +33,19 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Opt-in {@link SqsHeaderMapper} that maps attributes from SNS notification envelopes. Existing SQS and additional
- * headers take precedence over SNS attributes. Configure this mapper through
+ * Opt-in {@link SqsHeaderMapper} that maps attributes from SNS notification envelopes. Native SQS message attributes
+ * and additional headers take precedence over SNS attributes with the same name. Configure this mapper through
  * {@link AbstractMessagingMessageConverter#setHeaderMapper(HeaderMapper)} for queues receiving SNS notifications
- * without raw message delivery.
+ * without raw message delivery. Requires Jackson 3.
  *
  * @author WooSeong Kim
- * @since 4.1.0
+ * @since 4.3.0
  */
 public class SnsAwareSqsHeaderMapper extends SqsHeaderMapper {
 
 	private static final Logger logger = LoggerFactory.getLogger(SnsAwareSqsHeaderMapper.class);
+
+	private static final Map<String, Class<? extends Number>> NUMBER_TYPES = createNumberTypes();
 
 	private final JsonMapper jsonMapper;
 
@@ -93,7 +96,7 @@ public class SnsAwareSqsHeaderMapper extends SqsHeaderMapper {
 				MessageAttribute attribute = jsonMapper.convertValue(entry.getValue(), MessageAttribute.class);
 				headers.put(entry.getKey(), getValue(attribute));
 			}
-			catch (JacksonException | IllegalArgumentException | ClassCastException | MessagingException e) {
+			catch (JacksonException | IllegalArgumentException e) {
 				logger.warn("Skipping invalid SNS message attribute '{}' for message {} ({})", entry.getKey(),
 						source.messageId(), e.getClass().getSimpleName());
 			}
@@ -115,10 +118,35 @@ public class SnsAwareSqsHeaderMapper extends SqsHeaderMapper {
 		String baseDataType = dataType.contains(".") ? dataType.substring(0, dataType.indexOf('.')) : dataType;
 
 		return switch (baseDataType) {
-		case MessageAttributeDataTypes.NUMBER -> getNumberValue(value, dataType);
+		case MessageAttributeDataTypes.NUMBER -> parseNumber(value, dataType);
 		case MessageAttributeDataTypes.BINARY -> SdkBytes.fromByteArray(Base64.getDecoder().decode(value));
 		default -> value;
 		};
+	}
+
+	private Number parseNumber(String value, String dataType) {
+		if (MessageAttributeDataTypes.NUMBER.equals(dataType)) {
+			return NumberUtils.parseNumber(value, Number.class);
+		}
+		String javaType = dataType.substring(MessageAttributeDataTypes.NUMBER.length() + 1);
+		Class<? extends Number> numberType = NUMBER_TYPES.getOrDefault(javaType,
+				NUMBER_TYPES.get(javaType.toLowerCase(Locale.ROOT)));
+		Assert.isTrue(numberType != null, () -> "Unsupported number type: " + javaType);
+		return NumberUtils.parseNumber(value, numberType);
+	}
+
+	private static Map<String, Class<? extends Number>> createNumberTypes() {
+		Map<String, Class<? extends Number>> numberTypes = new HashMap<>();
+		NumberUtils.STANDARD_NUMBER_TYPES
+				.forEach(type -> numberTypes.put(type.getName(), type.asSubclass(Number.class)));
+		numberTypes.put(Number.class.getName(), Number.class);
+		numberTypes.put(byte.class.getName(), Byte.class);
+		numberTypes.put(short.class.getName(), Short.class);
+		numberTypes.put(int.class.getName(), Integer.class);
+		numberTypes.put(long.class.getName(), Long.class);
+		numberTypes.put(float.class.getName(), Float.class);
+		numberTypes.put(double.class.getName(), Double.class);
+		return Map.copyOf(numberTypes);
 	}
 
 }

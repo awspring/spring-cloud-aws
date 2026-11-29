@@ -20,6 +20,7 @@ import static io.awspring.cloud.sqs.integration.SnsNotificationIntegrationTests.
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.awspring.cloud.sqs.annotation.SnsNotificationMessage;
 import io.awspring.cloud.sqs.annotation.SqsListener;
 import io.awspring.cloud.sqs.config.SqsBootstrapConfiguration;
 import io.awspring.cloud.sqs.config.SqsListenerConfigurer;
@@ -267,6 +268,7 @@ class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
 		assertThat(latchContainer.snsAttributeHeaders.get(60, TimeUnit.SECONDS))
 				.containsEntry("stringAttribute", "snsValue").containsEntry("numberAttribute", BigDecimal.TEN)
 				.containsEntry("binaryAttribute", SdkBytes.fromUtf8String("myBinary"));
+		assertThat(latchContainer.snsAttributeMessage.get(60, TimeUnit.SECONDS)).isEqualTo("test-message");
 	}
 
 	static class SnsNotificationListener {
@@ -302,7 +304,8 @@ class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
 		}
 
 		@SqsListener(value = SNS_NOTIFICATION_HEADERS_QUEUE_NAME, factory = "snsSqsListenerContainerFactory")
-		public void listenHeaders(@Headers Map<String, Object> headers) {
+		public void listenHeaders(@SnsNotificationMessage String message, @Headers Map<String, Object> headers) {
+			latchContainer.snsAttributeMessage.complete(message);
 			latchContainer.snsAttributeHeaders.complete(headers);
 		}
 	}
@@ -315,6 +318,7 @@ class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
 		public final CountDownLatch requiredFieldsLatch = new CountDownLatch(1);
 		public final CountDownLatch allFieldsLatch = new CountDownLatch(1);
 		private final CompletableFuture<Map<String, Object>> snsAttributeHeaders = new CompletableFuture<>();
+		private final CompletableFuture<String> snsAttributeMessage = new CompletableFuture<>();
 
 		// Keep the notification storage by message ID for verification
 		private final ConcurrentHashMap<String, SnsNotification<?>> receivedSnsNotifications = new ConcurrentHashMap<>();

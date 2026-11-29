@@ -250,13 +250,7 @@ public class SqsHeaderMapper implements ContextAwareHeaderMapper<Message> {
 				callback -> accessor.setHeader(MessagingHeaders.ACKNOWLEDGMENT_CALLBACK_HEADER, callback));
 	}
 
-	/**
-	 * Convert a numeric message attribute to its corresponding Java value.
-	 * @param attributeValue the attribute value.
-	 * @param attributeType the SNS or SQS attribute data type.
-	 * @return the converted number.
-	 */
-	protected Object getNumberValue(String attributeValue, String attributeType) {
+	private Object getNumberValue(String attributeValue, String attributeType) {
 		try {
 			return NumberParser.parseNumber(attributeValue, attributeType);
 		}
