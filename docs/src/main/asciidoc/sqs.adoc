@@ -2473,6 +2473,27 @@ When virtual threads are detected, the framework automatically:
 * Skips the `MessageExecutionThreadFactory` requirement
 * Detects when a `CompletableFuture` completes on a platform thread and hops back to a virtual thread before continuing execution
 
+Since 4.3.0, with Spring Boot, setting `spring.threads.virtual.enabled=true` on JDK 21 or later configures the auto-configured `SqsMessageListenerContainerFactory` with virtual thread executors for both `componentsTaskExecutor` and `acknowledgementResultTaskExecutor`:
+
+[source,properties]
+----
+spring.threads.virtual.enabled=true
+----
+
+On JDK versions earlier than 21, the containers use their default platform thread executors.
+
+The two executors are shared by all containers created by the auto-configured factory.
+With platform threads, listener threads and acknowledgement callback threads are named `<container-id>-N`.
+With virtual threads, listener threads are named `sqs-listener-N` and acknowledgement callback threads are named `sqs-ack-N`.
+`maxConcurrentMessages` keeps its configured value, which can be set through `spring.cloud.aws.sqs.listener.max-concurrent-messages`.
+
+IMPORTANT: Applications that already set `spring.threads.virtual.enabled=true` on JDK 21 or later have the listeners of the auto-configured factory moved from platform threads to virtual threads when upgrading to 4.3.0.
+To keep platform threads for SQS listeners, set `spring.cloud.aws.sqs.listener.virtual-threads-enabled=false`.
+This property defaults to `true`. Virtual threads are used when both it and `spring.threads.virtual.enabled` are `true`.
+
+The property applies only to the auto-configured factory.
+A `SqsMessageListenerContainerFactory` bean declared by the application and containers created manually keep their own executor configuration, and can be configured with a virtual thread executor as shown above.
+
 Virtual threads allow higher `maxConcurrentMessages` values compared to platform threads, since each virtual thread has minimal memory overhead. This is particularly beneficial for I/O-bound workloads where listeners spend time waiting on databases, HTTP calls, or other services.
 
 === Client customization
