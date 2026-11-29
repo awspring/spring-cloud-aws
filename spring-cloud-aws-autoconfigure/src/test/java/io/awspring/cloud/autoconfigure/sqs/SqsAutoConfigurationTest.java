@@ -17,12 +17,16 @@ package io.awspring.cloud.autoconfigure.sqs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.InstanceOfAssertFactories.type;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
+import io.awspring.cloud.sqs.annotation.SqsListener;
 import io.awspring.cloud.sqs.config.EndpointRegistrar;
 import io.awspring.cloud.sqs.config.SqsBootstrapConfiguration;
 import io.awspring.cloud.sqs.config.SqsMessageListenerContainerFactory;
@@ -43,7 +47,11 @@ import io.micrometer.observation.ObservationRegistry;
 import io.micrometer.observation.tck.TestObservationRegistry;
 import java.net.URI;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledForJreRange;
 import org.junit.jupiter.api.condition.JRE;
@@ -58,7 +66,14 @@ import org.springframework.messaging.converter.CompositeMessageConverter;
 import org.springframework.messaging.converter.JacksonJsonMessageConverter;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageBatchRequest;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageBatchResponse;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageBatchResultEntry;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesRequest;
+import software.amazon.awssdk.services.sqs.model.GetQueueAttributesResponse;
 import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
+import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -224,6 +239,8 @@ class SqsAutoConfigurationTest {
 						assertThat(options.getMaxMessagesPerPoll()).isEqualTo(10);
 						assertThat(options.getPollTimeout()).isEqualTo(Duration.ofSeconds(10));
 						assertThat(options.getMaxDelayBetweenPolls()).isEqualTo(Duration.ofSeconds(10));
+						assertThat(options.getComponentsTaskExecutor()).isNull();
+						assertThat(options.getAcknowledgementResultTaskExecutor()).isNull();
 					}).extracting("messageConverter").asInstanceOf(type(SqsMessagingMessageConverter.class))
 					.extracting("payloadMessageConverter").asInstanceOf(type(CompositeMessageConverter.class))
 					.extracting(CompositeMessageConverter::getConverters)
@@ -487,6 +504,25 @@ class SqsAutoConfigurationTest {
 		});
 	}
 
+	@Test
+	@EnabledForJreRange(min = JRE.JAVA_21)
+	void withVirtualThreadsEnabledRunsListenerAndAcknowledgementCallbackOnVirtualThreads() {
+		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled=true")
+				.withUserConfiguration(VirtualThreadsListenerConfiguration.class).run(context -> {
+					assertThat(context).hasNotFailed();
+					VirtualThreadsListener listener = context.getBean(VirtualThreadsListener.class);
+					assertThat(listener.listenerThread).succeedsWithin(Duration.ofSeconds(10)).satisfies(thread -> {
+						assertThat(isVirtualThread(thread)).isTrue();
+						assertThat(thread.getName()).startsWith("sqs-listener-");
+					});
+					assertThat(listener.acknowledgementCallbackThread).succeedsWithin(Duration.ofSeconds(10))
+							.satisfies(thread -> {
+								assertThat(isVirtualThread(thread)).isTrue();
+								assertThat(thread.getName()).startsWith("sqs-ack-");
+							});
+				});
+	}
+
 	private static boolean isVirtualThread(Thread thread) {
 		try {
 			return (boolean) Thread.class.getMethod("isVirtual").invoke(thread);
@@ -522,6 +558,64 @@ class SqsAutoConfigurationTest {
 						assertThat(options).extracting("acknowledgementResultTaskExecutor").isNull();
 					});
 		});
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class VirtualThreadsListenerConfiguration {
+
+		@Bean
+		VirtualThreadsListener virtualThreadsListener() {
+			return new VirtualThreadsListener();
+		}
+
+		@Bean
+		AcknowledgementResultCallback<Object> acknowledgementResultCallback(VirtualThreadsListener listener) {
+			return new AcknowledgementResultCallback<>() {
+				@Override
+				public void onSuccess(Collection<org.springframework.messaging.Message<Object>> messages) {
+					listener.acknowledgementCallbackThread.complete(Thread.currentThread());
+				}
+			};
+		}
+
+		@Bean
+		SqsAsyncClient sqsAsyncClient() {
+			SqsAsyncClient client = mock(SqsAsyncClient.class);
+			when(client.getQueueAttributes(any(GetQueueAttributesRequest.class)))
+					.thenReturn(CompletableFuture.completedFuture(GetQueueAttributesResponse.builder().build()));
+			when(client.receiveMessage(any(ReceiveMessageRequest.class)))
+					.thenReturn(CompletableFuture.completedFuture(ReceiveMessageResponse.builder()
+							.messages(Message.builder().messageId(UUID.randomUUID().toString())
+									.receiptHandle("receipt-handle").body("payload").build())
+							.build()))
+					.thenAnswer(
+							invocation -> CompletableFuture.supplyAsync(() -> ReceiveMessageResponse.builder().build(),
+									CompletableFuture.delayedExecutor(200, TimeUnit.MILLISECONDS)));
+			when(client.deleteMessageBatch(any(DeleteMessageBatchRequest.class))).thenAnswer(invocation -> {
+				DeleteMessageBatchRequest request = invocation.getArgument(0);
+				return CompletableFuture.completedFuture(DeleteMessageBatchResponse.builder()
+						.successful(request.entries().stream()
+								.map(entry -> DeleteMessageBatchResultEntry.builder().id(entry.id()).build()).toList())
+						.build());
+			});
+			return client;
+		}
+
+	}
+
+	static class VirtualThreadsListener {
+
+		private static final String QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/000000000000/virtual-threads-queue";
+
+		final CompletableFuture<Thread> listenerThread = new CompletableFuture<>();
+
+		final CompletableFuture<Thread> acknowledgementCallbackThread = new CompletableFuture<>();
+
+		@SqsListener(queueNames = QUEUE_URL)
+		void listen(String message) {
+			this.listenerThread.complete(Thread.currentThread());
+		}
+
 	}
 
 }
