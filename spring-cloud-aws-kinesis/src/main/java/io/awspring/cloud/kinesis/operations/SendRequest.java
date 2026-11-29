@@ -68,18 +68,35 @@ public final class SendRequest {
 		this.sequenceNumberForOrdering = builder.sequenceNumberForOrdering;
 	}
 
+	/**
+	 * Create a new {@link Builder}.
+	 * @return a new builder.
+	 */
 	public static Builder builder() {
 		return new Builder();
 	}
 
+	/**
+	 * The name of the stream the record is sent to.
+	 * @return the stream name.
+	 */
 	public String streamName() {
 		return this.streamName;
 	}
 
+	/**
+	 * The partition key Kinesis hashes to pick the shard, unless an {@link #explicitHashKey() explicit hash key} is
+	 * set.
+	 * @return the partition key.
+	 */
 	public String partitionKey() {
 		return this.partitionKey;
 	}
 
+	/**
+	 * The payload to serialize: the payload set on the builder, otherwise the payload of {@link #message()}.
+	 * @return the payload.
+	 */
 	public Object payload() {
 		return this.payload;
 	}
@@ -101,16 +118,29 @@ public final class SendRequest {
 		return this.headers;
 	}
 
+	/**
+	 * The hash key that overrides the partition key hash when Kinesis picks the shard.
+	 * @return the explicit hash key, or {@code null} to use the partition key hash.
+	 */
 	@Nullable
 	public String explicitHashKey() {
 		return this.explicitHashKey;
 	}
 
+	/**
+	 * The sequence number of a previous record from the same partition key, used to keep strict ordering for
+	 * single-record sends. Ignored by batch sends, because {@code PutRecords} does not support it.
+	 * @return the sequence number for ordering, or {@code null} if not set.
+	 */
 	@Nullable
 	public String sequenceNumberForOrdering() {
 		return this.sequenceNumberForOrdering;
 	}
 
+	/**
+	 * Builder for {@link SendRequest}. The stream name, the partition key, and either a payload or a message are
+	 * required.
+	 */
 	public static final class Builder {
 
 		@Nullable
@@ -136,16 +166,32 @@ public final class SendRequest {
 		private Builder() {
 		}
 
+		/**
+		 * Set the name of the stream to send the record to. Required.
+		 * @param streamName the stream name.
+		 * @return this builder.
+		 */
 		public Builder streamName(String streamName) {
 			this.streamName = streamName;
 			return this;
 		}
 
+		/**
+		 * Set the partition key that determines the shard. Required.
+		 * @param partitionKey the partition key.
+		 * @return this builder.
+		 */
 		public Builder partitionKey(String partitionKey) {
 			this.partitionKey = partitionKey;
 			return this;
 		}
 
+		/**
+		 * Set the payload to send. When a {@link #message(Message) message} is also set, this payload replaces the
+		 * message payload and the message headers are kept.
+		 * @param payload the payload.
+		 * @return this builder.
+		 */
 		public Builder payload(Object payload) {
 			this.payload = payload;
 			return this;
@@ -185,16 +231,33 @@ public final class SendRequest {
 			return this;
 		}
 
+		/**
+		 * Set a hash key that overrides the partition key hash when Kinesis picks the shard.
+		 * @param explicitHashKey the explicit hash key, or {@code null} to use the partition key hash.
+		 * @return this builder.
+		 */
 		public Builder explicitHashKey(@Nullable String explicitHashKey) {
 			this.explicitHashKey = explicitHashKey;
 			return this;
 		}
 
+		/**
+		 * Set the sequence number of a previous record from the same partition key to keep strict ordering. Only
+		 * applies to single-record sends; batch sends ignore it.
+		 * @param sequenceNumberForOrdering the sequence number, or {@code null} for no ordering guarantee.
+		 * @return this builder.
+		 */
 		public Builder sequenceNumberForOrdering(@Nullable String sequenceNumberForOrdering) {
 			this.sequenceNumberForOrdering = sequenceNumberForOrdering;
 			return this;
 		}
 
+		/**
+		 * Build the request.
+		 * @return the request.
+		 * @throws IllegalArgumentException if the stream name or partition key is empty, or neither a payload nor a
+		 *     message is set.
+		 */
 		public SendRequest build() {
 			return new SendRequest(this);
 		}

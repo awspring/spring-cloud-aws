@@ -47,9 +47,13 @@ The `@KclListener` annotation supports the following attributes (all string-valu
 | `id` | Container id / registry key. Defaults to a generated `io.awspring.cloud.kinesis.KclListenerEndpointContainer#<n>` id.
 | `factory` | Bean name of the `KclMessageListenerContainerFactory` to use. When empty, the bean named `defaultKclListenerContainerFactory` is used (the auto-configured factory has that name), otherwise the only (or `@Primary`) factory bean. A `KclListenerConfigurer` can change the default name with `registrar.setDefaultListenerContainerFactoryBeanName(...)`.
 | `checkpointMode` | Overrides the checkpoint mode for this listener (`BATCH`, `RECORD`, `PERIODIC`, `MANUAL`). Falls back to the factory/property value when empty.
+| `checkpointInterval` | ISO-8601 duration (for example `PT30S`) after which a `PERIODIC` checkpoint is taken. Falls back to the factory/property value when empty.
+| `checkpointRecordCount` | Number of records after which a `PERIODIC` checkpoint is taken. Falls back to the factory/property value when empty.
+| `autoStartup` | `true` or `false`. Whether the container starts with the application context. Falls back to the factory/property value when empty.
 | `listenerMode` | `SINGLE_RECORD` or `BATCH`. When empty, a method with a non-header `Collection` parameter receives batches (see <<Batch listeners and replies>>).
 | `retrievalMode` | Overrides the retrieval mode for this listener (`POLLING`, `ENHANCED_FAN_OUT`). Falls back to the factory/property value when empty.
-| `initialPositionInStream` | Where to start reading a shard when no checkpoint exists yet: `TRIM_HORIZON` (oldest retained record) or `LATEST` (only records arriving after the listener starts). Overrides the factory/property value when set. Empty by default, so the factory/property value applies, which itself defaults to `TRIM_HORIZON`.
+| `initialPositionInStream` | Where to start reading a shard when no checkpoint exists yet: `TRIM_HORIZON` (oldest retained record), `LATEST` (only records arriving after the listener starts) or `AT_TIMESTAMP` (records from `initialPositionTimestamp` on). Overrides the factory/property value when set. Empty by default, so the factory/property value applies, which itself defaults to `TRIM_HORIZON`.
+| `initialPositionTimestamp` | ISO-8601 instant (for example `2026-11-01T00:00:00Z`) used with `AT_TIMESTAMP`. Falls back to the factory/property value when empty.
 | `consumerName` | The pre-registered enhanced fan-out consumer for this stream, given either as its *name* or as its *ARN* (`ENHANCED_FAN_OUT` retrieval only) — a value starting with `arn:` is resolved as an ARN, anything else as a name. When empty, a consumer derived from `applicationName` is registered or reused.
 | `leaseTableName` | DynamoDB lease table for this listener. Defaults to `applicationName`. Never share one lease table between listeners.
 | `metricsNamespace` | CloudWatch namespace for this listener's KCL metrics. Falls back to the factory/property value when empty.
@@ -58,6 +62,248 @@ The `@KclListener` annotation supports the following attributes (all string-valu
 `consumerName` and `leaseTableName` are per-stream identities rather than tuning knobs, which is why they exist only here and not under `spring.cloud.aws.kinesis.listener`: an enhanced fan-out consumer belongs to exactly one stream, and a lease table belongs to exactly one KCL application, so a single application-wide value would be wrong as soon as a second listener is added.
 
 NOTE: The reply destination is not an annotation attribute — annotate the method with `@SendTo("stream")` to forward the return value (see <<Batch listeners and replies>>).
+
+[[kcl-listener-attributes-by-example]]
+==== `@KclListener` attributes by example
+
+This section shows each attribute in use and explains when you need it.
+Only `streamNames` and `applicationName` are required. Every other attribute is optional, and leaving it empty keeps the value of the container factory, which in turn comes from the `spring.cloud.aws.kinesis.listener.*` properties (see <<Configuration>>).
+
+All attributes are strings, which has two consequences:
+
+* Enum values are parsed with `valueOf`, so they must be written exactly as the constant: `checkpointMode = "MANUAL"` works, `"manual"` fails at startup. Properties use relaxed binding, so `spring.cloud.aws.kinesis.listener.checkpoint-mode=manual` works there.
+* `checkpointInterval` is parsed with `Duration.parse` and `initialPositionTimestamp` with `Instant.parse`, so they take ISO-8601 values such as `PT30S` and `2026-11-01T00:00:00Z`. The `30s` form accepted by properties does not work in the annotation.
+
+===== `streamNames` / `value`
+
+The stream or streams to read. `value` is an alias, so the two listeners below are equivalent:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "order-processor")
+public void handle(Order order) { }
+
+@KclListener(value = "orders", applicationName = "order-processor-2")
+public void handleToo(Order order) { }
+----
+
+Each entry can be a placeholder or a SpEL expression, and an expression that returns a `String[]` or a collection expands to several streams:
+
+[source,java]
+----
+@KclListener(streamNames = "${app.kinesis.orders-stream}", applicationName = "order-processor")
+public void handle(Order order) { }
+
+@KclListener(streamNames = "#{@streamConfig.streams()}", applicationName = "fulfilment")
+public void handleAll(Order order, @Header(KinesisMessageHeaders.STREAM_NAME) String stream) { }
+----
+
+Several streams run as one KCL application with `POLLING` retrieval only. See <<Consuming several streams with one listener>> for what they share.
+
+===== `applicationName`
+
+The KCL application name. It names the DynamoDB lease table (unless `leaseTableName` is set), the default enhanced fan-out consumer and the default CloudWatch namespace.
+KCL stores the checkpoints under this name, so it decides where a listener resumes after a restart:
+
+* Keep it stable across deployments. Renaming it creates a new, empty lease table, and the listener restarts from `initialPositionInStream`.
+* Use a different name for each listener. Two listeners with the same name share leases and each one only sees part of the shards.
+* Two applications that read the same stream independently, for example billing and analytics, each get their own name, and each receives every record:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "orders-billing")
+public void bill(Order order) { }
+
+@KclListener(streamNames = "orders", applicationName = "orders-analytics")
+public void analyse(Order order) { }
+----
+
+Use a placeholder to give each environment its own tables:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "${spring.profiles.active}-order-processor")
+public void handle(Order order) { }
+----
+
+===== `id`
+
+The container id, used as the key in the listener container registry. Without it a generated id like `io.awspring.cloud.kinesis.KclListenerEndpointContainer#0` is used, which changes when listeners are added or reordered. Set an id when you look the container up, for example to start it, stop it or release a halted shard (see <<kinesis-halted-shard-release>>):
+
+[source,java]
+----
+@KclListener(id = "orders-listener", streamNames = "orders", applicationName = "order-processor")
+public void handle(Order order) { }
+----
+
+[source,java]
+----
+@Autowired
+@Qualifier(KclBeanNames.CONTAINER_REGISTRY_BEAN_NAME)
+MessageListenerContainerRegistry registry;
+
+void stopOrders() {
+    registry.getContainerById("orders-listener").stop();
+}
+----
+
+===== `factory`
+
+The name of the `KclMessageListenerContainerFactory` bean that creates the container. Use it when some listeners need different factory settings, such as another error handler, other KCL customizers or clients for another region:
+
+[source,java]
+----
+@Bean
+KclMessageListenerContainerFactory auditListenerFactory(KinesisAsyncClient kinesisClient,
+        DynamoDbAsyncClient dynamoDbClient, CloudWatchAsyncClient cloudWatchClient) {
+    KclMessageListenerContainerFactory factory =
+            new KclMessageListenerContainerFactory(kinesisClient, dynamoDbClient, cloudWatchClient);
+    factory.configure(options -> options.metricsLevel(MetricsLevel.NONE));
+    return factory;
+}
+
+@KclListener(streamNames = "audit", applicationName = "audit-processor", factory = "auditListenerFactory")
+public void handle(AuditEvent event) { }
+----
+
+When `factory` is empty, the bean named `defaultKclListenerContainerFactory` is used, which is the name of the auto-configured factory.
+
+===== `checkpointMode`, `checkpointInterval` and `checkpointRecordCount`
+
+`checkpointMode` decides when the container records progress in the lease table. After a restart or a lease move, processing resumes from the last checkpoint, so the mode trades DynamoDB writes against how many records can be delivered again. See <<Checkpoint and retrieval modes>> for each mode.
+
+[source,java]
+----
+// Default: checkpoint once per successfully processed batch.
+@KclListener(streamNames = "orders", applicationName = "orders-batch", checkpointMode = "BATCH")
+public void handle(Order order) { }
+
+// One DynamoDB write per record. Use only when reprocessing part of a batch is not acceptable.
+@KclListener(streamNames = "payments", applicationName = "payments-record", checkpointMode = "RECORD")
+public void handle(Payment payment) { }
+
+// The listener decides: nothing is checkpointed until it calls the KclCheckpointer.
+@KclListener(streamNames = "orders", applicationName = "orders-manual", checkpointMode = "MANUAL")
+public void handle(Order order, KclCheckpointer checkpointer) {
+    process(order);
+    checkpointer.checkpoint();
+}
+----
+
+`checkpointInterval` and `checkpointRecordCount` only apply to `PERIODIC`. A checkpoint is taken as soon as *either* limit is reached, so the example below checkpoints after 500 records or 10 seconds, whichever comes first. Use this for high-throughput streams where `RECORD` costs too many writes and `BATCH` checkpoints too often or too rarely:
+
+[source,java]
+----
+@KclListener(streamNames = "clicks", applicationName = "clicks-processor", checkpointMode = "PERIODIC",
+        checkpointInterval = "PT10S", checkpointRecordCount = "500")
+public void handle(ClickEvent event) { }
+----
+
+===== `autoStartup`
+
+Set `autoStartup = "false"` for a listener that should not consume on startup, for example one that waits for a feature flag or a warm-up step. Start it later through the registry, using its `id`:
+
+[source,java]
+----
+@KclListener(id = "replay", streamNames = "orders", applicationName = "orders-replay", autoStartup = "false")
+public void replay(Order order) { }
+----
+
+[source,java]
+----
+registry.getContainerById("replay").start();
+----
+
+A placeholder such as `autoStartup = "${app.replay.enabled:false}"` switches it per environment.
+
+===== `listenerMode`
+
+Usually you don't set it: a method with a `Collection` parameter that is not a `@Header` receives batches, and any other method receives one record at a time.
+
+[source,java]
+----
+// Detected as BATCH: the method receives all records the KCL delivered for a shard in one call.
+@KclListener(streamNames = "orders", applicationName = "orders-batch")
+public void handle(List<Order> orders) { }
+----
+
+Set it when detection would get it wrong. A record whose payload is a JSON array converts into a `List`, which would otherwise be detected as a batch:
+
+[source,java]
+----
+@KclListener(streamNames = "order-batches", applicationName = "order-batches-app", listenerMode = "SINGLE_RECORD")
+public void handle(List<Order> ordersInOneRecord) { }
+----
+
+`listenerMode = "BATCH"` on a method without a `Collection` parameter fails container creation.
+
+===== `retrievalMode` and `consumerName`
+
+`retrievalMode` selects how records are read. `POLLING` (the default) shares 2 MB/s of read throughput per shard with every other polling consumer of the stream. `ENHANCED_FAN_OUT` gives this listener its own 2 MB/s per shard and about 70 ms delivery latency, but is billed per consumer-shard hour and per GB read. Choose it for latency-sensitive listeners or when more than two applications read the same stream:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "orders-efo", retrievalMode = "ENHANCED_FAN_OUT")
+public void handle(Order order) { }
+----
+
+With `ENHANCED_FAN_OUT`, the container registers a consumer named after `applicationName`, or reuses it if it exists. When the consumer is managed elsewhere, for example by CloudFormation or Terraform, set `consumerName` to its name or ARN. A value starting with `arn:` is treated as an ARN and used as is. A name is looked up on the stream and registered if it does not exist yet:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "orders-efo", retrievalMode = "ENHANCED_FAN_OUT",
+        consumerName = "${app.kinesis.orders-consumer-arn}")
+public void handle(Order order) { }
+----
+
+`consumerName` is ignored with `POLLING`.
+
+===== `initialPositionInStream` and `initialPositionTimestamp`
+
+These apply only to shards that have no checkpoint yet, which means the first start of an `applicationName` and new shards after a reshard. Once a shard has a checkpoint, the listener resumes from it and these attributes have no effect, so changing them later does not rewind an existing application.
+
+[source,java]
+----
+// Process everything still retained in the stream (default).
+@KclListener(streamNames = "orders", applicationName = "orders-backfill", initialPositionInStream = "TRIM_HORIZON")
+public void backfill(Order order) { }
+
+// Only care about records that arrive after the first start, for example live dashboards.
+@KclListener(streamNames = "metrics", applicationName = "metrics-live", initialPositionInStream = "LATEST")
+public void live(Metric metric) { }
+
+// Start from a point in time, for example to replay a day into a new application.
+@KclListener(streamNames = "orders", applicationName = "orders-replay-2026-11-01",
+        initialPositionInStream = "AT_TIMESTAMP", initialPositionTimestamp = "2026-11-01T00:00:00Z")
+public void replay(Order order) { }
+----
+
+`AT_TIMESTAMP` without a timestamp fails at startup. To replay into an application that already has checkpoints, use a new `applicationName` (or `leaseTableName`), as in the last example.
+
+===== `leaseTableName`
+
+Overrides the name of the DynamoDB lease table, which defaults to `applicationName`. Use it when table names must follow a naming convention, such as a team prefix that IAM policies match on, or to keep an existing table when the `applicationName` changes:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "order-processor",
+        leaseTableName = "team-a-kcl-order-processor")
+public void handle(Order order) { }
+----
+
+Never give two listeners the same lease table: their workers would take each other's leases. See <<DynamoDB metadata tables>> for what the table contains.
+
+===== `metricsNamespace`
+
+The CloudWatch namespace for this listener's KCL metrics, such as `MillisBehindLatest`. It defaults to `spring.cloud.aws.kinesis.listener.metrics-namespace`, and if that is unset, to `applicationName`. Set it to group the metrics of several listeners under one namespace in CloudWatch:
+
+[source,java]
+----
+@KclListener(streamNames = "orders", applicationName = "order-processor", metricsNamespace = "Shop/Kinesis")
+public void handle(Order order) { }
+----
+
+To turn KCL metrics off instead, set `spring.cloud.aws.kinesis.listener.metrics-level=NONE`.
 
 ==== Checkpoint and retrieval modes
 

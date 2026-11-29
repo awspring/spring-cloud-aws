@@ -156,16 +156,31 @@ public class KinesisTemplate implements KinesisOperations {
 		return converter;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 * <p>
+	 * The partition key is a random UUID.
+	 */
 	@Override
 	public SendResult send(String streamName, Object payload) {
 		return send(streamName, UUID.randomUUID().toString(), payload);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
 	public SendResult send(String streamName, String partitionKey, Object payload) {
 		return send(SendRequest.builder().streamName(streamName).partitionKey(partitionKey).payload(payload).build());
 	}
 
+	/**
+	 * {@inheritDoc}
+	 * <p>
+	 * Blocks on {@link #sendAsync(SendRequest)}. A failure is rethrown as the original exception, such as the AWS SDK
+	 * exception, instead of a {@link CompletionException}; a checked cause is wrapped in an
+	 * {@link IllegalStateException}.
+	 */
 	@Override
 	public SendResult send(SendRequest request) {
 		try {
@@ -176,12 +191,23 @@ public class KinesisTemplate implements KinesisOperations {
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 */
 	@Override
 	public CompletableFuture<SendResult> sendAsync(String streamName, String partitionKey, Object payload) {
 		return sendAsync(
 				SendRequest.builder().streamName(streamName).partitionKey(partitionKey).payload(payload).build());
 	}
 
+	/**
+	 * {@inheritDoc}
+	 * <p>
+	 * The record is serialized with the configured {@link KinesisMessageConverter} and sent with a single
+	 * {@code PutRecord} call, including the request's explicit hash key and sequence number for ordering. Serialization
+	 * runs on the calling thread, so a conversion failure is thrown by this method rather than returned as a failed
+	 * future; errors from Kinesis complete the future exceptionally.
+	 */
 	@Override
 	public CompletableFuture<SendResult> sendAsync(SendRequest request) {
 		Assert.notNull(request, "request must not be null");
@@ -200,6 +226,13 @@ public class KinesisTemplate implements KinesisOperations {
 		});
 	}
 
+	/**
+	 * {@inheritDoc}
+	 * <p>
+	 * Blocks on {@link #sendBatchAsync(String, List)} and rethrows a failure of a whole {@code PutRecords} call as the
+	 * original exception instead of a {@link CompletionException}. Records Kinesis rejects individually do not throw;
+	 * they are reported in {@link BatchSendResult#failed()}.
+	 */
 	@Override
 	public BatchSendResult sendBatch(String streamName, List<SendRequest> requests) {
 		try {
@@ -210,6 +243,16 @@ public class KinesisTemplate implements KinesisOperations {
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 * <p>
+	 * All requests are serialized on the calling thread before the first call, so a conversion failure is thrown by
+	 * this method and nothing is sent. The chunks are sent one after another, so records of a shard keep their request
+	 * order unless a {@link #setBatchRetryBackOff(BackOff) batch retry back-off} resends some of them. If a
+	 * {@code PutRecords} call fails as a whole, the future completes exceptionally and records of earlier chunks may
+	 * already have been written. {@link SendRequest#sequenceNumberForOrdering()} is ignored, because {@code PutRecords}
+	 * does not support it.
+	 */
 	@Override
 	public CompletableFuture<BatchSendResult> sendBatchAsync(String streamName, List<SendRequest> requests) {
 		Assert.hasText(streamName, "streamName must not be empty");
