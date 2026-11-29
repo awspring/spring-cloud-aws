@@ -2,9 +2,9 @@ name: Java CI with Maven
 
 on:
   push:
-    branches: [ main, 2.3.x, 2.4.x, 3.0.x, 3.1.x, 3.2.x, 3.3.x, 3.4.x, 4.0.x]
+    branches: [ main, 2.3.x, 2.4.x, 3.0.x, 3.1.x, 3.2.x, 3.3.x, 3.4.x, 4.0.x, 4.1.x, 4.2.x, 4.3.x]
   pull_request:
-    branches: [ main, 2.3.x, 2.4.x, 3.0.x, 3.1.x, 3.2.x, 3.3.x, 3.4.x, 4.0.x ]
+    branches: [ main, 2.3.x, 2.4.x, 3.0.x, 3.1.x, 3.2.x, 3.3.x, 3.4.x, 4.0.x, 4.1.x, 4.2.x, 4.3.x ]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ jobs:
           java-version: ${{ matrix.version }}
           cache: maven
       - name: Build with Maven
-        run: ./mvnw -V -B -T 1C verify -Pspring
+        run: ./mvnw -V -B -T 1C verify -Pspring -Dspotless.apply.skip=true
   docs:
     name: Validate Docs
     runs-on: ubuntu-latest
@@ -39,6 +39,8 @@ jobs:
           cache: maven
       - name: Validate AsciiDoc
         run: ./mvnw -V -B verify -Pdocs-classic -DskipTests
+      - name: Check that the configuration properties table is up to date
+        run: git diff --exit-code docs/src/main/asciidoc/_configprops.adoc
   sonar:
     name: Run Sonar Analysis
     runs-on: ubuntu-latest
