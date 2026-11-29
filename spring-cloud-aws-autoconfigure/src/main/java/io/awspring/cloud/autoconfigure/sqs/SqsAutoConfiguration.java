@@ -209,7 +209,8 @@ public class SqsAutoConfiguration {
 		}
 		// Threading.VIRTUAL checks both spring.threads.virtual.enabled and that the JVM is Java 21+,
 		// so on older JVMs this is a no-op and the container keeps its default platform-thread executors.
-		if (Threading.VIRTUAL.isActive(environment)) {
+		// spring.cloud.aws.sqs.listener.virtual-threads-enabled=false keeps platform threads for SQS listeners.
+		if (Threading.VIRTUAL.isActive(environment) && this.sqsProperties.getListener().isVirtualThreadsEnabled()) {
 			SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("sqs-listener-");
 			executor.setVirtualThreads(true);
 			factory.configure(options -> options.componentsTaskExecutor(executor));

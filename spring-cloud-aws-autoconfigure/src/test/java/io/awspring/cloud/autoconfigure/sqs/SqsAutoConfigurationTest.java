@@ -548,6 +548,21 @@ class SqsAutoConfigurationTest {
 	}
 
 	@Test
+	@EnabledForJreRange(min = JRE.JAVA_21)
+	void withVirtualThreadsEnabledAndSqsVirtualThreadsDisabledKeepsDefaultExecutors() {
+		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled=true",
+				"spring.cloud.aws.sqs.listener.virtual-threads-enabled=false").run(context -> {
+					assertThat(context).hasSingleBean(SqsMessageListenerContainerFactory.class);
+					assertThat(context.getBean(SqsMessageListenerContainerFactory.class))
+							.extracting("containerOptionsBuilder").asInstanceOf(type(ContainerOptionsBuilder.class))
+							.extracting(ContainerOptionsBuilder::build).satisfies(options -> {
+								assertThat(options.getComponentsTaskExecutor()).isNull();
+								assertThat(options.getAcknowledgementResultTaskExecutor()).isNull();
+							});
+				});
+	}
+
+	@Test
 	void withVirtualThreadsDisabled() {
 		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled=false").run(context -> {
 			assertThat(context).hasSingleBean(SqsMessageListenerContainerFactory.class);
