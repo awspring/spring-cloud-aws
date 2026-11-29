@@ -2485,7 +2485,7 @@ On JDK versions earlier than 21, the containers use their default platform threa
 The two executors are shared by all containers created by the auto-configured factory.
 With platform threads, listener threads and acknowledgement callback threads are named `<container-id>-N`.
 With virtual threads, listener threads are named `sqs-listener-N` and acknowledgement callback threads are named `sqs-ack-N`.
-The property changes the thread type only: `maxConcurrentMessages` keeps its configured value, which can be set through `spring.cloud.aws.sqs.listener.max-concurrent-messages`.
+`maxConcurrentMessages` keeps its configured value, which can be set through `spring.cloud.aws.sqs.listener.max-concurrent-messages`.
 
 IMPORTANT: Applications that already set `spring.threads.virtual.enabled=true` on JDK 21 or later have the listeners of the auto-configured factory moved from platform threads to virtual threads when upgrading to 4.3.0.
 To keep platform threads for SQS listeners, set `spring.cloud.aws.sqs.listener.virtual-threads-enabled=false`.
