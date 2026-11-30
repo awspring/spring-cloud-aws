@@ -25,6 +25,10 @@ import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -116,6 +120,13 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void supportsComposedAuthorizationAnnotations() {
+		assertThat(service.deleteWithComposedAnnotation("1")).isEqualTo("deleted 1");
+		assertThatThrownBy(() -> service.deleteWithComposedAnnotation("2"))
+				.isInstanceOf(AuthorizationDeniedException.class);
+	}
+
+	@Test
 	void postAuthorizeChecksReturnedObject() {
 		assertThat(service.find("1").id()).isEqualTo("1");
 		assertThatThrownBy(() -> service.find("2")).isInstanceOf(AuthorizationDeniedException.class);
@@ -203,6 +214,12 @@ class AvpMethodSecurityTests {
 		}
 	}
 
+	@Target({ ElementType.METHOD, ElementType.TYPE })
+	@Retention(RetentionPolicy.RUNTIME)
+	@AvpPreAuthorize(action = "DeletePhoto", resourceType = "Photo", resourceId = "#id")
+	@interface CanDeletePhoto {
+	}
+
 	static class PhotoService {
 
 		@AvpPreAuthorize(action = "ViewPhoto", resource = "#photo")
@@ -212,6 +229,11 @@ class AvpMethodSecurityTests {
 
 		@AvpPreAuthorize(resourceType = "Photo", resourceId = "#id")
 		public void deletePhoto(String id) {
+		}
+
+		@CanDeletePhoto
+		public String deleteWithComposedAnnotation(String id) {
+			return "deleted " + id;
 		}
 
 		@AvpPreAuthorize(resourceType = "Album", resourceId = "#albumId", context = "{'query': #query}")

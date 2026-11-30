@@ -131,6 +131,40 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		if (!StringUtils.hasText(properties.getPolicyStoreId())) {
 			errors.rejectValue("policyStoreId", "required", "Policy store id must be provided");
 		}
+		if (properties.getTokenMode() == null) {
+			errors.rejectValue("tokenMode", "required", "Token mode must be provided");
+		}
+		if (!StringUtils.hasText(properties.getPrincipalEntityType())) {
+			errors.rejectValue("principalEntityType", "required", "Principal entity type must be provided");
+		}
+		if (!StringUtils.hasText(properties.getGroupEntityType())) {
+			errors.rejectValue("groupEntityType", "required", "Group entity type must be provided");
+		}
+		if (properties.getRolePrefix() == null) {
+			errors.rejectValue("rolePrefix", "required", "Role prefix must not be null");
+		}
+		if (properties.getEntityLoading().getMaxDepth() < 0) {
+			errors.rejectValue("entityLoading.maxDepth", "positiveOrZero",
+					"Entity loading max depth must not be negative");
+		}
+		Cache cache = properties.getCache();
+		if (cache.getStrategy() == null) {
+			errors.rejectValue("cache.strategy", "required", "Cache strategy must be provided");
+		}
+		if (cache.getTtl() == null || cache.getTtl().isZero() || cache.getTtl().isNegative()) {
+			errors.rejectValue("cache.ttl", "positive", "Cache TTL must be positive");
+		}
+		if (cache.getMaxSize() <= 0) {
+			errors.rejectValue("cache.maxSize", "positive", "Cache max size must be positive");
+		}
+		if (cache.getStrategy() == CacheStrategy.CONCURRENT && cache.getMaxSize() > Integer.MAX_VALUE) {
+			errors.rejectValue("cache.maxSize", "tooLarge",
+					"Concurrent cache max size must not exceed " + Integer.MAX_VALUE);
+		}
+		if (cache.getTokenExpirySkew() == null || cache.getTokenExpirySkew().isNegative()) {
+			errors.rejectValue("cache.tokenExpirySkew", "positiveOrZero",
+					"Cache token expiry skew must not be negative");
+		}
 	}
 
 	public static class MethodSecurity {
@@ -157,7 +191,7 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	}
 
 	public static class EntityLoading {
-		/** Maximum related-entity traversal depth. */
+		/** Maximum related-entity traversal depth; must not be negative. */
 		private int maxDepth = 2;
 
 		public int getMaxDepth() {
@@ -190,11 +224,11 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		 * Built-in cache strategy. Caffeine is the production default; concurrent is for tests and small applications.
 		 */
 		private CacheStrategy strategy = CacheStrategy.CAFFEINE;
-		/** Maximum decision lifetime. */
+		/** Maximum decision lifetime; must be positive. */
 		private Duration ttl = Duration.ofSeconds(10);
-		/** Maximum number of cached decisions. */
+		/** Maximum number of cached decisions; must be positive. */
 		private long maxSize = 10000;
-		/** Safety margin subtracted from trusted token expiry. */
+		/** Safety margin subtracted from trusted token expiry; must not be negative. */
 		private Duration tokenExpirySkew = Duration.ofSeconds(5);
 
 		public boolean isEnabled() {

@@ -51,6 +51,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
 import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -60,7 +61,9 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 import software.amazon.awssdk.services.verifiedpermissions.model.Decision;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRequest;
@@ -73,9 +76,9 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRes
  */
 class VerifiedPermissionsAutoConfigurationTest {
 
-	private static final AutoConfigurations CONFIGURATIONS = AutoConfigurations.of(AwsAutoConfiguration.class,
-			RegionProviderAutoConfiguration.class, CredentialsProviderAutoConfiguration.class,
-			VerifiedPermissionsAutoConfiguration.class);
+	private static final AutoConfigurations CONFIGURATIONS = AutoConfigurations.of(AopAutoConfiguration.class,
+			AwsAutoConfiguration.class, RegionProviderAutoConfiguration.class,
+			CredentialsProviderAutoConfiguration.class, VerifiedPermissionsAutoConfiguration.class);
 
 	private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
 			.withPropertyValues("spring.cloud.aws.region.static:eu-west-1",
@@ -200,6 +203,60 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
+	void annotationsWorkWithoutEnableMethodSecurityAndUseCustomContextStrategy() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class))).thenAnswer(invocation -> {
+			IsAuthorizedRequest request = invocation.getArgument(0);
+			return IsAuthorizedResponse.builder()
+					.decision("1".equals(request.resource().entityId()) ? Decision.ALLOW : Decision.DENY).build();
+		});
+		SecurityContext securityContext = mock(SecurityContext.class);
+		when(securityContext.getAuthentication())
+				.thenReturn(new TestingAuthenticationToken("custom-user", "pw", "ROLE_USER"));
+		SecurityContextHolderStrategy strategy = mock(SecurityContextHolderStrategy.class);
+		when(strategy.getContext()).thenReturn(securityContext);
+		when(strategy.getDeferredContext()).thenReturn(() -> securityContext);
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(SecurityContextHolderStrategy.class, () -> strategy)
+				.withUserConfiguration(AvpOnlySecurityConfig.class).run(context -> {
+					AvpOnlyPhotoService service = context.getBean(AvpOnlyPhotoService.class);
+
+					assertThat(service.delete("1")).isEqualTo("deleted 1");
+					assertThatThrownBy(() -> service.delete("2")).isInstanceOf(AuthorizationDeniedException.class);
+					assertThat(context.getBean(VerifiedPermissionsAuthorizer.class).isAuthorized("DeletePhoto", "Photo",
+							"1")).isTrue();
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client, times(3)).isAuthorized(captor.capture());
+					assertThat(captor.getAllValues())
+							.allSatisfy(request -> assertThat(request.principal().entityId()).isEqualTo("custom-user"));
+				});
+	}
+
+	@Test
+	void customAuthorizerBeanReplacesDefaultRegardlessOfBeanName() {
+		VerifiedPermissionsAuthorizer custom = mock(VerifiedPermissionsAuthorizer.class);
+		contextRunner.withBean("customAuthorizer", VerifiedPermissionsAuthorizer.class, () -> custom).run(context -> {
+			assertThat(context).hasSingleBean(VerifiedPermissionsAuthorizer.class);
+			assertThat(context.getBean(VerifiedPermissionsAuthorizer.class)).isSameAs(custom);
+			assertThat(context).doesNotHaveBean("avp");
+		});
+	}
+
+	@Test
+	void rejectsInvalidBounds() {
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.entity-loading.max-depth:-1")
+				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("maxDepth"));
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.ttl:0s")
+				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("ttl"));
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.max-size:0")
+				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("maxSize"));
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.token-expiry-skew:-1s")
+				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("tokenExpirySkew"));
+	}
+
+	@Test
 	void bindsRenamedPropertiesAndDefaults() {
 		contextRunner.run(context -> {
 			VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
@@ -284,6 +341,23 @@ class VerifiedPermissionsAutoConfigurationTest {
 		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.enabled:true")
 				.withBean(DecisionCache.class, () -> custom)
 				.run(context -> assertThat(context.getBean(DecisionCache.class)).isSameAs(custom));
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class AvpOnlySecurityConfig {
+
+		@Bean
+		AvpOnlyPhotoService avpOnlyPhotoService() {
+			return new AvpOnlyPhotoService();
+		}
+	}
+
+	static class AvpOnlyPhotoService {
+
+		@AvpPreAuthorize(action = "DeletePhoto", resourceType = "Photo", resourceId = "#id")
+		public String delete(String id) {
+			return "deleted " + id;
+		}
 	}
 
 	@Configuration(proxyBeanMethods = false)

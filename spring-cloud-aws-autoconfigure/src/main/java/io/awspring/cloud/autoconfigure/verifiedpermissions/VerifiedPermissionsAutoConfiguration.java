@@ -70,6 +70,7 @@ import org.springframework.security.authorization.SpringAuthorizationEventPublis
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.authorization.method.MethodInvocationResult;
+import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.util.function.SingletonSupplier;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 
@@ -224,18 +225,21 @@ public class VerifiedPermissionsAutoConfiguration {
 		}
 
 		@Bean(name = "avp")
-		@ConditionalOnMissingBean(name = "avp")
+		@ConditionalOnMissingBean
 		VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
 				ObjectProvider<EntityResolver> entityResolvers, ObjectProvider<EntityLoader> entityLoaders,
 				EntityGraphResolver graphResolver, ObjectProvider<PrincipalEntityContributor> principalContributors,
 				ObjectProvider<ContextProvider> contextProviders, PolicyStoreResolver policyStoreResolver,
 				TokenModeResolver tokenModeResolver, DecisionCache decisionCache,
+				ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 				VerifiedPermissionsProperties properties) {
-			return new VerifiedPermissionsAuthorizer(operations, principalResolver,
+			VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, principalResolver,
 					entityResolvers.orderedStream().toList(), entityLoaders.orderedStream().toList(), graphResolver,
 					principalContributors.orderedStream().toList(), contextProviders.orderedStream().toList(),
 					policyStoreResolver, tokenModeResolver, decisionCache, properties.getCache().getTtl(),
 					properties.getCache().getTokenExpirySkew(), properties.getRequestDeduplication().isEnabled());
+			securityContextHolderStrategy.ifAvailable(authorizer::setSecurityContextHolderStrategy);
+			return authorizer;
 		}
 
 		@Bean
@@ -243,13 +247,16 @@ public class VerifiedPermissionsAutoConfiguration {
 		static Advisor avpPreAuthorizeAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
 				ObjectProvider<MethodSecurityExpressionHandler> handlers,
 				ObjectProvider<ObservationRegistry> observationRegistry,
-				ObjectProvider<AuthorizationEventPublisher> eventPublisher, ApplicationContext context) {
+				ObjectProvider<AuthorizationEventPublisher> eventPublisher,
+				ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
+				ApplicationContext context) {
 			AuthorizationManager<MethodInvocation> manager = new AvpPreAuthorizeAuthorizationManager(
 					SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
 			ObservationRegistry registry = observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
 			manager = new ObservationAuthorizationManager<>(registry, manager);
 			AuthorizationManagerBeforeMethodInterceptor interceptor = AvpPreAuthorizeAuthorizationManager
 					.interceptor(manager);
+			securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 			interceptor.setAuthorizationEventPublisher(
 					eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
 			return interceptor;
@@ -260,8 +267,9 @@ public class VerifiedPermissionsAutoConfiguration {
 		static Advisor avpPostAuthorizeAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
 				ObjectProvider<MethodSecurityExpressionHandler> handlers,
 				ObjectProvider<ObservationRegistry> observationRegistry,
-				ObjectProvider<AuthorizationEventPublisher> eventPublisher, VerifiedPermissionsProperties properties,
-				ApplicationContext context) {
+				ObjectProvider<AuthorizationEventPublisher> eventPublisher,
+				ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
+				VerifiedPermissionsProperties properties, ApplicationContext context) {
 			AuthorizationManager<MethodInvocationResult> manager = new AvpPostAuthorizeAuthorizationManager(
 					SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context),
 					properties.getMethodSecurity().isDenyNullPostResource());
@@ -269,6 +277,7 @@ public class VerifiedPermissionsAutoConfiguration {
 			manager = new ObservationAuthorizationManager<>(registry, manager);
 			AuthorizationManagerAfterMethodInterceptor interceptor = AvpPostAuthorizeAuthorizationManager
 					.interceptor(manager);
+			securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 			interceptor.setAuthorizationEventPublisher(
 					eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
 			return interceptor;
@@ -277,9 +286,13 @@ public class VerifiedPermissionsAutoConfiguration {
 		@Bean
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPostFilterAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
-				ObjectProvider<MethodSecurityExpressionHandler> handlers, ApplicationContext context) {
-			return new AvpPostFilterMethodInterceptor(SingletonSupplier.of(authorizer::getObject),
-					expressionHandler(handlers, context));
+				ObjectProvider<MethodSecurityExpressionHandler> handlers,
+				ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
+				ApplicationContext context) {
+			AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(
+					SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
+			securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
+			return interceptor;
 		}
 	}
 

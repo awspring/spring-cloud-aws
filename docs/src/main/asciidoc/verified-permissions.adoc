@@ -24,7 +24,7 @@ spring.cloud.aws.verified-permissions.namespace=PhotoFlash
 `policy-store-id` accepts a policy store id or an alias written as `policy-store-alias/<name>`.
 Types and actions without a namespace get the configured one, so `Photo` is sent as `PhotoFlash::Photo` and action `ViewPhoto` as `PhotoFlash::Action::"ViewPhoto"`.
 
-The starter does not change any security filter chain.
+The starter includes Spring AOP for the AVP advisors and does not change any security filter chain.
 The AVP annotations are applied by advisors that the auto-configuration registers, so they work wherever Spring AOP auto-proxying is active, which Spring Boot enables by default.
 Enable `@EnableMethodSecurity` to also use Spring Security's own annotations, such as `@PreAuthorize` with the `avp` bean.
 Set `spring.cloud.aws.verified-permissions.method-security.enabled=false` to turn the advisors off.
@@ -57,6 +57,7 @@ class PhotoService {
 ----
 
 - `resource`, `resourceId` and `context` are SpEL expressions evaluated like `@PreAuthorize`.
+- The AVP annotations can be used as meta-annotations to define domain-specific rules such as `@CanViewPhoto` with a fixed action and resource expression.
 - Pass caller input as a type and id (or an `EntityRef`) so that an `EntityLoader` reads the authoritative entity. An `Entity` or `@AvpEntity` object passed as `resource` is trusted exactly as given, so never authorize an object bound from a request body: the caller would control its attributes and parents.
 - When `action` is left out, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`).
 - `@AvpPostAuthorize` uses `returnObject` as the resource by default. A `null` resource is denied by default.

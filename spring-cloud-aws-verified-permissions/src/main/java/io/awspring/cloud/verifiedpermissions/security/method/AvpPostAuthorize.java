@@ -37,7 +37,7 @@ import java.lang.annotation.Target;
  * @author Matej Nedic
  * @since 4.3.0
  */
-@Target({ ElementType.METHOD, ElementType.TYPE })
+@Target({ ElementType.METHOD, ElementType.TYPE, ElementType.ANNOTATION_TYPE })
 @Retention(RetentionPolicy.RUNTIME)
 @Inherited
 @Documented
