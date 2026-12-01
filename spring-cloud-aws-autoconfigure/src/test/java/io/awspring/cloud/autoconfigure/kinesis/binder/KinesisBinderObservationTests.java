@@ -65,6 +65,7 @@ import reactor.core.publisher.Flux;
  * @since 4.0
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+		"spring.cloud.aws.verified-permissions.enabled=false",
 		"spring.cloud.function.definition=kinesisSupplier;kinesisConsumer",
 		"spring.cloud.stream.bindings.kinesisSupplier-out-0.destination="
 				+ KinesisBinderObservationTests.KINESIS_STREAM,
