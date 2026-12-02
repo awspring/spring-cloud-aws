@@ -102,7 +102,7 @@ SecurityFilterChain security(HttpSecurity http, VerifiedPermissionsAuthorizer av
 }
 ----
 
-The path variable comes from the matcher pattern, so `/photos/{id}` must contain `{id}`. Pass it as an `EntityRef` so that an `EntityLoader` reads the authoritative entity. As with method security, an unauthenticated caller is denied without calling Verified Permissions, and a denied authenticated caller gets a 403 response.
+The path variable comes from the matcher pattern, so `+/photos/{id}+` must contain `+{id}+`. Pass it as an `EntityRef` so that an `EntityLoader` reads the authoritative entity. As with method security, an unauthenticated caller is denied without calling Verified Permissions, and a denied authenticated caller gets a 403 response.
 
 === Checking from code
 
