@@ -36,7 +36,7 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.messaging.Message;
 import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
 import software.amazon.awssdk.services.kinesis.model.PutRecordResponse;
@@ -165,7 +165,7 @@ class KinesisTemplateObservationTests {
 				List.of(SendRequest.builder().streamName("orders").partitionKey("pk-0").payload("hello").build()));
 
 		byte[] data = request.getValue().records().get(0).data().asByteArray();
-		Message<?> decoded = new EmbeddedJsonHeadersMessageMapper().toMessage(data, null);
+		Message<?> decoded = new EmbeddedHeadersJsonMessageMapper("*").toMessage(data, null);
 		assertThat(decoded.getPayload()).isEqualTo("hello".getBytes(StandardCharsets.UTF_8));
 		assertThat(decoded.getHeaders().get("traceparent")).isEqualTo("00-trace-span-01");
 	}
