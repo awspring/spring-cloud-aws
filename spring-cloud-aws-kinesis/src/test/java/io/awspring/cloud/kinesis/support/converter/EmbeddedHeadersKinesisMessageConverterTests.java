@@ -22,7 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.support.MessageBuilder;
@@ -36,9 +36,9 @@ class EmbeddedHeadersKinesisMessageConverterTests {
 			this.delegate);
 
 	@Test
-	@DisplayName("a record written with EmbeddedJsonHeadersMessageMapper is decoded into payload and headers")
+	@DisplayName("a record written with EmbeddedHeadersJsonMessageMapper is decoded into payload and headers")
 	void decodesEmbeddedHeaders() {
-		EmbeddedJsonHeadersMessageMapper mapper = new EmbeddedJsonHeadersMessageMapper();
+		EmbeddedHeadersJsonMessageMapper mapper = new EmbeddedHeadersJsonMessageMapper("*");
 		Message<byte[]> produced = MessageBuilder.withPayload("hello".getBytes(StandardCharsets.UTF_8))
 				.setHeader("traceparent", "00-trace-span-01").setHeader("my-header", "my-value").build();
 		byte[] embedded = mapper.fromMessage(produced);
@@ -54,7 +54,7 @@ class EmbeddedHeadersKinesisMessageConverterTests {
 	@Test
 	@DisplayName("Kinesis headers from the delegate win over embedded headers of the same name")
 	void delegateHeadersWinOverEmbedded() {
-		EmbeddedJsonHeadersMessageMapper mapper = new EmbeddedJsonHeadersMessageMapper();
+		EmbeddedHeadersJsonMessageMapper mapper = new EmbeddedHeadersJsonMessageMapper("*");
 		Message<byte[]> produced = MessageBuilder.withPayload("hello".getBytes(StandardCharsets.UTF_8))
 				.setHeader(KinesisMessageHeaders.STREAM_NAME, "embedded-stream").build();
 		byte[] embedded = mapper.fromMessage(produced);
@@ -86,7 +86,7 @@ class EmbeddedHeadersKinesisMessageConverterTests {
 
 		byte[] written = this.converter.fromMessagingMessage(message);
 
-		Message<?> decoded = new EmbeddedJsonHeadersMessageMapper().toMessage(written, null);
+		Message<?> decoded = new EmbeddedHeadersJsonMessageMapper("*").toMessage(written, null);
 		assertThat(decoded.getPayload()).isEqualTo("hello".getBytes(StandardCharsets.UTF_8));
 		assertThat(decoded.getHeaders().get("traceparent")).isEqualTo("00-trace-span-01");
 	}

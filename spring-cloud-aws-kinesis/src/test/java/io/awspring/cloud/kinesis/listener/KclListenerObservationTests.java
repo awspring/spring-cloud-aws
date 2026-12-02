@@ -37,7 +37,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 import software.amazon.kinesis.lifecycle.events.InitializationInput;
@@ -153,7 +153,7 @@ class KclListenerObservationTests {
 				this.registry, null, null, null, null, null, null);
 		processor.initialize(InitializationInput.builder().shardId("shard-1").build());
 
-		byte[] embedded = new EmbeddedJsonHeadersMessageMapper().fromMessage(MessageBuilder
+		byte[] embedded = new EmbeddedHeadersJsonMessageMapper("*").fromMessage(MessageBuilder
 				.withPayload("hello".getBytes(StandardCharsets.UTF_8)).setHeader("traceparent", "00-tp-sp-01").build());
 
 		processor.processRecords(input(checkpointer, record("pk-1", "seq-1", embedded)));
