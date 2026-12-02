@@ -15,9 +15,8 @@
  */
 package io.awspring.cloud.kinesis.support.converter;
 
-import java.util.Map;
 import org.jspecify.annotations.Nullable;
-import org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.support.GenericMessage;
@@ -27,7 +26,7 @@ import software.amazon.kinesis.retrieval.KinesisClientRecord;
 
 /**
  * A {@link KinesisMessageConverter} that decodes and encodes headers embedded in the record data with Spring
- * Integration's {@link EmbeddedJsonHeadersMessageMapper}, the format used by the Kinesis binder and the Spring
+ * Integration's {@link EmbeddedHeadersJsonMessageMapper}, the format used by the Kinesis binder and the Spring
  * Integration {@code KinesisMessageHandler}.
  * <p>
  * On read it delegates conversion to another converter and then decodes the resulting payload bytes. Records that do
@@ -46,18 +45,21 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 
 	private final KinesisMessageConverter delegate;
 
-	private final EmbeddedJsonHeadersMessageMapper headersMapper;
+	private final EmbeddedHeadersJsonMessageMapper headersMapper;
 
 	/**
-	 * Create a converter embedding every header except {@link MessageHeaders#ID} and {@link MessageHeaders#TIMESTAMP}.
+	 * Create a converter embedding every header.
 	 * @param delegate the converter doing the payload conversion.
 	 */
 	public EmbeddedHeadersKinesisMessageConverter(KinesisMessageConverter delegate) {
-		this(delegate, "!" + MessageHeaders.ID, "!" + MessageHeaders.TIMESTAMP, "*");
+		this(delegate, "*");
 	}
 
 	/**
-	 * Create a converter embedding the headers matching the supplied patterns.
+	 * Create a converter embedding the headers matching the supplied patterns. As with
+	 * {@link EmbeddedHeadersJsonMessageMapper}, {@link MessageHeaders#ID}, {@link MessageHeaders#TIMESTAMP} and
+	 * {@link MessageHeaders#CONTENT_TYPE} are always embedded, and the patterns apply both when writing and when
+	 * reading.
 	 * @param delegate the converter doing the payload conversion.
 	 * @param headerPatterns the header name patterns to embed, as understood by
 	 *     {@link org.springframework.integration.support.utils.PatternMatchUtils}.
@@ -66,7 +68,7 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 		Assert.notNull(delegate, "delegate must not be null");
 		Assert.notNull(headerPatterns, "headerPatterns must not be null");
 		this.delegate = delegate;
-		this.headersMapper = new EmbeddedJsonHeadersMessageMapper(headerPatterns);
+		this.headersMapper = new EmbeddedHeadersJsonMessageMapper(headerPatterns);
 	}
 
 	@Override
@@ -85,8 +87,7 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 	@Override
 	public byte[] fromMessagingMessage(Message<?> message) {
 		byte[] payload = this.delegate.fromMessagingMessage(message);
-		Map<String, Object> headers = message.getHeaders();
-		return this.headersMapper.fromMessage(new GenericMessage<>(payload, headers));
+		return this.headersMapper.fromMessage(new GenericMessage<>(payload, message.getHeaders()));
 	}
 
 }

@@ -46,7 +46,7 @@ public class KinesisProperties extends AwsClientProperties {
 
 	/**
 	 * Whether records are read and written with headers embedded in the record data in the
-	 * {@code EmbeddedJsonHeadersMessageMapper} format used by the Kinesis binder and the Spring Integration
+	 * {@code EmbeddedHeadersJsonMessageMapper} format used by the Kinesis binder and the Spring Integration
 	 * {@code KinesisMessageHandler}. Requires {@code spring-integration-core} on the classpath.
 	 */
 	private boolean embeddedHeaders = false;

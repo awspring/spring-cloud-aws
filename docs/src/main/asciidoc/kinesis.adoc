@@ -510,7 +510,7 @@ A method can also return a `Message<?>`: the message is published with its heade
 
 ==== Reading records with embedded headers
 
-The Kinesis binder and the Spring Integration `KinesisMessageHandler` can embed message headers inside the record data, in the format of Spring Integration's `EmbeddedJsonHeadersMessageMapper`.
+The Kinesis binder and the Spring Integration `KinesisMessageHandler` can embed message headers inside the record data, in the format of Spring Integration's `EmbeddedHeadersJsonMessageMapper`.
 A plain `@KclListener` hands the envelope bytes to the listener, so the payload and headers stay encoded.
 
 Set `spring.cloud.aws.kinesis.embedded-headers` to `true` to decode these records.
@@ -637,7 +637,7 @@ The following configuration properties are available:
 
 | `spring.cloud.aws.kinesis.enabled` | `true` | Enables Kinesis integration.
 | `spring.cloud.aws.kinesis.observation-enabled` | `false` | Records `KinesisTemplate` sends and `@KclListener` invocations as Micrometer observations when an `ObservationRegistry` bean is present.
-| `spring.cloud.aws.kinesis.embedded-headers` | `false` | Reads and writes records with headers embedded in the record data in the `EmbeddedJsonHeadersMessageMapper` format (see <<Reading records with embedded headers>>). Requires `spring-integration-core` on the classpath and has no effect when a `KinesisMessageConverter` bean is defined.
+| `spring.cloud.aws.kinesis.embedded-headers` | `false` | Reads and writes records with headers embedded in the record data in the `EmbeddedHeadersJsonMessageMapper` format (see <<Reading records with embedded headers>>). Requires `spring-integration-core` on the classpath and has no effect when a `KinesisMessageConverter` bean is defined.
 | `spring.cloud.aws.kinesis.listener.max-records` | `10000` | Maximum number of records returned in a single poll (`POLLING` retrieval only).
 | `spring.cloud.aws.kinesis.listener.idle-time-between-reads` | `1s` | Idle time between polling reads (`POLLING` retrieval only).
 | `spring.cloud.aws.kinesis.listener.retrieval-mode` | `POLLING` | Retrieval mode: `POLLING` or `ENHANCED_FAN_OUT`.

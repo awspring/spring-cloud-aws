@@ -75,7 +75,7 @@ import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.integration.endpoint.MessageProducerSupport;
 import org.springframework.integration.handler.AbstractMessageProducingHandler;
 import org.springframework.integration.metadata.ConcurrentMetadataStore;
-import org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.integration.support.locks.LockRegistry;
 import org.springframework.util.MimeTypeUtils;
 import org.springframework.util.StringUtils;
@@ -214,11 +214,11 @@ public class KinesisAutoConfiguration {
 	/**
 	 * Registers an {@link EmbeddedHeadersKinesisMessageConverter} as the unique {@link KinesisMessageConverter} when
 	 * {@code spring.cloud.aws.kinesis.embedded-headers} is {@code true} and Spring Integration's
-	 * {@code EmbeddedJsonHeadersMessageMapper} is on the classpath. It is a separate class conditional on that mapper
+	 * {@code EmbeddedHeadersJsonMessageMapper} is on the classpath. It is a separate class conditional on that mapper
 	 * so that {@link KinesisAutoConfiguration} never loads Spring Integration.
 	 */
 	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnClass(EmbeddedJsonHeadersMessageMapper.class)
+	@ConditionalOnClass(EmbeddedHeadersJsonMessageMapper.class)
 	@ConditionalOnProperty(name = "spring.cloud.aws.kinesis.embedded-headers", havingValue = "true")
 	static class EmbeddedHeadersConfiguration {
 
