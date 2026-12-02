@@ -92,8 +92,8 @@ class EmbeddedHeadersKinesisMessageConverterTests {
 	}
 
 	@Test
-	@DisplayName("the original id and timestamp are not embedded in the envelope")
-	void doesNotEmbedIdAndTimestamp() {
+	@DisplayName("id and timestamp are embedded, as Spring Integration does, but the read message gets its own id")
+	void embedsIdAndTimestampButReadMessageHasOwnId() {
 		Message<String> message = MessageBuilder.withPayload("hello").setHeader("my-header", "my-value").build();
 		String originalId = message.getHeaders().getId().toString();
 
@@ -101,8 +101,13 @@ class EmbeddedHeadersKinesisMessageConverterTests {
 
 		String envelope = new String(written, StandardCharsets.UTF_8);
 		assertThat(envelope).contains("my-header");
-		assertThat(envelope).doesNotContain(originalId);
-		assertThat(envelope).doesNotContain(MessageHeaders.TIMESTAMP);
+		assertThat(envelope).contains(originalId);
+		assertThat(envelope).contains(MessageHeaders.TIMESTAMP);
+
+		Message<byte[]> read = this.converter.toMessagingMessage(record("pk-4", "seq-4", written), "shard-4",
+				"my-stream");
+		assertThat(read.getHeaders().getId()).isNotNull();
+		assertThat(read.getHeaders().getId().toString()).isNotEqualTo(originalId);
 	}
 
 	@Test

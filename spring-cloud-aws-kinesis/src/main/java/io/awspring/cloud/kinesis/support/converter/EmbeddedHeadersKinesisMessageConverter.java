@@ -15,12 +15,8 @@
  */
 package io.awspring.cloud.kinesis.support.converter;
 
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
-import org.springframework.integration.support.utils.PatternMatchUtils;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.support.GenericMessage;
@@ -51,20 +47,19 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 
 	private final EmbeddedHeadersJsonMessageMapper headersMapper;
 
-	private final EmbeddedHeadersJsonMessageMapper decodingMapper;
-
-	private final String[] headerPatterns;
-
 	/**
-	 * Create a converter embedding every header except {@link MessageHeaders#ID} and {@link MessageHeaders#TIMESTAMP}.
+	 * Create a converter embedding every header.
 	 * @param delegate the converter doing the payload conversion.
 	 */
 	public EmbeddedHeadersKinesisMessageConverter(KinesisMessageConverter delegate) {
-		this(delegate, "!" + MessageHeaders.ID, "!" + MessageHeaders.TIMESTAMP, "*");
+		this(delegate, "*");
 	}
 
 	/**
-	 * Create a converter embedding the headers matching the supplied patterns.
+	 * Create a converter embedding the headers matching the supplied patterns. As with
+	 * {@link EmbeddedHeadersJsonMessageMapper}, {@link MessageHeaders#ID}, {@link MessageHeaders#TIMESTAMP} and
+	 * {@link MessageHeaders#CONTENT_TYPE} are always embedded, and the patterns apply both when writing and when
+	 * reading.
 	 * @param delegate the converter doing the payload conversion.
 	 * @param headerPatterns the header name patterns to embed, as understood by
 	 *     {@link org.springframework.integration.support.utils.PatternMatchUtils}.
@@ -73,15 +68,13 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 		Assert.notNull(delegate, "delegate must not be null");
 		Assert.notNull(headerPatterns, "headerPatterns must not be null");
 		this.delegate = delegate;
-		this.headerPatterns = headerPatterns.clone();
 		this.headersMapper = new EmbeddedHeadersJsonMessageMapper(headerPatterns);
-		this.decodingMapper = new EmbeddedHeadersJsonMessageMapper("*");
 	}
 
 	@Override
 	public Message<byte[]> toMessagingMessage(KinesisClientRecord record, @Nullable String shardId, String streamName) {
 		Message<byte[]> message = this.delegate.toMessagingMessage(record, shardId, streamName);
-		Message<?> decoded = this.decodingMapper.toMessage(message.getPayload(), null);
+		Message<?> decoded = this.headersMapper.toMessage(message.getPayload(), null);
 		Object payload = decoded.getPayload();
 		if (!(payload instanceof byte[] bytes)) {
 			return message;
@@ -94,33 +87,7 @@ public class EmbeddedHeadersKinesisMessageConverter implements KinesisMessageCon
 	@Override
 	public byte[] fromMessagingMessage(Message<?> message) {
 		byte[] payload = this.delegate.fromMessagingMessage(message);
-		Map<String, Object> headers = new HashMap<>();
-		message.getHeaders().forEach((name, value) -> {
-			if (!isStandardHeader(name) || matches(name)) {
-				headers.put(name, value);
-			}
-		});
-		return this.headersMapper.fromMessage(new GenericMessage<>(payload, new FilteredMessageHeaders(headers)));
-	}
-
-	private boolean matches(String header) {
-		return Boolean.TRUE.equals(PatternMatchUtils.smartMatchIgnoreCase(header, this.headerPatterns));
-	}
-
-	private static boolean isStandardHeader(String header) {
-		return MessageHeaders.ID.equals(header) || MessageHeaders.TIMESTAMP.equals(header)
-				|| MessageHeaders.CONTENT_TYPE.equals(header);
-	}
-
-	private static final class FilteredMessageHeaders extends MessageHeaders {
-
-		private static final long serialVersionUID = 1L;
-
-		FilteredMessageHeaders(Map<String, Object> headers) {
-			super(headers, headers.containsKey(ID) ? (UUID) headers.get(ID) : ID_VALUE_NONE,
-					headers.containsKey(TIMESTAMP) ? (Long) headers.get(TIMESTAMP) : -1L);
-		}
-
+		return this.headersMapper.fromMessage(new GenericMessage<>(payload, message.getHeaders()));
 	}
 
 }
