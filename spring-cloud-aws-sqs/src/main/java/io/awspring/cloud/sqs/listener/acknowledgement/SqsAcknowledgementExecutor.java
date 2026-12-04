@@ -25,9 +25,9 @@ import io.awspring.cloud.sqs.listener.SqsHeaders;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
@@ -126,7 +126,7 @@ public class SqsAcknowledgementExecutor<T>
 
 	private SqsAcknowledgementException createPartialFailureException(List<Message<T>> messages,
 			DeleteMessageBatchResponse response) {
-		Set<Integer> failedIndices = new HashSet<>();
+		Map<Integer, BatchResultErrorEntry> failedEntriesByIndex = new HashMap<>();
 		boolean allIdsCorrelated = true;
 		for (BatchResultErrorEntry errorEntry : response.failed()) {
 			Integer index = parseBatchEntryIndex(errorEntry.id());
@@ -134,38 +134,42 @@ public class SqsAcknowledgementExecutor<T>
 				allIdsCorrelated = false;
 				break;
 			}
-			failedIndices.add(index);
+			failedEntriesByIndex.put(index, errorEntry);
 		}
 
 		if (!allIdsCorrelated) {
-			Set<String> rawFailedIds = response.failed().stream()
-					.map(BatchResultErrorEntry::id)
-					.collect(Collectors.toSet());
+			List<BatchResultErrorEntry> failedEntries = response.failed();
 			logger.warn("Could not correlate all acknowledgement failure ids in queue {}: {}", this.queueName,
-					rawFailedIds);
-			return new SqsAcknowledgementException("Could not correlate acknowledgement failure ids: " + rawFailedIds,
+					failedEntries);
+			return new SqsAcknowledgementException("Could not correlate acknowledgement failure ids: " + failedEntries,
 					Collections.emptyList(), messages.stream().map(msg -> (Message<?>) msg).collect(Collectors.toList()),
 					this.queueUrl, null);
 		}
 
 		List<Message<?>> successfulMessages = new ArrayList<>();
 		List<Message<?>> failedMessages = new ArrayList<>();
+		List<String> failureDetails = new ArrayList<>();
 
 		for (int i = 0; i < messages.size(); i++) {
-			if (failedIndices.contains(i)) {
+			BatchResultErrorEntry errorEntry = failedEntriesByIndex.get(i);
+			if (errorEntry != null) {
 				failedMessages.add(messages.get(i));
+				failureDetails.add(describeFailure(MessageHeaderUtils.getId(messages.get(i)), errorEntry));
 			} else {
 				successfulMessages.add(messages.get(i));
 			}
 		}
 
-		Set<String> failedMessageIds = failedMessages.stream()
-				.map(MessageHeaderUtils::getId)
-				.collect(Collectors.toSet());
-		logger.warn("Some messages could not be acknowledged in queue {}: {}", this.queueName, failedMessageIds);
+		logger.warn("Some messages could not be acknowledged in queue {}: {}", this.queueName, failureDetails);
 
-		return new SqsAcknowledgementException("Error acknowledging messages " + failedMessageIds, successfulMessages,
+		return new SqsAcknowledgementException(
+				"Error acknowledging messages in queue " + this.queueName + ": " + failureDetails, successfulMessages,
 				failedMessages, this.queueUrl, null);
+	}
+
+	private String describeFailure(String messageId, BatchResultErrorEntry errorEntry) {
+		return messageId + ": code=" + errorEntry.code() + ", senderFault=" + errorEntry.senderFault() + ", message="
+				+ errorEntry.message();
 	}
 
 	private Integer parseBatchEntryIndex(String id) {
