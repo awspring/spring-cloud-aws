@@ -124,6 +124,10 @@ public class KclMessageDrivenChannelAdapter extends MessageProducerSupport imple
 
 	private TaskExecutor executor = new SimpleAsyncTaskExecutor();
 
+	private boolean executorExplicitlySet;
+
+	private boolean virtualThreadsEnabled = true;
+
 	private String consumerGroup = "SpringIntegration";
 
 	@Nullable
@@ -211,6 +215,16 @@ public class KclMessageDrivenChannelAdapter extends MessageProducerSupport imple
 	public void setExecutor(TaskExecutor executor) {
 		Assert.notNull(executor, "'executor' must not be null.");
 		this.executor = executor;
+		this.executorExplicitlySet = true;
+	}
+
+	/**
+	 * Whether to use virtual threads for the scheduler executor when {@code spring.threads.virtual.enabled} is
+	 * {@code true} on JDK 21 or later.
+	 * @param virtualThreadsEnabled {@code false} to keep platform threads.
+	 */
+	public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+		this.virtualThreadsEnabled = virtualThreadsEnabled;
 	}
 
 	public void setConsumerGroup(String consumerGroup) {
@@ -402,11 +416,15 @@ public class KclMessageDrivenChannelAdapter extends MessageProducerSupport imple
 	protected void onInit() {
 		super.onInit();
 		var applicationContext = getApplicationContext();
-		if (applicationContext != null && applicationContext.getEnvironment()
-				.getProperty("spring.threads.virtual.enabled", Boolean.class, false)) {
-			if (this.executor instanceof SimpleAsyncTaskExecutor sate) {
-				sate.setVirtualThreads(true);
-			}
+		// SimpleAsyncTaskExecutor.setVirtualThreads(true) throws UnsupportedOperationException on JDK < 21.
+		if (!this.executorExplicitlySet && this.virtualThreadsEnabled && Runtime.version().feature() >= 21
+				&& applicationContext != null && Boolean.TRUE.equals(applicationContext.getEnvironment()
+						.getProperty("spring.threads.virtual.enabled", Boolean.class))) {
+			String componentName = getComponentName();
+			SimpleAsyncTaskExecutor virtualExecutor = new SimpleAsyncTaskExecutor(
+					(componentName == null ? "" : componentName) + "-kcl-");
+			virtualExecutor.setVirtualThreads(true);
+			this.executor = virtualExecutor;
 		}
 		if (this.listenerMode.equals(ListenerMode.record) && this.emptyRecordList) {
 			this.emptyRecordList = false;

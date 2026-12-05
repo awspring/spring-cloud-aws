@@ -44,12 +44,14 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.health.autoconfigure.contributor.ConditionalOnEnabledHealthIndicator;
 import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.boot.thread.Threading;
 import org.springframework.cloud.stream.binder.Binder;
 import org.springframework.cloud.stream.binding.Bindable;
 import org.springframework.cloud.stream.config.ConsumerEndpointCustomizer;
 import org.springframework.cloud.stream.config.ProducerMessageHandlerCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.integration.endpoint.MessageProducerSupport;
 import org.springframework.integration.handler.AbstractMessageProducingHandler;
 import org.springframework.integration.metadata.ConcurrentMetadataStore;
@@ -248,7 +250,7 @@ public class KinesisBinderConfiguration {
 			@Autowired(required = false) KinesisProducerConfiguration kinesisProducerConfiguration,
 			@Autowired(required = false) ProducerMessageHandlerCustomizer<? extends AbstractMessageProducingHandler> producerMessageHandlerCustomizer,
 			@Autowired(required = false) ConsumerEndpointCustomizer<? extends MessageProducerSupport> consumerEndpointCustomizer,
-			@Autowired ObservationRegistry observationRegistry) {
+			@Autowired ObservationRegistry observationRegistry, Environment environment) {
 
 		KinesisMessageChannelBinder kinesisMessageChannelBinder = new KinesisMessageChannelBinder(
 				this.configurationProperties, provisioningProvider, amazonKinesis, dynamoDBClient, dynamoDBStreams,
@@ -262,6 +264,12 @@ public class KinesisBinderConfiguration {
 		if (this.configurationProperties.isEnableObservation()) {
 			kinesisMessageChannelBinder.setObservationRegistry(observationRegistry);
 		}
+		// Threading.VIRTUAL checks both spring.threads.virtual.enabled and that the JVM is Java 21+,
+		// so on older JVMs this is a no-op and the adapters keep their default platform-thread executors.
+		// spring.cloud.stream.kinesis.binder.virtual-threads-enabled=false keeps platform threads for Kinesis
+		// consumers.
+		kinesisMessageChannelBinder.setVirtualThreadsEnabled(
+				Threading.VIRTUAL.isActive(environment) && this.configurationProperties.isVirtualThreadsEnabled());
 		return kinesisMessageChannelBinder;
 	}
 

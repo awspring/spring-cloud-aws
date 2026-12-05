@@ -48,6 +48,7 @@ import org.springframework.cloud.stream.binder.ExtendedPropertiesBinder;
 import org.springframework.cloud.stream.binder.PartitionKeyExtractorStrategy;
 import org.springframework.cloud.stream.provisioning.ConsumerDestination;
 import org.springframework.cloud.stream.provisioning.ProducerDestination;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.expression.EvaluationContext;
 import org.springframework.integration.channel.NullChannel;
 import org.springframework.integration.core.MessageProducer;
@@ -131,6 +132,8 @@ public class KinesisMessageChannelBinder extends
 
 	private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
 
+	private boolean virtualThreadsEnabled;
+
 	@SuppressWarnings("removal")
 	public KinesisMessageChannelBinder(KinesisBinderConfigurationProperties configurationProperties,
 			KinesisStreamProvisioner provisioningProvider, KinesisAsyncClient amazonKinesis,
@@ -166,6 +169,10 @@ public class KinesisMessageChannelBinder extends
 
 	public void setObservationRegistry(@Nullable ObservationRegistry observationRegistry) {
 		this.observationRegistry = observationRegistry;
+	}
+
+	public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+		this.virtualThreadsEnabled = virtualThreadsEnabled;
 	}
 
 	@Override
@@ -325,23 +332,24 @@ public class KinesisMessageChannelBinder extends
 
 		this.streamsInUse.add(destination.getName());
 
+		String componentName = String.format("Consumer for [%s]", destination.getName());
 		MessageProducerSupport adapter;
 		if (this.configurationProperties.isKplKclEnabled()) {
-			adapter = createKclConsumerEndpoint(destination, group, properties);
+			adapter = createKclConsumerEndpoint(destination, group, properties, componentName);
 		}
 		else {
-			adapter = createKinesisConsumerEndpoint(destination, group, properties);
+			adapter = createKinesisConsumerEndpoint(destination, group, properties, componentName);
 		}
 
 		adapter.registerObservationRegistry(this.observationRegistry);
 		adapter.setBeanFactory(getBeanFactory());
-		adapter.setComponentName(String.format("Consumer for [%s]", destination.getName()));
+		adapter.setComponentName(componentName);
 
 		return adapter;
 	}
 
 	private MessageProducerSupport createKclConsumerEndpoint(ConsumerDestination destination, String group,
-			ExtendedConsumerProperties<KinesisConsumerProperties> properties) {
+			ExtendedConsumerProperties<KinesisConsumerProperties> properties, String componentName) {
 
 		KinesisConsumerProperties kinesisConsumerProperties = properties.getExtension();
 
@@ -422,11 +430,17 @@ public class KinesisMessageChannelBinder extends
 		adapter.setErrorMessageStrategy(ERROR_MESSAGE_STRATEGY);
 		adapter.setErrorChannel(errorInfrastructure.getErrorChannel());
 		adapter.setBindSourceRecord(true);
+		adapter.setVirtualThreadsEnabled(this.virtualThreadsEnabled);
+		if (this.virtualThreadsEnabled) {
+			SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor(componentName + "-kcl-");
+			executor.setVirtualThreads(true);
+			adapter.setExecutor(executor);
+		}
 		return adapter;
 	}
 
 	private MessageProducerSupport createKinesisConsumerEndpoint(ConsumerDestination destination, String group,
-			ExtendedConsumerProperties<KinesisConsumerProperties> properties) {
+			ExtendedConsumerProperties<KinesisConsumerProperties> properties, String componentName) {
 
 		KinesisConsumerProperties kinesisConsumerProperties = properties.getExtension();
 
@@ -542,6 +556,18 @@ public class KinesisMessageChannelBinder extends
 		adapter.setErrorMessageStrategy(ERROR_MESSAGE_STRATEGY);
 		adapter.setErrorChannel(errorInfrastructure.getErrorChannel());
 		adapter.setBindSourceRecord(true);
+		adapter.setVirtualThreadsEnabled(this.virtualThreadsEnabled);
+		if (this.virtualThreadsEnabled) {
+			SimpleAsyncTaskExecutor consumerExecutor = new SimpleAsyncTaskExecutor(
+					componentName + "-kinesis-consumer-");
+			consumerExecutor.setVirtualThreads(true);
+			adapter.setConsumerExecutor(consumerExecutor);
+
+			SimpleAsyncTaskExecutor dispatcherExecutor = new SimpleAsyncTaskExecutor(
+					componentName + "-kinesis-dispatcher-");
+			dispatcherExecutor.setVirtualThreads(true);
+			adapter.setDispatcherExecutor(dispatcherExecutor);
+		}
 		return adapter;
 	}
 
