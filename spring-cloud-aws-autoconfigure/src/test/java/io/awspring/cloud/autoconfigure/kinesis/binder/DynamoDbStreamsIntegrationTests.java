@@ -61,7 +61,9 @@ import software.amazon.awssdk.services.dynamodb.model.StreamViewType;
  *
  * @since 4.0
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "spring.cloud.stream.kinesis.bindings.dynamoDbConsumer-in-0.consumer.dynamoDbStreams=true")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+		"spring.cloud.aws.verified-permissions.enabled=false",
+		"spring.cloud.stream.kinesis.bindings.dynamoDbConsumer-in-0.consumer.dynamoDbStreams=true" })
 @DirtiesContext
 @ResourceLock(value = "kinesis-binder", mode = ResourceAccessMode.READ)
 public class DynamoDbStreamsIntegrationTests implements LocalstackContainerTest {
