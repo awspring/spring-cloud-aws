@@ -128,6 +128,10 @@ The standard W3C `traceparent` and Brave pattern `X-B3*` for headers are mapped 
 The Kinesis Binder observation is fully based on https://docs.spring.io/spring-integration/reference/metrics.html#micrometer-observation[Spring Integration conventions]
 +
 Default: `false`
+virtualThreadsEnabled::
+Whether the binder uses virtual threads for Kinesis consumers when `spring.threads.virtual.enabled` is `true` on JDK 21 or later. Set to `false` to keep platform threads for Kinesis consumers.
++
+Default: `true`
 
 === `MetadataStore`
 Support for consumer groups is implemented using xref:dynamodb.adoc#spring-integration-support[DynamoDbMetadataStore].
@@ -492,6 +496,27 @@ The input binding has to explicitly opt-in for this feature, e.g., `spring.cloud
 The rest of the configuration is done automatically by the binder for both classic and KCL consumers.
 
 NOTE: The binding destination for the DynamoDB Stream has to be specified as a Stream ARN on the table to capture changes.
+
+[[kinesis-binder-virtual-threads]]
+=== Virtual threads support
+
+Since 4.3.0, with Spring Boot, setting `spring.threads.virtual.enabled=true` on JDK 21 or later configures the Kinesis binder consumer channel adapters with virtual thread executors (`SimpleAsyncTaskExecutor` with virtual threads enabled):
+
+[source,properties]
+----
+spring.threads.virtual.enabled=true
+----
+
+* When `spring.cloud.stream.kinesis.binder.kpl-kcl-enabled` is `false` (the default), `KinesisMessageDrivenChannelAdapter` uses virtual threads for both `consumerExecutor` (`Consumer for [<destination>]-kinesis-consumer-N`) and `dispatcherExecutor` (`Consumer for [<destination>]-kinesis-dispatcher-N`).
+* When `spring.cloud.stream.kinesis.binder.kpl-kcl-enabled` is `true`, `KclMessageDrivenChannelAdapter` uses virtual threads for its scheduler `executor` (`Consumer for [<destination>]-kcl-N`).
+
+On JDK versions earlier than 21, the consumers use their default platform thread executors.
+
+IMPORTANT: Applications that already set `spring.threads.virtual.enabled=true` on JDK 21 or later have the consumers created by the Kinesis binder moved from platform threads to virtual threads when upgrading to 4.3.0.
+To keep platform threads for Kinesis consumers, set `spring.cloud.stream.kinesis.binder.virtual-threads-enabled=false`.
+This property defaults to `true`. Virtual threads are used when both it and `spring.threads.virtual.enabled` are `true`.
+
+Custom executors configured through a `ConsumerEndpointCustomizer` bean override the binder-configured executors.
 
 [[telling-the-binder-to-use-your-local-endpoint]]
 === Telling the binder to use your local endpoint

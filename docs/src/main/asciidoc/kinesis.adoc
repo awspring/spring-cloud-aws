@@ -178,6 +178,24 @@ public KclMessageDrivenChannelAdapter kclMessageDrivenChannelAdapter(KinesisAsyn
 
 NOTE: Unlike `KinesisMessageDrivenChannelAdapter`, the `KclMessageDrivenChannelAdapter` does not support explicit shard assignments.
 
+[[kinesis-virtual-threads]]
+==== Virtual threads support
+
+Since 4.3.0, when `KinesisMessageDrivenChannelAdapter` or `KclMessageDrivenChannelAdapter` runs in a Spring `ApplicationContext` with `spring.threads.virtual.enabled=true` on JDK 21 or later, the adapter automatically configures virtual thread executors (`SimpleAsyncTaskExecutor` with virtual threads enabled) whenever no custom executor has been explicitly set:
+
+[source,properties]
+----
+spring.threads.virtual.enabled=true
+----
+
+* On `KinesisMessageDrivenChannelAdapter`, virtual threads are configured for both `consumerExecutor` (threads named `<component-name>-kinesis-consumer-N`) and `dispatcherExecutor` (threads named `<component-name>-kinesis-dispatcher-N`).
+* On `KclMessageDrivenChannelAdapter`, virtual threads are configured for the scheduler `executor` (threads named `<component-name>-kcl-N`).
+
+On JDK versions earlier than 21, the adapters use their default platform thread executors.
+
+IMPORTANT: Applications that already set `spring.threads.virtual.enabled=true` on JDK 21 or later have Spring-managed `KinesisMessageDrivenChannelAdapter` and `KclMessageDrivenChannelAdapter` instances moved from platform threads to virtual threads when upgrading to 4.3.0.
+To keep platform threads on an adapter, call `setVirtualThreadsEnabled(false)` or explicitly configure custom executors via `setConsumerExecutor(...)`, `setDispatcherExecutor(...)`, or `setExecutor(...)`.
+
 ==== DynamoDB Streams support
 
 The `KinesisMessageDrivenChannelAdapter` and `KclMessageDrivenChannelAdapter` provide support for consuming CDC events from the https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html[DynamoDB Streams].
