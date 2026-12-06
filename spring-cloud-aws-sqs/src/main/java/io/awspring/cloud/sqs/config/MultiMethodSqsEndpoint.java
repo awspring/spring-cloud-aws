@@ -16,22 +16,32 @@
 package io.awspring.cloud.sqs.config;
 
 import io.awspring.cloud.sqs.annotation.SqsHandler;
+import io.awspring.cloud.sqs.listener.AsyncComponentAdapters;
+import io.awspring.cloud.sqs.listener.AsyncMessageListener;
 import io.awspring.cloud.sqs.listener.MessageListener;
 import io.awspring.cloud.sqs.listener.MessageListenerContainer;
+import io.awspring.cloud.sqs.listener.TaskExecutorAware;
+import io.awspring.cloud.sqs.listener.adapter.AsyncMessagingMessageListenerAdapter;
 import io.awspring.cloud.sqs.listener.adapter.CompositeInvocableHandler;
 import io.awspring.cloud.sqs.listener.adapter.MessagingMessageListenerAdapter;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.messaging.Message;
 import org.springframework.messaging.handler.annotation.support.MessageHandlerMethodFactory;
 import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
+import org.springframework.messaging.support.MessageBuilder;
 
 /**
  * A {@link SqsEndpoint} extension that supports multiple handler methods annotated with {@link SqsHandler}
  *
  * @author José Iêdo
+ * @author kubistar
  * @see SqsHandler
  */
 public class MultiMethodSqsEndpoint extends AbstractEndpoint {
@@ -137,11 +147,89 @@ public class MultiMethodSqsEndpoint extends AbstractEndpoint {
 
 		CompositeInvocableHandler compositeInvocableHandler = new CompositeInvocableHandler(invocableHandlerMethods,
 				defaultHandler);
-		container.setMessageListener(createMessageListenerInstance(compositeInvocableHandler));
+		long asyncHandlers = invocableHandlerMethods.stream()
+				.filter(handler -> CompletionStage.class.isAssignableFrom(handler.getReturnType().getParameterType()))
+				.count();
+		if (asyncHandlers == 0) {
+			container.setMessageListener(createMessageListenerInstance(compositeInvocableHandler));
+		}
+		else if (asyncHandlers == invocableHandlerMethods.size()) {
+			container.setAsyncMessageListener(createAsyncMessageListenerInstance(compositeInvocableHandler));
+		}
+		else {
+			// Mixed handlers: blocking handlers keep going through the blocking adapter, so they run on a message
+			// execution thread with the same observation scope and exception wrapping as before.
+			container.setAsyncMessageListener(new MixedHandlersMessageListener<>(compositeInvocableHandler,
+					AsyncComponentAdapters.adapt(createMessageListenerInstance(compositeInvocableHandler)),
+					createAsyncMessageListenerInstance(compositeInvocableHandler)));
+		}
+	}
+
+	/**
+	 * Create the {@link AsyncMessageListener} used when all {@link SqsHandler} methods return a
+	 * {@link CompletionStage}.
+	 * @param compositeInvocableHandler the composite of invocable handlers.
+	 * @param <T> the message payload type.
+	 * @return the listener.
+	 * @since 4.3
+	 */
+	protected <T> AsyncMessageListener<T> createAsyncMessageListenerInstance(
+			CompositeInvocableHandler compositeInvocableHandler) {
+		return new AsyncMessagingMessageListenerAdapter<>(compositeInvocableHandler);
 	}
 
 	protected <T> MessageListener<T> createMessageListenerInstance(
 			CompositeInvocableHandler compositeInvocableHandler) {
 		return new MessagingMessageListenerAdapter<>(compositeInvocableHandler);
 	}
+
+	/**
+	 * Routes each message to the blocking or to the asynchronous adapter according to the return type of the handler
+	 * selected for it.
+	 */
+	private static class MixedHandlersMessageListener<T> implements AsyncMessageListener<T>, TaskExecutorAware {
+
+		private final CompositeInvocableHandler compositeInvocableHandler;
+
+		private final AsyncMessageListener<T> blockingListener;
+
+		private final AsyncMessageListener<T> asyncListener;
+
+		MixedHandlersMessageListener(CompositeInvocableHandler compositeInvocableHandler,
+				AsyncMessageListener<T> blockingListener, AsyncMessageListener<T> asyncListener) {
+			this.compositeInvocableHandler = compositeInvocableHandler;
+			this.blockingListener = blockingListener;
+			this.asyncListener = asyncListener;
+		}
+
+		@Override
+		public void setTaskExecutor(TaskExecutor taskExecutor) {
+			if (this.blockingListener instanceof TaskExecutorAware taskExecutorAware) {
+				taskExecutorAware.setTaskExecutor(taskExecutor);
+			}
+		}
+
+		@Override
+		public CompletableFuture<Void> onMessage(Message<T> message) {
+			return select(message).onMessage(message);
+		}
+
+		@Override
+		public CompletableFuture<Void> onMessage(Collection<Message<T>> messages) {
+			return select(MessageBuilder.withPayload(messages).build()).onMessage(messages);
+		}
+
+		private AsyncMessageListener<T> select(Message<?> message) {
+			try {
+				return this.compositeInvocableHandler.returnsCompletionStage(message) ? this.asyncListener
+						: this.blockingListener;
+			}
+			catch (RuntimeException e) {
+				// No (or ambiguous) handler: let the blocking path report it as it always did.
+				return this.blockingListener;
+			}
+		}
+
+	}
+
 }
