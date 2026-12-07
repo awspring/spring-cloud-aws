@@ -31,6 +31,8 @@ Set `spring.cloud.aws.verified-permissions.method-security.enabled=false` to tur
 
 WebFlux is not supported. A reactive web application fails at startup instead of running annotated methods unchecked, unless `method-security.enabled=false`.
 
+The starter includes Spring AOP for the AVP advisors and does not change any security filter chain.
+
 === Securing methods
 
 [source,java]
@@ -62,12 +64,56 @@ class PhotoService {
 - When `action` is left out, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`).
 - `@AvpPostAuthorize` uses `returnObject` as the resource by default. A `null` resource is denied by default.
 - `@AvpPostFilter` sends the returned elements to `BatchIsAuthorized` in groups of 30 and returns a new collection with the allowed elements, in their original order. A returned `Stream` is filtered lazily, 30 elements at a time, and closing the result closes the source.
+- `@AvpPostFilter` supports `Collection`, array, `Map`, `Optional` and `Stream` return types. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`. A return type that is clearly unsupported is rejected before the method runs.
+- Post-filter publishes authorization events for element decisions and observations for filtering calls. A missing authentication fails before the method runs. An unauthenticated principal is denied with `AuthorizationDeniedException`, consistently with the other AVP annotations.
 - Pre-authorization runs after Spring Security's own pre-check. Post-authorization and post-filter ordering lets Spring Security's built-in post advice complete before the AVP advice during interceptor unwinding.
 
 A denial throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. Its `getAuthorizationResult()` is an `AvpAuthorizationResult`, which carries the action, the resource, the ids of the policies that decided, and any evaluation errors.
 
 Callers that are not authenticated are denied without calling Verified Permissions.
 When a call to Verified Permissions fails, for example through throttling, networking or IAM, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
+
+- `query` is an alternative to `action`, `resource`, `resourceType`, `resourceId` and `context` for complete control over one authorization request.
+- `@AvpPostFilter(query = "...")` evaluates the query for each returned element; the element is available as `filterObject` and `#filterObject`.
+
+=== Advanced authorization queries
+
+Use the `query` attribute when the convenience attributes are not enough. It is a SpEL expression that must evaluate to an `io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery` or an `io.awspring.cloud.verifiedpermissions.AuthorizationRequest` and it can carry the principal, action, action type, resource, context, and additional entities:
+
+[source,java]
+----
+@Service
+class PhotoAuthorization {
+
+    AuthorizationQuery viewQuery(String id) {
+        Entity photo = new Entity(EntityRef.of("Photo", id),
+                Map.of("owner", EntityRef.of("User", "alice")),
+                Set.of(EntityRef.of("Album", "a1")));
+        return new AuthorizationQuery(null, "ViewPhoto", photo.ref(),
+                Map.of("source", "web"), List.of(photo));
+    }
+
+    AuthorizationQuery filterQuery(Photo photo) {
+        return new AuthorizationQuery(null, "ViewPhoto", photo, Map.of(),
+                List.of(Entity.of(EntityRef.of("Album", "a1"))));
+    }
+}
+----
+
+[source,java]
+----
+@AvpPreAuthorize(query = "@photoAuthorization.viewQuery(#id)")
+Photo view(String id) { ... }
+
+@AvpPostFilter(query = "@photoAuthorization.filterQuery(filterObject)")
+List<Photo> album(String albumId) { ... }
+----
+
+A `null` principal resolves the current authentication. An explicit `PrincipalSource` is used as-is, including token principals, and skips the default principal resolver and `PrincipalEntityContributor` beans. The action type is optional and defaults to the configured namespace's `Action` type. It must be `Action` or `<namespace>::Action`; Verified Permissions validates it and the framework does not check it locally. Additional entities are sent with the request and are still subject to token-mode validation.
+
+`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`. `tokenMode` may still be set when the query leaves the principal to the current authentication; an explicit principal determines its own mode. `ContextProvider` values are still merged, and protected context keys cannot be overridden. `PolicyStoreResolver` remains responsible for policy store and namespace selection; `AuthorizationCall.actionType()` exposes the query's action type to resolvers and entity loaders.
+
+For post-filtering, the query expression is evaluated once per element. It may return a different resource for each element or a common resource for all elements. The element is available as `filterObject` (and `#filterObject`) in the query expression. For a `Map`, the element is a `Map.Entry`, so a query can use `filterObject.key` or `filterObject.value`.
 
 === Using `@PreAuthorize`
 
@@ -234,17 +280,19 @@ Batch and filter calls use the same cross-request cache and request-local dedupl
 | The principal is `User::"<authentication name>"`. Authorities starting with `ROLE_` become parents of type `Role`, so `ROLE_ADMIN` becomes `Role::"ADMIN"`. Calls use `IsAuthorized` and `BatchIsAuthorized`.
 
 | `identity-token`
-| The raw OIDC ID token is sent with `IsAuthorizedWithToken`, from a JWT resource server authentication or an OIDC login. Its claims become principal attributes.
+| The raw OIDC ID token (`token_use` = `id`) from an OIDC login is sent with `IsAuthorizedWithToken`. Its claims become principal attributes.
 
 | `access-token`
-| The raw JWT access token is sent. Its claims are placed in `context.token`, not on the principal.
+| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal.
 |===
 
-In token modes the policy store must have an identity source. Verified Permissions builds the user and group entities from the token itself, so requests that include entities of `principal-entity-type` or `group-entity-type` are rejected before they are sent.
+A JWT issued to a resource server is normally an access token, so use `access-token` with JWT resource-server authentication. `identity-token` requires an ID token, normally from an OIDC login. Verified Permissions rejects a token sent in the wrong mode because its `token_use` claim does not match.
+
+In token modes the policy store must have an identity source. Verified Permissions builds the user and group entities from the token itself, so a request must not contain entities of `principal-entity-type` or `group-entity-type` (`User` and `Role` by default). This restriction also applies to resources and related entities added by an `EntityLoader`, `EntityGraphResolver`, or `AuthorizationQuery.entities()`, not only to principal and group entities. For example, with the default types, loading a photo whose owner is returned as a `User` entity makes the request fail locally with `IllegalStateException` before Verified Permissions is called. Configure token-mode loaders so they do not return token-managed types; leave such references as identifiers by not supporting them in a loader.
 
 Opaque tokens cannot be validated by Verified Permissions. With opaque tokens, use token mode `entity` and provide a `PrincipalResolver` bean that maps the introspected attributes.
 
-Verified Permissions checks a token's signature, expiry and audience. It does not contact the identity provider, so a revoked token stays valid until it expires.
+Verified Permissions checks a token's signature and expiry. It does not contact the identity provider, so a revoked token stays valid until it expires.
 
 To change principal mapping completely, declare a `PrincipalResolver` bean.
 

@@ -23,9 +23,23 @@ import org.springframework.security.core.Authentication;
 /**
  * Metadata available while resolving one authorization call.
  *
+ * @param authentication the caller's authentication, if any
+ * @param action the action id
+ * @param resource the resource identifier
+ * @param methodInvocation the secured method invocation, if any
+ * @param returnObject the method return value, if any
+ * @param tokenModeOverride token mode override supplied by the annotation
+ * @param actionType the action type, if one was supplied
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record AuthorizationCall(@Nullable Authentication authentication, String action, EntityRef resource,
-		@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject, TokenModeOverride tokenModeOverride) {
+		@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject,
+		TokenModeOverride tokenModeOverride, @Nullable String actionType) {
+
+	public AuthorizationCall(@Nullable Authentication authentication, String action, EntityRef resource,
+			@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject,
+			TokenModeOverride tokenModeOverride) {
+		this(authentication, action, resource, methodInvocation, returnObject, tokenModeOverride, null);
+	}
 }

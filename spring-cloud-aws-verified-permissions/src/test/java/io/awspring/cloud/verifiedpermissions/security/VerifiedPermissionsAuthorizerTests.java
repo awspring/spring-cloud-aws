@@ -62,6 +62,40 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
+	void conflictingDuplicateEntitiesDoNotShareCachedDecisions() {
+		AtomicInteger calls = new AtomicInteger();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				calls.incrementAndGet();
+				String owner = request.entities().stream()
+						.filter(entity -> entity.ref().equals(EntityRef.of("Album", "a1")))
+						.map(entity -> (String) entity.attributes().get("owner")).findFirst().orElseThrow();
+				return owner.equals("alice") ? AuthorizationOutcome.allow("policy")
+						: AuthorizationOutcome.deny("policy");
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
+				new ConcurrentDecisionCache(100));
+		Entity aliceAlbum = new Entity(EntityRef.of("Album", "a1"), Map.of("owner", "alice"), Set.of());
+		Entity bobAlbum = new Entity(EntityRef.of("Album", "a1"), Map.of("owner", "bob"), Set.of());
+		AuthorizationQuery aliceFirst = new AuthorizationQuery(null, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of(),
+				List.of(aliceAlbum, bobAlbum));
+		AuthorizationQuery bobFirst = new AuthorizationQuery(null, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of(),
+				List.of(bobAlbum, aliceAlbum));
+
+		assertThat(authorizer.authorize(alice, aliceFirst, null, TokenModeOverride.DEFAULT).isGranted()).isTrue();
+		assertThat(authorizer.authorize(alice, bobFirst, null, TokenModeOverride.DEFAULT).isGranted()).isFalse();
+		assertThat(calls).hasValue(2);
+	}
+
+	@Test
 	void deniesMissingLoadedRootWithoutCallingService() {
 		AtomicInteger calls = new AtomicInteger();
 		EntityLoader loader = new EntityLoader() {
@@ -197,6 +231,32 @@ class VerifiedPermissionsAuthorizerTests {
 		assertThat(authorizer.authorize(alice, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of()).isGranted()).isTrue();
 
 		assertThat(calls).as("no trusted expiry, so the decision is not cached").hasValue(2);
+	}
+
+	@Test
+	void queryCanSupplyTokenPrincipalWithoutAuthentication() {
+		List<AuthorizationRequest> seen = new ArrayList<>();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				seen.add(request);
+				return AuthorizationOutcome.allow("policy");
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
+				new ConcurrentDecisionCache(100));
+		AuthorizationQuery query = new AuthorizationQuery(PrincipalSource.accessToken("jwt"), "ViewPhoto",
+				EntityRef.of("Photo", "1"), Map.of(), List.of());
+
+		assertThat(authorizer.authorize(null, query, null, TokenModeOverride.DEFAULT).isGranted()).isTrue();
+		assertThat(seen).singleElement()
+				.satisfies(request -> assertThat(request.principal()).isEqualTo(PrincipalSource.accessToken("jwt")));
 	}
 
 	private record PhotoDto(String id) {

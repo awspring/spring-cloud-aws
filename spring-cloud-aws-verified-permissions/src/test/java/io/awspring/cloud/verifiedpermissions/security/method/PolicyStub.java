@@ -35,6 +35,8 @@ public class PolicyStub {
 
 	final List<AuthorizationRequest> requests = new CopyOnWriteArrayList<>();
 
+	final List<BatchAuthorizationRequest> batchRequests = new CopyOnWriteArrayList<>();
+
 	final AtomicInteger batchCalls = new AtomicInteger();
 
 	public PolicyStub(String... allowed) {
@@ -58,6 +60,7 @@ public class PolicyStub {
 			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
 					BatchAuthorizationRequest request) {
 				batchCalls.incrementAndGet();
+				batchRequests.add(request);
 				return request.items().stream().map(item -> decide(item.action(), item.resource())).toList();
 			}
 		};

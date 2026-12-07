@@ -46,8 +46,11 @@ public record BatchAuthorizationRequest(PrincipalSource principal, List<Item> it
 	 * @param resource resource identifier
 	 * @param context Cedar context
 	 * @param entities entities needed by this item
+	 * @param actionType action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
+		 * configured namespace's {@code Action} type. Verified Permissions validates this value.
 	 */
-	public record Item(String action, EntityRef resource, Map<String, @Nullable Object> context, List<Entity> entities) {
+	public record Item(String action, EntityRef resource, Map<String, @Nullable Object> context, List<Entity> entities,
+			@Nullable String actionType) {
 		public Item {
 			Assert.hasText(action, "action must not be empty");
 			Assert.notNull(resource, "resource must not be null");
@@ -55,12 +58,16 @@ public record BatchAuthorizationRequest(PrincipalSource principal, List<Item> it
 			entities = List.copyOf(entities);
 		}
 
+		public Item(String action, EntityRef resource, Map<String, @Nullable Object> context, List<Entity> entities) {
+			this(action, resource, context, entities, null);
+		}
+
 		public Item(String action, EntityRef resource, Map<String, @Nullable Object> context) {
-			this(action, resource, context, List.of());
+			this(action, resource, context, List.of(), null);
 		}
 
 		public static Item of(String action, EntityRef resource) {
-			return new Item(action, resource, Map.of(), List.of());
+			return new Item(action, resource, Map.of(), List.of(), null);
 		}
 	}
 }

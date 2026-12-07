@@ -21,17 +21,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
+import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
+import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationHandler;
+import io.micrometer.observation.ObservationRegistry;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
@@ -47,15 +57,23 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
 import org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.security.authorization.AuthorizationEventPublisher;
+import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 class AvpMethodSecurityTests {
 
 	private final PolicyStub policies = new PolicyStub("ViewPhoto Photo::\"1\"", "DeletePhoto Photo::\"1\"",
-			"ViewPhoto Photo::\"3\"", "EditPhoto Photo::\"1\"", "Search Album::\"a1\"");
+			"ViewPhoto Photo::\"3\"", "EditPhoto Photo::\"1\"", "Search Album::\"a1\"", "ViewPhoto Album::\"a1\"");
+
+	private static final List<AuthorizationResult> authorizationEvents = new CopyOnWriteArrayList<>();
+
+	private static final List<Observation.Context> observations = new CopyOnWriteArrayList<>();
 
 	private AnnotationConfigApplicationContext context;
 
@@ -63,6 +81,8 @@ class AvpMethodSecurityTests {
 
 	@BeforeEach
 	void setUp() {
+		authorizationEvents.clear();
+		observations.clear();
 		context = new AnnotationConfigApplicationContext();
 		context.registerBean(PolicyStub.class, () -> policies);
 		context.register(Config.class);
@@ -107,6 +127,39 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void preAuthorizeQuerySuppliesPrincipalActionResourceContextAndEntities() {
+		assertThat(service.viewWithQuery("1")).isEqualTo("viewed 1");
+
+		AuthorizationRequest request = policies.requests.get(0);
+		assertThat(request.principal()).isEqualTo(PrincipalSource.entity(EntityRef.of("User", "bob")));
+		assertThat(request.action()).isEqualTo("ViewPhoto");
+		assertThat(request.resource()).isEqualTo(EntityRef.of("Photo", "1"));
+		assertThat(request.context()).containsEntry("source", "query");
+		assertThat(request.entities()).extracting(Entity::ref).contains(EntityRef.of("Photo", "1"));
+	}
+
+	@Test
+	void preAuthorizeQueryAcceptsAuthorizationRequest() {
+		assertThat(service.viewWithRequestQuery("1")).isEqualTo("viewed 1");
+		assertThat(policies.requests.get(0).principal()).isEqualTo(PrincipalSource.entity(EntityRef.of("User", "bob")));
+	}
+
+	@Test
+	void queryCanSupplyActionType() {
+		assertThatThrownBy(() -> service.shareWithQuery("1")).isInstanceOf(AuthorizationDeniedException.class);
+
+		AuthorizationRequest request = policies.requests.get(0);
+		assertThat(request.actionType()).isEqualTo("Custom::Action");
+		assertThat(request.action()).isEqualTo("SharePhoto");
+	}
+
+	@Test
+	void queryAttributesAreMutuallyExclusiveWithConvenienceAttributes() {
+		assertThatThrownBy(() -> service.invalidQuery("1")).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("cannot combine query");
+	}
+
+	@Test
 	void deniesUnauthenticatedCallersWithoutCallingVerifiedPermissions() {
 		SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("alice", "pw", List.of()) {
 			@Override
@@ -134,6 +187,12 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void postAuthorizeQueryCanUseReturnedObject() {
+		assertThat(service.findWithQuery("1").id()).isEqualTo("1");
+		assertThatThrownBy(() -> service.findWithQuery("2")).isInstanceOf(AuthorizationDeniedException.class);
+	}
+
+	@Test
 	void postFilterUsesBatchCalls() {
 		List<Photo> photos = IntStream.rangeClosed(1, 40).mapToObj(i -> new Photo(String.valueOf(i), "bob")).toList();
 
@@ -141,6 +200,77 @@ class AvpMethodSecurityTests {
 		assertThat(service.albumArray(photos.toArray(Photo[]::new))).extracting(Photo::id).containsExactly("1", "3");
 		assertThat(service.albumSet(Set.copyOf(photos))).extracting(Photo::id).containsExactlyInAnyOrder("1", "3");
 		assertThat(policies.batchCalls).hasValue(3);
+	}
+
+	@Test
+	void postFilterQueryCanUseElementAndAdditionalEntities() {
+		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
+
+		assertThat(service.albumWithQuery(photos)).extracting(Photo::id).containsExactly("1");
+		assertThat(policies.batchRequests).hasSize(1);
+		assertThat(policies.batchRequests.get(0).items()).extracting(item -> item.entities()).allSatisfy(
+				entities -> assertThat(entities).extracting(Entity::ref).contains(EntityRef.of("Album", "a1")));
+	}
+
+	@Test
+	void postFilterQueryCanUseCommonResource() {
+		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
+
+		assertThat(service.albumWithCommonResource(photos)).hasSize(2);
+		assertThat(policies.batchRequests.get(0).items()).extracting(item -> item.resource())
+				.containsOnly(EntityRef.of("Album", "a1"));
+	}
+
+	@Test
+	void postFilterSupportsMapAndOptional() {
+		Map<String, Photo> photos = new LinkedHashMap<>();
+		photos.put("a", new Photo("1", "alice"));
+		photos.put("b", new Photo("2", "bob"));
+		photos.put("c", new Photo("3", "alice"));
+
+		assertThat(service.albumMap(photos)).containsOnlyKeys("a", "c");
+		assertThat(service.optionalPhoto(new Photo("1", "alice"))).contains(new Photo("1", "alice"));
+		assertThat(service.optionalPhoto(new Photo("2", "bob"))).isEmpty();
+	}
+
+	@Test
+	void postFilterPublishesAuthorizationEventsAndObservations() {
+		service.album(List.of(new Photo("1", "alice"), new Photo("2", "bob")));
+
+		assertThat(authorizationEvents).hasSize(2);
+		assertThat(authorizationEvents).extracting(AuthorizationResult::isGranted).containsExactly(true, false);
+		assertThat(observations).hasSize(1);
+	}
+
+	@Test
+	void postFilterRejectsUnsupportedReturnTypeBeforeInvokingMethod() {
+		assertThatThrownBy(() -> service.unsupported()).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("Collection, array, Map, Optional and Stream");
+		assertThatThrownBy(() -> service.unsupportedIterable()).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("Collection, array, Map, Optional and Stream");
+		assertThat(service.unsupportedCalled).isFalse();
+	}
+
+	@Test
+	void postFilterWithoutAuthenticationThrowsBeforeInvokingMethod() {
+		SecurityContextHolder.clearContext();
+
+		assertThatThrownBy(() -> service.album(List.of(new Photo("1", "alice"))))
+				.isInstanceOf(AuthenticationCredentialsNotFoundException.class);
+	}
+
+	@Test
+	void postFilterWithUnauthenticatedTokenThrows() {
+		SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("alice", "pw", List.of()) {
+			@Override
+			public boolean isAuthenticated() {
+				return false;
+			}
+		});
+
+		assertThatThrownBy(() -> service.album(List.of())).isInstanceOf(AuthorizationDeniedException.class);
+		assertThatThrownBy(() -> service.album(List.of(new Photo("1", "alice"))))
+				.isInstanceOf(AuthorizationDeniedException.class);
 	}
 
 	@Test
@@ -188,6 +318,11 @@ class AvpMethodSecurityTests {
 		}
 
 		@Bean
+		PhotoAuthorization photoAuthorization() {
+			return new PhotoAuthorization();
+		}
+
+		@Bean
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPre(ObjectProvider<VerifiedPermissionsAuthorizer> avp, ApplicationContext context) {
 			return AvpPreAuthorizeAuthorizationManager
@@ -204,7 +339,29 @@ class AvpMethodSecurityTests {
 		@Bean
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPostFilter(ObjectProvider<VerifiedPermissionsAuthorizer> avp, ApplicationContext context) {
-			return new AvpPostFilterMethodInterceptor(avp::getObject, () -> handler(context));
+			AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(avp::getObject,
+					() -> handler(context));
+			interceptor.setAuthorizationEventPublisher(new AuthorizationEventPublisher() {
+				@Override
+				public <T> void publishAuthorizationEvent(Supplier<Authentication> authentication, T object,
+						AuthorizationResult result) {
+					authorizationEvents.add(result);
+				}
+			});
+			ObservationRegistry registry = ObservationRegistry.create();
+			registry.observationConfig().observationHandler(new ObservationHandler<Observation.Context>() {
+				@Override
+				public boolean supportsContext(Observation.Context context) {
+					return true;
+				}
+
+				@Override
+				public void onStop(Observation.Context context) {
+					observations.add(context);
+				}
+			});
+			interceptor.setObservationRegistry(registry);
+			return interceptor;
 		}
 
 		static DefaultMethodSecurityExpressionHandler handler(ApplicationContext context) {
@@ -220,11 +377,63 @@ class AvpMethodSecurityTests {
 	@interface CanDeletePhoto {
 	}
 
+	public static class PhotoAuthorization {
+
+		public AuthorizationQuery viewQuery(String id) {
+			return new AuthorizationQuery(PrincipalSource.entity(EntityRef.of("User", "bob")), "ViewPhoto",
+					EntityRef.of("Photo", id), Map.of("source", "query"), List.of(new Entity(EntityRef.of("Photo", id),
+							Map.of("owner", EntityRef.of("User", "bob")), Set.of())));
+		}
+
+		public AuthorizationRequest viewRequest(String id) {
+			return new AuthorizationRequest(PrincipalSource.entity(EntityRef.of("User", "bob")), "ViewPhoto",
+					EntityRef.of("Photo", id), Map.of(), List.of());
+		}
+
+		public AuthorizationQuery shareQuery(String id) {
+			return new AuthorizationQuery(null, "SharePhoto", "Custom::Action", EntityRef.of("Photo", id), Map.of(),
+					List.of());
+		}
+
+		public AuthorizationQuery returnedPhotoQuery(Photo photo) {
+			return new AuthorizationQuery("ViewPhoto", photo, Map.of(), null);
+		}
+
+		public AuthorizationQuery filterQuery(Photo photo) {
+			return new AuthorizationQuery(null, "ViewPhoto", photo, Map.of(),
+					List.of(Entity.of(EntityRef.of("Album", "a1"))));
+		}
+
+		public AuthorizationQuery commonResourceQuery() {
+			return new AuthorizationQuery("ViewPhoto", EntityRef.of("Album", "a1"), Map.of(), null);
+		}
+	}
+
 	static class PhotoService {
+
+		boolean unsupportedCalled;
 
 		@AvpPreAuthorize(action = "ViewPhoto", resource = "#photo")
 		public String view(Photo photo) {
 			return "viewed " + photo.id();
+		}
+
+		@AvpPreAuthorize(query = "@photoAuthorization.viewQuery(#id)")
+		public String viewWithQuery(String id) {
+			return "viewed " + id;
+		}
+
+		@AvpPreAuthorize(query = "@photoAuthorization.viewRequest(#id)")
+		public String viewWithRequestQuery(String id) {
+			return "viewed " + id;
+		}
+
+		@AvpPreAuthorize(query = "@photoAuthorization.shareQuery(#id)")
+		public void shareWithQuery(String id) {
+		}
+
+		@AvpPreAuthorize(action = "ViewPhoto", query = "@photoAuthorization.viewQuery(#id)")
+		public void invalidQuery(String id) {
 		}
 
 		@AvpPreAuthorize(resourceType = "Photo", resourceId = "#id")
@@ -245,6 +454,11 @@ class AvpMethodSecurityTests {
 			return new Photo(id, "bob");
 		}
 
+		@AvpPostAuthorize(query = "@photoAuthorization.returnedPhotoQuery(returnObject)")
+		public Photo findWithQuery(String id) {
+			return new Photo(id, "bob");
+		}
+
 		@AvpPostAuthorize(action = "ViewPhoto")
 		public Photo findNothing() {
 			return null;
@@ -252,6 +466,16 @@ class AvpMethodSecurityTests {
 
 		@AvpPostFilter(action = "ViewPhoto")
 		public List<Photo> album(List<Photo> photos) {
+			return photos;
+		}
+
+		@AvpPostFilter(query = "@photoAuthorization.filterQuery(filterObject)")
+		public List<Photo> albumWithQuery(List<Photo> photos) {
+			return photos;
+		}
+
+		@AvpPostFilter(query = "@photoAuthorization.commonResourceQuery()")
+		public List<Photo> albumWithCommonResource(List<Photo> photos) {
 			return photos;
 		}
 
@@ -268,6 +492,28 @@ class AvpMethodSecurityTests {
 		@AvpPostFilter(action = "ViewPhoto")
 		public Stream<Photo> albumStream(Stream<Photo> photos) {
 			return photos;
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public Map<String, Photo> albumMap(Map<String, Photo> photos) {
+			return photos;
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public Optional<Photo> optionalPhoto(Photo photo) {
+			return Optional.ofNullable(photo);
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public String unsupported() {
+			this.unsupportedCalled = true;
+			return "unsupported";
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public Iterable<Photo> unsupportedIterable() {
+			this.unsupportedCalled = true;
+			return () -> List.of(new Photo("1", "alice")).iterator();
 		}
 
 		@PreAuthorize("@avp.authorize('ViewPhoto', 'Photo', #id)")

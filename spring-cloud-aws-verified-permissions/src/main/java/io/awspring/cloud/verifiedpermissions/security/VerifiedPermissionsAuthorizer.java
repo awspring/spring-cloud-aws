@@ -18,6 +18,7 @@ package io.awspring.cloud.verifiedpermissions.security;
 import io.awspring.cloud.verifiedpermissions.AuthorizationOutcome;
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest;
+import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
@@ -117,39 +118,49 @@ public class VerifiedPermissionsAuthorizer {
 	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, String action, Object resource,
 			Map<String, ?> context, @Nullable MethodInvocation invocation, @Nullable Object returnObject,
 			TokenModeOverride override) {
-		return requestStateStore.within(
-				() -> authorizeWithin(authentication, action, resource, context, invocation, returnObject, override));
+		return authorize(authentication, new AuthorizationQuery(action, resource, context, returnObject), invocation,
+				override);
 	}
 
-	private AvpAuthorizationResult authorizeWithin(@Nullable Authentication authentication, String action,
-			Object resource, Map<String, ?> context, @Nullable MethodInvocation invocation,
-			@Nullable Object returnObject, TokenModeOverride override) {
-		Assert.hasText(action, "action must not be empty");
-		Object seeded = assembler.seed(resource);
-		AuthorizationCall unresolved = new AuthorizationCall(authentication, action, RequestAssembler.refOf(seeded),
-				invocation, returnObject, override);
-		PolicyStoreTarget target = policyStoreResolver.resolve(unresolved);
-		TokenMode tokenMode = override.apply(tokenModeResolver.resolve(unresolved));
+	/**
+	 * Authorizes one advanced query. A query-supplied principal is used as-is; otherwise the principal is resolved from
+	 * the authentication.
+	 * @param authentication the current authentication, if any
+	 * @param query the complete authorization query
+	 * @param invocation the method invocation the query belongs to, if any
+	 * @param override token mode override used when the query does not supply a principal
+	 * @return the authorization result
+	 */
+	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, AuthorizationQuery query,
+			@Nullable MethodInvocation invocation, TokenModeOverride override) {
+		return requestStateStore.within(() -> authorizeWithin(authentication, query, invocation, override));
+	}
+
+	private AvpAuthorizationResult authorizeWithin(@Nullable Authentication authentication, AuthorizationQuery query,
+			@Nullable MethodInvocation invocation, TokenModeOverride override) {
+		Pending pending = pending(authentication, query, invocation, override);
 		RequestAuthorizationState state = requestDeduplicationEnabled ? requestStateStore.current()
 				: new RequestAuthorizationState();
-		RequestAssembler.Resource resolved = assembler.resource(seeded, target, unresolved, state);
-		AuthorizationCall call = new AuthorizationCall(authentication, action, resolved.ref(), invocation, returnObject,
-				override);
-		if (!resolved.found()) {
-			return AvpAuthorizationResult.denied(action, resolved.ref(), "resource not found");
+		Prepared prepared = prepare(authentication, pending, state, requestStateStore.currentRequest(), new HashMap<>(),
+				invocation, override);
+		if (prepared.localResult() != null) {
+			return prepared.localResult();
 		}
-		PrincipalSource principal = assembler.principal(authentication, tokenMode, target, call);
-		if (principal == null) {
-			return AvpAuthorizationResult.unauthenticated(action, resolved.ref());
+		AuthorizationRequest request = assembler.request(prepared.principal(), query.action(), query.actionType(),
+				prepared.resource(), prepared.context());
+		AuthorizationOutcome outcome = cached(prepared.key(), authentication, prepared.principal(),
+				() -> operations.authorize(prepared.target(), request), state);
+		return AvpAuthorizationResult.of(query.action(), prepared.resource().ref(), outcome);
+	}
+
+	private static TokenMode tokenModeOf(PrincipalSource principal) {
+		if (principal instanceof PrincipalSource.IdentityToken) {
+			return TokenMode.IDENTITY_TOKEN;
 		}
-		Map<String, @Nullable Object> mergedContext = assembler.context(call, context,
-				requestStateStore.currentRequest());
-		AuthorizationRequest request = assembler.request(principal, action, resolved, mergedContext);
-		DecisionCacheKey key = DecisionCacheKey.of(target, tokenMode, principal, action, resolved.ref(), mergedContext,
-				request.entities());
-		AuthorizationOutcome outcome = cached(key, authentication, principal,
-				() -> operations.authorize(target, request), state);
-		return AvpAuthorizationResult.of(action, resolved.ref(), outcome);
+		if (principal instanceof PrincipalSource.AccessToken) {
+			return TokenMode.ACCESS_TOKEN;
+		}
+		return TokenMode.ENTITY;
 	}
 
 	public boolean isAuthorized(String action, Object resource) {
@@ -166,9 +177,9 @@ public class VerifiedPermissionsAuthorizer {
 
 	public Set<String> allowedActions(@Nullable Authentication authentication, Object resource,
 			Collection<String> actions) {
-		List<Query> queries = actions.stream()
-				.map(action -> new Query(action, resource, Map.of(), null, null, TokenModeOverride.DEFAULT)).toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries);
+		List<AuthorizationQuery> queries = actions.stream()
+				.map(action -> new AuthorizationQuery(action, resource, Map.of(), null)).toList();
+		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, null, TokenModeOverride.DEFAULT);
 		Set<String> allowed = new LinkedHashSet<>();
 		int index = 0;
 		for (String action : actions) {
@@ -191,10 +202,9 @@ public class VerifiedPermissionsAuthorizer {
 	public <T> List<T> filterAllowed(@Nullable Authentication authentication, Collection<? extends T> resources,
 			String action, Function<? super T, Map<String, ?>> context, @Nullable MethodInvocation invocation,
 			TokenModeOverride override) {
-		List<Query> queries = resources.stream()
-				.map(resource -> new Query(action, resource, context.apply(resource), resource, invocation, override))
-				.toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries);
+		List<AuthorizationQuery> queries = resources.stream()
+				.map(resource -> new AuthorizationQuery(action, resource, context.apply(resource), resource)).toList();
+		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, invocation, override);
 		List<T> allowed = new ArrayList<>();
 		int index = 0;
 		for (T resource : resources) {
@@ -211,22 +221,24 @@ public class VerifiedPermissionsAuthorizer {
 	 */
 	public List<AvpAuthorizationResult> authorizeAll(@Nullable Authentication authentication,
 			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return authorizeBatch(authentication, queries.stream().map(query -> new Query(query.action(), query.resource(),
-				query.context(), query.returnObject(), invocation, override)).toList());
+		return authorizeBatch(authentication, queries, invocation, override);
 	}
 
-	private List<AvpAuthorizationResult> authorizeBatch(@Nullable Authentication authentication, List<Query> queries) {
+	private List<AvpAuthorizationResult> authorizeBatch(@Nullable Authentication authentication,
+			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
 		return requestStateStore.within(() -> {
 			RequestAuthorizationState state = requestDeduplicationEnabled ? requestStateStore.current()
 					: new RequestAuthorizationState();
-			List<Pending> pending = queries.stream().map(query -> pending(authentication, query)).toList();
+			List<Pending> pending = queries.stream().map(query -> pending(authentication, query, invocation, override))
+					.toList();
 			assembler.preload(pending.stream()
 					.map(item -> new RequestAssembler.Root(item.resource(), item.target(), item.call())).toList(),
 					state);
 			Object request = requestStateStore.currentRequest();
 			Map<PrincipalKey, Optional<PrincipalSource>> principals = new HashMap<>();
 			List<Prepared> prepared = pending.stream()
-					.map(item -> prepare(authentication, item, state, request, principals)).toList();
+					.map(item -> prepare(authentication, item, state, request, principals, invocation, override))
+					.toList();
 			Map<GroupKey, List<Prepared>> groups = new LinkedHashMap<>();
 			for (Prepared item : prepared) {
 				if (item.localResult() == null) {
@@ -252,7 +264,8 @@ public class VerifiedPermissionsAuthorizer {
 				if (!misses.isEmpty()) {
 					List<BatchAuthorizationRequest.Item> requestItems = misses.stream()
 							.map(item -> new BatchAuthorizationRequest.Item(item.query().action(),
-									item.resource().ref(), item.context(), item.resource().entities()))
+									item.resource().ref(), item.context(), item.resource().entities(),
+									item.query().actionType()))
 							.toList();
 					List<AuthorizationOutcome> outcomes = operations.authorizeAll(entry.getKey().target(),
 							new BatchAuthorizationRequest(entry.getKey().principal(), requestItems, List.of()));
@@ -280,18 +293,21 @@ public class VerifiedPermissionsAuthorizer {
 		});
 	}
 
-	private Pending pending(@Nullable Authentication authentication, Query query) {
+	private Pending pending(@Nullable Authentication authentication, AuthorizationQuery query,
+			@Nullable MethodInvocation invocation, TokenModeOverride override) {
 		Object seeded = assembler.seed(query.resource());
 		AuthorizationCall unresolved = new AuthorizationCall(authentication, query.action(),
-				RequestAssembler.refOf(seeded), query.invocation(), query.returnObject(), query.override());
+				RequestAssembler.refOf(seeded), invocation, query.returnObject(), override, query.actionType());
 		PolicyStoreTarget target = policyStoreResolver.resolve(unresolved);
-		TokenMode tokenMode = query.override().apply(tokenModeResolver.resolve(unresolved));
+		TokenMode tokenMode = query.principal() != null ? tokenModeOf(query.principal())
+				: override.apply(tokenModeResolver.resolve(unresolved));
 		return new Pending(query, seeded, unresolved, target, tokenMode);
 	}
 
 	private Prepared prepare(@Nullable Authentication authentication, Pending pending, RequestAuthorizationState state,
-			@Nullable Object request, Map<PrincipalKey, Optional<PrincipalSource>> principals) {
-		Query query = pending.query();
+			@Nullable Object request, Map<PrincipalKey, Optional<PrincipalSource>> principals,
+			@Nullable MethodInvocation invocation, TokenModeOverride override) {
+		AuthorizationQuery query = pending.query();
 		PolicyStoreTarget target = pending.target();
 		TokenMode tokenMode = pending.tokenMode();
 		RequestAssembler.Resource resource = assembler.resource(pending.resource(), target, pending.call(), state);
@@ -300,20 +316,29 @@ public class VerifiedPermissionsAuthorizer {
 					resource, Map.of(), null,
 					AvpAuthorizationResult.denied(query.action(), resource.ref(), "resource not found"));
 		}
-		AuthorizationCall call = new AuthorizationCall(authentication, query.action(), resource.ref(),
-				query.invocation(), query.returnObject(), query.override());
-		PrincipalSource principal = principals
-				.computeIfAbsent(new PrincipalKey(target, tokenMode),
-						key -> Optional.ofNullable(assembler.principal(authentication, tokenMode, target, call)))
-				.orElse(null);
+		AuthorizationCall call = new AuthorizationCall(authentication, query.action(), resource.ref(), invocation,
+				query.returnObject(), override, query.actionType());
+		PrincipalSource principal;
+		if (query.principal() != null) {
+			principal = query.principal();
+		}
+		else {
+			principal = principals
+					.computeIfAbsent(new PrincipalKey(target, tokenMode),
+							key -> Optional.ofNullable(assembler.principal(authentication, tokenMode, target, call)))
+					.orElse(null);
+		}
 		if (principal == null) {
 			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "anonymous")),
 					resource, Map.of(), null, AvpAuthorizationResult.unauthenticated(query.action(), resource.ref()));
 		}
 		Map<String, @Nullable Object> context = assembler.context(call, query.context(), request);
-		DecisionCacheKey key = DecisionCacheKey.of(target, tokenMode, principal, query.action(), resource.ref(),
-				context, resource.entities());
-		return new Prepared(query, target, tokenMode, principal, resource, context, key, null);
+		List<Entity> entities = new ArrayList<>(resource.entities());
+		entities.addAll(query.entities());
+		RequestAssembler.Resource requestResource = new RequestAssembler.Resource(resource.ref(), entities, true);
+		DecisionCacheKey key = DecisionCacheKey.of(target, tokenMode, principal, query.action(), query.actionType(),
+				resource.ref(), context, requestResource.entities());
+		return new Prepared(query, target, tokenMode, principal, requestResource, context, key, null);
 	}
 
 	private AuthorizationOutcome cached(DecisionCacheKey key, @Nullable Authentication authentication,
@@ -373,23 +398,19 @@ public class VerifiedPermissionsAuthorizer {
 		return ((PrincipalSource.AccessToken) principal).token();
 	}
 
-	private record Query(String action, Object resource, Map<String, ?> context, @Nullable Object returnObject,
-			@Nullable MethodInvocation invocation, TokenModeOverride override) {
+	private record Pending(AuthorizationQuery query, Object resource, AuthorizationCall call, PolicyStoreTarget target,
+			TokenMode tokenMode) {
 	}
 
 	private record PrincipalKey(PolicyStoreTarget target, TokenMode tokenMode) {
 	}
 
-	private record Pending(Query query, Object resource, AuthorizationCall call, PolicyStoreTarget target,
-			TokenMode tokenMode) {
-	}
-
 	private record GroupKey(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal) {
 	}
 
-	private record Prepared(Query query, PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal,
-			RequestAssembler.Resource resource, Map<String, @Nullable Object> context, @Nullable DecisionCacheKey key,
-			@Nullable AvpAuthorizationResult localResult) {
+	private record Prepared(AuthorizationQuery query, PolicyStoreTarget target, TokenMode tokenMode,
+			PrincipalSource principal, RequestAssembler.Resource resource, Map<String, @Nullable Object> context,
+			@Nullable DecisionCacheKey key, @Nullable AvpAuthorizationResult localResult) {
 	}
 
 	@Nullable

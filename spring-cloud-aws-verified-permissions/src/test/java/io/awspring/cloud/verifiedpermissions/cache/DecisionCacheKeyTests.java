@@ -75,6 +75,35 @@ class DecisionCacheKeyTests {
 	}
 
 	@Test
+	void duplicateEntityPrecedenceProducesDistinctKeys() {
+		Entity alicePhoto = new Entity(EntityRef.of("Photo", "1"), Map.of("owner", "alice"), Set.of());
+		Entity bobPhoto = new Entity(EntityRef.of("Photo", "1"), Map.of("owner", "bob"), Set.of());
+
+		DecisionCacheKey aliceFirst = DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View",
+				EntityRef.of("Photo", "1"), Map.of(), List.of(alicePhoto, bobPhoto));
+		DecisionCacheKey bobFirst = DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View",
+				EntityRef.of("Photo", "1"), Map.of(), List.of(bobPhoto, alicePhoto));
+
+		assertThat(aliceFirst).isNotEqualTo(bobFirst);
+	}
+
+	@Test
+	void duplicatePrincipalEntityPrecedenceProducesDistinctKeys() {
+		Entity principal = Entity.of(EntityRef.of("User", "alice"));
+		Entity adminRole = new Entity(EntityRef.of("Role", "r1"), Map.of("level", "admin"), Set.of());
+		Entity userRole = new Entity(EntityRef.of("Role", "r1"), Map.of("level", "user"), Set.of());
+		PrincipalSource adminFirst = new PrincipalSource.EntityPrincipal(principal, List.of(adminRole, userRole));
+		PrincipalSource userFirst = new PrincipalSource.EntityPrincipal(principal, List.of(userRole, adminRole));
+
+		DecisionCacheKey adminKey = DecisionCacheKey.of(TARGET, TokenMode.ENTITY, adminFirst, "View",
+				EntityRef.of("Photo", "1"), Map.of(), List.of());
+		DecisionCacheKey userKey = DecisionCacheKey.of(TARGET, TokenMode.ENTITY, userFirst, "View",
+				EntityRef.of("Photo", "1"), Map.of(), List.of());
+
+		assertThat(adminKey).isNotEqualTo(userKey);
+	}
+
+	@Test
 	void equalValuesProduceEqualKeysRegardlessOfOrder() {
 		Map<String, Object> first = new LinkedHashMap<>();
 		first.put("a", 1);

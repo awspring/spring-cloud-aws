@@ -39,9 +39,12 @@ import org.springframework.util.ClassUtils;
  * <li>{@link TokenMode#ENTITY}: the principal is {@code <principalEntityType>::"<authentication name>"}. Each granted
  * authority that starts with the role prefix becomes a parent of type {@code groupEntityType} with the prefix removed,
  * so {@code ROLE_ADMIN} becomes {@code Role::"ADMIN"}.</li>
- * <li>{@link TokenMode#IDENTITY_TOKEN} / {@link TokenMode#ACCESS_TOKEN}: the raw JWT of a resource server
- * authentication (for example {@code JwtAuthenticationToken}) is sent. For {@code IDENTITY_TOKEN} the ID token of an
- * OIDC login is used too. Opaque tokens cannot be validated by Verified Permissions and are rejected.</li>
+ * <li>{@link TokenMode#IDENTITY_TOKEN}: the raw OIDC ID token ({@code token_use} = {@code id}) is sent, normally from
+ * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode. Opaque
+ * tokens cannot be validated by Verified Permissions and are rejected.</li>
+ * <li>{@link TokenMode#ACCESS_TOKEN}: the raw JWT access token ({@code token_use} = {@code access}) of a resource
+ * server authentication (for example {@code JwtAuthenticationToken}) is sent. Its claims are placed in
+ * {@code context.token}. Opaque tokens cannot be validated by Verified Permissions and are rejected.</li>
  * </ul>
  * Anonymous and unauthenticated callers resolve to {@code null}.
  *

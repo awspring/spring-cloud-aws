@@ -69,6 +69,9 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 			return null;
 		}
 		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication, invocation, null, false);
+		if (target.query() != null) {
+			return authorizer.get().authorize(authentication.get(), target.query(), invocation, target.tokenMode());
+		}
 		if (target.resource() == null) {
 			throw new IllegalArgumentException(
 					"@AvpPreAuthorize resource on " + invocation.getMethod() + " evaluated to null");

@@ -240,7 +240,7 @@ class VerifiedPermissionsAutoConfigurationTest {
 		contextRunner.withBean("customAuthorizer", VerifiedPermissionsAuthorizer.class, () -> custom).run(context -> {
 			assertThat(context).hasSingleBean(VerifiedPermissionsAuthorizer.class);
 			assertThat(context.getBean(VerifiedPermissionsAuthorizer.class)).isSameAs(custom);
-			assertThat(context).doesNotHaveBean("avp");
+			assertThat(context.getBean("avp")).isSameAs(custom);
 		});
 	}
 

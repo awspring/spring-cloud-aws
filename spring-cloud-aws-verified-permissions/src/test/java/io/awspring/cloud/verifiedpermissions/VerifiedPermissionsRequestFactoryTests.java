@@ -76,6 +76,16 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void usesCustomActionType() {
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
+				Map.of(), List.of(), "PhotoFlash::CustomAction");
+		IsAuthorizedRequest sdkRequest = factory.isAuthorized(target, request);
+
+		assertThat(sdkRequest.action().actionType()).isEqualTo("PhotoFlash::CustomAction");
+		assertThat(sdkRequest.action().actionId()).isEqualTo("ViewPhoto");
+	}
+
+	@Test
 	void keepsTypesThatAlreadyHaveANamespace() {
 		assertThat(factory.qualifyType(target, "Other::Photo")).isEqualTo("Other::Photo");
 		assertThat(factory.qualifyType(new PolicyStoreTarget("ps", null), "Photo")).isEqualTo("Photo");
@@ -168,6 +178,17 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThat(requests).extracting(request -> request.requests().size()).containsExactly(30, 30, 5);
 		assertThat(requests.get(2).requests().get(4).resource()).isEqualTo(id("PhotoFlash::Photo", "p64"));
 		assertThat(requests.get(0).requests().get(0).principal()).isEqualTo(id("PhotoFlash::User", "alice"));
+	}
+
+	@Test
+	void batchUsesCustomActionType() {
+		BatchAuthorizationRequest.Item item = new BatchAuthorizationRequest.Item("ViewPhoto",
+				new EntityRef("Photo", "1"), Map.of(), List.of(), "Custom::Action");
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, List.of(item), List.of()));
+
+		assertThat(requests.get(0).requests().get(0).action().actionType()).isEqualTo("Custom::Action");
 	}
 
 	@Test

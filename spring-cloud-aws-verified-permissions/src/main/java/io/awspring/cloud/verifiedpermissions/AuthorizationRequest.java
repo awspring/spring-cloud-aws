@@ -30,11 +30,13 @@ import org.springframework.util.Assert;
  * @param resource the resource
  * @param context the Cedar context
  * @param entities entities the policies need, for example the resource with its attributes
+ * @param actionType the action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
+	 * configured namespace's {@code Action} type. Verified Permissions validates this value.
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record AuthorizationRequest(PrincipalSource principal, String action, EntityRef resource,
-		Map<String, @Nullable Object> context, List<Entity> entities) {
+		Map<String, @Nullable Object> context, List<Entity> entities, @Nullable String actionType) {
 
 	public AuthorizationRequest {
 		Assert.notNull(principal, "principal must not be null");
@@ -44,7 +46,12 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 		entities = List.copyOf(entities);
 	}
 
+	public AuthorizationRequest(PrincipalSource principal, String action, EntityRef resource,
+			Map<String, @Nullable Object> context, List<Entity> entities) {
+		this(principal, action, resource, context, entities, null);
+	}
+
 	public static AuthorizationRequest of(PrincipalSource principal, String action, EntityRef resource) {
-		return new AuthorizationRequest(principal, action, resource, Map.of(), List.of());
+		return new AuthorizationRequest(principal, action, resource, Map.of(), List.of(), null);
 	}
 }

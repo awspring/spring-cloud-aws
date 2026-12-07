@@ -28,7 +28,10 @@ import java.lang.annotation.Target;
  * {@code BatchIsAuthorized}, 30 per call, so a list of N elements costs about N / 30 calls. Order is preserved and a
  * new collection is returned.
  * <p>
- * Supported return types: {@link java.util.Collection}, arrays and {@link java.util.stream.Stream}.
+ * Supported return types: {@link java.util.Collection}, arrays, {@link java.util.Map}, {@link java.util.Optional} and
+ * {@link java.util.stream.Stream}. For a map, the entry value is used as the resource when {@link #action()} is set and
+ * {@code filterObject} is the {@link java.util.Map.Entry}. For an {@code Optional}, a denied value becomes
+ * {@link java.util.Optional#empty()}.
  *
  * <pre class="code">
  * &#64;AvpPostFilter(action = "ViewPhoto")
@@ -45,9 +48,17 @@ import java.lang.annotation.Target;
 public @interface AvpPostFilter {
 
 	/**
-	 * The action id checked for every element.
+	 * SpEL expression for a complete per-element authorization query. The expression must evaluate to an
+	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery} or an
+	 * {@link io.awspring.cloud.verifiedpermissions.AuthorizationRequest}. The current element is available as
+	 * {@code filterObject}. Mutually exclusive with {@link #action()} and {@link #context()}.
 	 */
-	String action();
+	String query() default "";
+
+	/**
+	 * The action id checked for every element. Required unless {@link #query()} is set.
+	 */
+	String action() default "";
 
 	/**
 	 * Per-item SpEL expression for Cedar context. The current element is {@code filterObject}.

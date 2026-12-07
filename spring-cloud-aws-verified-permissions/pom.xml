@@ -38,6 +38,10 @@
 			<artifactId>spring-security-oauth2-core</artifactId>
 			<optional>true</optional>
 		</dependency>
+		<dependency>
+			<groupId>io.micrometer</groupId>
+			<artifactId>micrometer-observation</artifactId>
+		</dependency>
 
 		<!-- test dependencies -->
 		<dependency>

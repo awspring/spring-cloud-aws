@@ -34,6 +34,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -57,18 +59,28 @@ public final class DecisionCacheKey {
 	private final TokenMode tokenMode;
 	private final String principalDigest;
 	private final String action;
+	@Nullable
+	private final String actionType;
 	private final EntityRef resource;
 	private final String contextDigest;
 	private final String entityGraphDigest;
 
 	DecisionCacheKey(String cachePartition, String policyStoreId, @Nullable String namespace, TokenMode tokenMode,
 			String principalDigest, String action, EntityRef resource, String contextDigest, String entityGraphDigest) {
+		this(cachePartition, policyStoreId, namespace, tokenMode, principalDigest, action, null, resource,
+				contextDigest, entityGraphDigest);
+	}
+
+	DecisionCacheKey(String cachePartition, String policyStoreId, @Nullable String namespace, TokenMode tokenMode,
+			String principalDigest, String action, @Nullable String actionType, EntityRef resource,
+			String contextDigest, String entityGraphDigest) {
 		this.cachePartition = cachePartition;
 		this.policyStoreId = policyStoreId;
 		this.namespace = namespace;
 		this.tokenMode = tokenMode;
 		this.principalDigest = principalDigest;
 		this.action = action;
+		this.actionType = actionType;
 		this.resource = resource;
 		this.contextDigest = contextDigest;
 		this.entityGraphDigest = entityGraphDigest;
@@ -79,8 +91,43 @@ public final class DecisionCacheKey {
 	 */
 	public static DecisionCacheKey of(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal,
 			String action, EntityRef resource, Map<String, ?> context, Collection<Entity> entities) {
+		return of(target, tokenMode, principal, action, null, resource, context, entities);
+	}
+
+	/**
+	 * Creates the key of one authorization decision, including its action type.
+	 */
+	public static DecisionCacheKey of(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal,
+			String action, @Nullable String actionType, EntityRef resource, Map<String, ?> context,
+			Collection<Entity> entities) {
 		return new DecisionCacheKey(target.cachePartition(), target.policyStoreId(), target.namespace(), tokenMode,
-				digest(principal), action, resource, digest(context), digest(entities));
+				digestPrincipal(target, principal), action, actionType, resource, digest(context),
+				digest(effectiveEntities(target, entities)));
+	}
+
+	private static String digestPrincipal(PolicyStoreTarget target, PrincipalSource principal) {
+		if (principal instanceof PrincipalSource.EntityPrincipal entityPrincipal) {
+			List<Entity> entities = new ArrayList<>(entityPrincipal.relatedEntities().size() + 1);
+			entities.add(entityPrincipal.principal());
+			entities.addAll(entityPrincipal.relatedEntities());
+			return digest(Map.of("principal", target.qualify(entityPrincipal.principal().ref()), "entities",
+					effectiveEntities(target, entities)));
+		}
+		return digest(principal);
+	}
+
+	private static Collection<Entity> effectiveEntities(PolicyStoreTarget target, Collection<Entity> entities) {
+		Map<EntityRef, Entity> unique = new LinkedHashMap<>();
+		entities.forEach(entity -> unique.merge(target.qualify(entity.ref()), entity, DecisionCacheKey::merge));
+		return unique.values();
+	}
+
+	private static Entity merge(Entity first, Entity second) {
+		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(second.attributes());
+		attributes.putAll(first.attributes());
+		LinkedHashSet<EntityRef> parents = new LinkedHashSet<>(first.parents());
+		parents.addAll(second.parents());
+		return new Entity(first.ref(), attributes, parents);
 	}
 
 	/**
@@ -107,14 +154,15 @@ public final class DecisionCacheKey {
 		return this == other || other instanceof DecisionCacheKey key && cachePartition.equals(key.cachePartition)
 				&& policyStoreId.equals(key.policyStoreId) && Objects.equals(namespace, key.namespace)
 				&& tokenMode == key.tokenMode && principalDigest.equals(key.principalDigest)
-				&& action.equals(key.action) && resource.equals(key.resource) && contextDigest.equals(key.contextDigest)
+				&& action.equals(key.action) && Objects.equals(actionType, key.actionType)
+				&& resource.equals(key.resource) && contextDigest.equals(key.contextDigest)
 				&& entityGraphDigest.equals(key.entityGraphDigest);
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(cachePartition, policyStoreId, namespace, tokenMode, principalDigest, action, resource,
-				contextDigest, entityGraphDigest);
+		return Objects.hash(cachePartition, policyStoreId, namespace, tokenMode, principalDigest, action, actionType,
+				resource, contextDigest, entityGraphDigest);
 	}
 
 	@Override

@@ -75,6 +75,10 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 		}
 		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication,
 				result.getMethodInvocation(), result.getResult(), true);
+		if (target.query() != null) {
+			return authorizer.get().authorize(authentication.get(), target.query(), result.getMethodInvocation(),
+					target.tokenMode());
+		}
 		if (target.resource() == null) {
 			return denyNullResource ? io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult.denied(
 					target.action(), io.awspring.cloud.verifiedpermissions.EntityRef.of("Unknown", "null"),

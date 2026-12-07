@@ -81,7 +81,8 @@ public class VerifiedPermissionsRequestFactory {
 		all.addAll(principal.relatedEntities());
 		all.addAll(request.entities());
 		return IsAuthorizedRequest.builder().policyStoreId(target.policyStoreId())
-				.principal(identifier(target, principal.principal().ref())).action(action(target, request.action()))
+				.principal(identifier(target, principal.principal().ref()))
+				.action(action(target, request.action(), request.actionType()))
 				.resource(identifier(target, request.resource())).context(context(target, request.context()))
 				.entities(entities(target, all)).build();
 	}
@@ -89,7 +90,7 @@ public class VerifiedPermissionsRequestFactory {
 	public IsAuthorizedWithTokenRequest isAuthorizedWithToken(PolicyStoreTarget target, AuthorizationRequest request) {
 		checkTokenEntities(target, request.entities());
 		IsAuthorizedWithTokenRequest.Builder builder = IsAuthorizedWithTokenRequest.builder()
-				.policyStoreId(target.policyStoreId()).action(action(target, request.action()))
+				.policyStoreId(target.policyStoreId()).action(action(target, request.action(), request.actionType()))
 				.resource(identifier(target, request.resource())).context(context(target, request.context()))
 				.entities(entities(target, request.entities()));
 		applyToken(builder, request.principal());
@@ -113,8 +114,9 @@ public class VerifiedPermissionsRequestFactory {
 			chunk.forEach(item -> all.addAll(item.entities()));
 			List<BatchIsAuthorizedInputItem> items = chunk.stream()
 					.map(item -> BatchIsAuthorizedInputItem.builder().principal(principalId)
-							.action(action(target, item.action())).resource(identifier(target, item.resource()))
-							.context(context(target, item.context())).build())
+							.action(action(target, item.action(), item.actionType()))
+							.resource(identifier(target, item.resource())).context(context(target, item.context()))
+							.build())
 					.toList();
 			requests.add(BatchIsAuthorizedRequest.builder().policyStoreId(target.policyStoreId())
 					.entities(entities(target, all)).requests(items).build());
@@ -131,7 +133,8 @@ public class VerifiedPermissionsRequestFactory {
 			chunk.forEach(item -> all.addAll(item.entities()));
 			checkTokenEntities(target, all);
 			List<BatchIsAuthorizedWithTokenInputItem> items = chunk.stream()
-					.map(item -> BatchIsAuthorizedWithTokenInputItem.builder().action(action(target, item.action()))
+					.map(item -> BatchIsAuthorizedWithTokenInputItem.builder()
+							.action(action(target, item.action(), item.actionType()))
 							.resource(identifier(target, item.resource())).context(context(target, item.context()))
 							.build())
 					.toList();
@@ -171,8 +174,9 @@ public class VerifiedPermissionsRequestFactory {
 		return attributeValue(new PolicyStoreTarget("unused", null), value, "attribute");
 	}
 
-	private ActionIdentifier action(PolicyStoreTarget target, String action) {
-		String type = target.namespace() == null ? "Action" : target.namespace() + "::Action";
+	private ActionIdentifier action(PolicyStoreTarget target, String action, @Nullable String actionType) {
+		String type = actionType != null ? target.qualifyType(actionType)
+				: target.namespace() == null ? "Action" : target.namespace() + "::Action";
 		return ActionIdentifier.builder().actionType(type).actionId(action).build();
 	}
 

@@ -49,6 +49,7 @@ import org.aopalliance.intercept.MethodInvocation;
 import org.springframework.aop.Advisor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -218,6 +219,20 @@ public class VerifiedPermissionsAutoConfiguration {
 	static class MethodSecurityConfiguration {
 
 		@Bean
+		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+		static BeanFactoryPostProcessor verifiedPermissionsAuthorizerAlias() {
+			return beanFactory -> {
+				if (!beanFactory.containsBean("avp")) {
+					String[] authorizerNames = beanFactory.getBeanNamesForType(VerifiedPermissionsAuthorizer.class,
+							true, false);
+					if (authorizerNames.length == 1) {
+						beanFactory.registerAlias(authorizerNames[0], "avp");
+					}
+				}
+			};
+		}
+
+		@Bean
 		@ConditionalOnMissingBean
 		PrincipalResolver verifiedPermissionsPrincipalResolver(VerifiedPermissionsProperties properties) {
 			return new DefaultPrincipalResolver(properties.getTokenMode(), properties.getPrincipalEntityType(),
@@ -287,11 +302,16 @@ public class VerifiedPermissionsAutoConfiguration {
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPostFilterAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
 				ObjectProvider<MethodSecurityExpressionHandler> handlers,
+				ObjectProvider<ObservationRegistry> observationRegistry,
+				ObjectProvider<AuthorizationEventPublisher> eventPublisher,
 				ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 				ApplicationContext context) {
 			AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(
 					SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
 			securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
+			interceptor.setObservationRegistry(observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP));
+			interceptor.setAuthorizationEventPublisher(
+					eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
 			return interceptor;
 		}
 	}

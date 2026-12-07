@@ -267,7 +267,12 @@ final class RequestAssembler {
 
 	public AuthorizationRequest request(PrincipalSource principal, String action, Resource resource,
 			Map<String, @Nullable Object> context) {
-		return new AuthorizationRequest(principal, action, resource.ref(), context, resource.entities());
+		return request(principal, action, null, resource, context);
+	}
+
+	public AuthorizationRequest request(PrincipalSource principal, String action, @Nullable String actionType,
+			Resource resource, Map<String, @Nullable Object> context) {
+		return new AuthorizationRequest(principal, action, resource.ref(), context, resource.entities(), actionType);
 	}
 
 	public BatchAuthorizationRequest sameResource(PrincipalSource principal, Resource resource,

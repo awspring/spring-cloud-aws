@@ -35,6 +35,8 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 
 	private static final long serialVersionUID = 1L;
 
+	private static final String UNAUTHENTICATED_REASON = "no authenticated principal";
+
 	private final String action;
 
 	private final EntityRef resource;
@@ -62,7 +64,7 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	}
 
 	public static AvpAuthorizationResult unauthenticated(String action, EntityRef resource) {
-		return denied(action, resource, "no authenticated principal");
+		return denied(action, resource, UNAUTHENTICATED_REASON);
 	}
 
 	public static AvpAuthorizationResult denied(String action, EntityRef resource, String reason) {
@@ -97,6 +99,14 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	@Nullable
 	public String getReason() {
 		return reason;
+	}
+
+	/**
+	 * Returns whether this result represents a missing authenticated principal.
+	 * @return {@code true} when no authenticated principal was available
+	 */
+	public boolean isUnauthenticated() {
+		return UNAUTHENTICATED_REASON.equals(this.reason);
 	}
 
 	@Override

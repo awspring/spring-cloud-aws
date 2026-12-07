@@ -52,6 +52,14 @@ import java.lang.annotation.Target;
 public @interface AvpPreAuthorize {
 
 	/**
+	 * SpEL expression for a complete authorization query. The expression must evaluate to an
+	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery} or an
+	 * {@link io.awspring.cloud.verifiedpermissions.AuthorizationRequest}. Mutually exclusive with {@link #action()},
+	 * {@link #resource()}, {@link #resourceType()}, {@link #resourceId()} and {@link #context()}.
+	 */
+	String query() default "";
+
+	/**
 	 * The action id. Defaults to the method name with its first letter in upper case ({@code deletePhoto} →
 	 * {@code DeletePhoto}).
 	 */
