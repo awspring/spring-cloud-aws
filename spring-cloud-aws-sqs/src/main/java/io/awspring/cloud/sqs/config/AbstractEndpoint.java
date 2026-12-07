@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.sqs.config;
 
+import io.awspring.cloud.sqs.listener.AbstractMessageListenerContainer;
 import io.awspring.cloud.sqs.listener.AsyncMessageListener;
 import io.awspring.cloud.sqs.listener.BatchVisibility;
 import io.awspring.cloud.sqs.listener.ListenerMode;
@@ -23,6 +24,7 @@ import io.awspring.cloud.sqs.listener.MessageListenerContainer;
 import io.awspring.cloud.sqs.listener.acknowledgement.BatchAcknowledgement;
 import io.awspring.cloud.sqs.listener.adapter.AsyncMessagingMessageListenerAdapter;
 import io.awspring.cloud.sqs.listener.adapter.MessagingMessageListenerAdapter;
+import io.awspring.cloud.sqs.support.converter.AbstractMessagingMessageConverter;
 import java.lang.reflect.Method;
 import java.util.Collection;
 import java.util.List;
@@ -31,10 +33,11 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
 import org.springframework.core.BridgeMethodResolver;
 import org.springframework.core.MethodParameter;
-import org.springframework.lang.Nullable;
 import org.springframework.messaging.handler.annotation.support.MessageHandlerMethodFactory;
+import org.springframework.messaging.handler.invocation.HandlerMethodArgumentResolver;
 import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
 import org.springframework.util.Assert;
 
@@ -42,6 +45,7 @@ import org.springframework.util.Assert;
  * Base class for implementing a {@link HandlerMethodEndpoint}.
  *
  * @author Tomaz Fernandes
+ * @author José Iêdo
  * @since 3.0
  */
 public abstract class AbstractEndpoint implements HandlerMethodEndpoint {
@@ -57,6 +61,12 @@ public abstract class AbstractEndpoint implements HandlerMethodEndpoint {
 	private Method method;
 
 	private MessageHandlerMethodFactory handlerMethodFactory;
+
+	@Nullable
+	private MethodPayloadTypeInferrer methodPayloadTypeInferrer;
+
+	@Nullable
+	private List<HandlerMethodArgumentResolver> argumentResolvers;
 
 	protected AbstractEndpoint(Collection<String> queueNames, @Nullable String listenerContainerFactoryName,
 			String id) {
@@ -91,6 +101,14 @@ public abstract class AbstractEndpoint implements HandlerMethodEndpoint {
 	}
 
 	/**
+	 * Get the bean instance to be used when handling a message for this endpoint.
+	 * @return the bean instance.
+	 */
+	public Object getBean() {
+		return this.bean;
+	}
+
+	/**
 	 * Set the method to be used when handling a message for this endpoint.
 	 * @param method the method.
 	 */
@@ -107,6 +125,35 @@ public abstract class AbstractEndpoint implements HandlerMethodEndpoint {
 	public void setHandlerMethodFactory(MessageHandlerMethodFactory handlerMethodFactory) {
 		Assert.notNull(handlerMethodFactory, "handlerMethodFactory cannot be null");
 		this.handlerMethodFactory = handlerMethodFactory;
+	}
+
+	/**
+	 * Get the {@link MessageHandlerMethodFactory} to be used for handling messages in this endpoint.
+	 * @return the factory.
+	 */
+	@Nullable
+	public MessageHandlerMethodFactory getMessageHandlerMethodFactory() {
+		return this.handlerMethodFactory;
+	}
+
+	/**
+	 * Set the {@link MethodPayloadTypeInferrer} to be used for inferring payload types from method signatures.
+	 *
+	 * @param inferrer the inferrer instance, or null to disable inference.
+	 */
+	@Override
+	public void setMethodPayloadTypeInferrer(@Nullable MethodPayloadTypeInferrer inferrer) {
+		this.methodPayloadTypeInferrer = inferrer;
+	}
+
+	/**
+	 * Set the argument resolvers to be used for inferring payload types if a methodPayloadTypeInferrer is set.
+	 *
+	 * @param argumentResolvers the argument resolvers, may be null.
+	 */
+	@Override
+	public void setArgumentResolvers(@Nullable List<HandlerMethodArgumentResolver> argumentResolvers) {
+		this.argumentResolvers = argumentResolvers;
 	}
 
 	@Override
@@ -161,11 +208,30 @@ public abstract class AbstractEndpoint implements HandlerMethodEndpoint {
 		Assert.notNull(this.handlerMethodFactory, "No handlerMethodFactory has been set");
 		InvocableHandlerMethod handlerMethod = this.handlerMethodFactory.createInvocableHandlerMethod(this.bean,
 				this.method);
+
+		if (this.methodPayloadTypeInferrer != null
+				&& container instanceof AbstractMessageListenerContainer<?, ?, ?> amlc) {
+			MethodPayloadMetadata payloadMetadata = this.methodPayloadTypeInferrer.inferPayloadMetadata(this.method,
+					this.argumentResolvers);
+			if (payloadMetadata != null) {
+				amlc.setPayloadDeserializationType(payloadMetadata.payloadClass(), payloadMetadata.conversionHint());
+			}
+			disableDefaultPayloadTypeMapper(amlc);
+		}
+
 		if (CompletionStage.class.isAssignableFrom(handlerMethod.getReturnType().getParameterType())) {
 			container.setAsyncMessageListener(createAsyncMessageListenerInstance(handlerMethod));
 		}
 		else {
 			container.setMessageListener(createMessageListenerInstance(handlerMethod));
+		}
+	}
+
+	private void disableDefaultPayloadTypeMapper(AbstractMessageListenerContainer<?, ?, ?> container) {
+		var converter = container.getContainerOptions().getMessageConverter();
+		if (converter instanceof AbstractMessagingMessageConverter<?> amc && amc.isUsingDefaultPayloadTypeMapper()) {
+			// Disable JavaType header based mapping
+			amc.setPayloadTypeMapper(msg -> null);
 		}
 	}
 

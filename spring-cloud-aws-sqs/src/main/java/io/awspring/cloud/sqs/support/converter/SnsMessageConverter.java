@@ -15,20 +15,20 @@
  */
 package io.awspring.cloud.sqs.support.converter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.springframework.core.GenericTypeResolver;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.ResolvableType;
-import org.springframework.lang.Nullable;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.converter.MessageConverter;
 import org.springframework.messaging.converter.SmartMessageConverter;
 import org.springframework.messaging.support.GenericMessage;
 import org.springframework.util.Assert;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * @author Michael Sosa
@@ -38,11 +38,11 @@ import org.springframework.util.Assert;
  */
 public class SnsMessageConverter implements SmartMessageConverter {
 
-	private final ObjectMapper jsonMapper;
+	private final JsonMapper jsonMapper;
 
 	private final MessageConverter payloadConverter;
 
-	public SnsMessageConverter(MessageConverter payloadConverter, ObjectMapper jsonMapper) {
+	public SnsMessageConverter(MessageConverter payloadConverter, JsonMapper jsonMapper) {
 		Assert.notNull(payloadConverter, "payloadConverter must not be null");
 		Assert.notNull(jsonMapper, "jsonMapper must not be null");
 		this.payloadConverter = payloadConverter;
@@ -94,13 +94,13 @@ public class SnsMessageConverter implements SmartMessageConverter {
 	}
 
 	@Override
-	public Message<?> toMessage(Object payload, MessageHeaders headers) {
+	public Message<?> toMessage(Object payload, @Nullable MessageHeaders headers) {
 		throw new UnsupportedOperationException(
 				"This converter only supports reading a SNS notification and not writing them");
 	}
 
 	@Override
-	public Message<?> toMessage(Object payload, MessageHeaders headers, Object conversionHint) {
+	public Message<?> toMessage(Object payload, @Nullable MessageHeaders headers, @Nullable Object conversionHint) {
 		throw new UnsupportedOperationException(
 				"This converter only supports reading a SNS notification and not writing them");
 	}

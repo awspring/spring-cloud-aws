@@ -1,5 +1,5 @@
 /*
- * Copyright 2013-2023 the original author or authors.
+ * Copyright 2013-2025 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +29,7 @@ import io.awspring.cloud.sqs.listener.QueueNotFoundStrategy;
 import io.awspring.cloud.sqs.listener.SqsHeaders;
 import io.awspring.cloud.sqs.support.converter.ContextAwareMessagingMessageConverter;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
@@ -38,7 +39,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -50,6 +54,7 @@ import software.amazon.awssdk.services.sqs.model.*;
 
 /**
  * @author Tomaz Fernandes
+ * @author Hyunggeol Lee
  */
 @SuppressWarnings("unchecked")
 class SqsTemplateTests {
@@ -573,6 +578,215 @@ class SqsTemplateTests {
 	}
 
 	@Test
+	void shouldPartitionMessagesIntoBatchesOf10() {
+		String queue = "test-queue";
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("payload-" + i).build()).toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		List<SendMessageBatchRequest> captured = new ArrayList<>();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			captured.add(request);
+			return CompletableFuture.completedFuture(
+					SendMessageBatchResponse.builder().successful(successEntries(request.entries())).build());
+		});
+
+		SqsOperations template = SqsTemplate.newSyncTemplate(mockClient);
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		assertThat(captured).hasSize(3);
+		assertThat(captured.get(0).entries()).hasSize(10);
+		assertThat(captured.get(1).entries()).hasSize(10);
+		assertThat(captured.get(2).entries()).hasSize(5);
+		assertThat(result.successful()).hasSize(25);
+		assertThat(result.failed()).isEmpty();
+	}
+
+	@Test
+	void shouldStopSendingFifoBatchesAfterPartialFailure() {
+		String queue = "test-queue.fifo";
+		String groupId = "test-group";
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("payload-" + i)
+						.setHeader(SqsHeaders.MessageSystemAttributes.SQS_MESSAGE_GROUP_ID_HEADER, groupId).build())
+				.toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		AtomicInteger callCount = new AtomicInteger();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			List<SendMessageBatchRequestEntry> entries = request.entries();
+			if (callCount.incrementAndGet() == 2) {
+				return CompletableFuture.completedFuture(
+						SendMessageBatchResponse.builder().successful(successEntries(entries.subList(0, 5)))
+								.failed(failedEntries(entries.subList(5, entries.size()))).build());
+			}
+			return CompletableFuture
+					.completedFuture(SendMessageBatchResponse.builder().successful(successEntries(entries)).build());
+		});
+
+		SqsTemplate template = SqsTemplate.builder().configure(
+				options -> options.sendBatchFailureHandlingStrategy(SendBatchFailureHandlingStrategy.DO_NOT_THROW))
+				.sqsAsyncClient(mockClient).build();
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		then(mockClient).should(times(2)).sendMessageBatch(any(SendMessageBatchRequest.class));
+		assertThat(result.successful()).hasSize(15);
+		assertThat(result.failed()).hasSize(10);
+		assertThat(result.failed().stream()
+				.filter(f -> f.errorMessage().equals("Skipped due to previous batch failure")).count()).isEqualTo(5);
+	}
+
+	@Test
+	void shouldGroupMessagesByMessageGroupIdForFifoQueues() {
+		String queue = "test-queue.fifo";
+		String groupA = "group-a";
+		String groupB = "group-b";
+		List<Message<String>> messages = IntStream.range(0, 27).mapToObj(i -> MessageBuilder.withPayload("payload-" + i)
+				.setHeader(SqsHeaders.MessageSystemAttributes.SQS_MESSAGE_GROUP_ID_HEADER, i < 15 ? groupA : groupB)
+				.build()).toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		List<SendMessageBatchRequest> captured = new ArrayList<>();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			captured.add(request);
+			return CompletableFuture.completedFuture(
+					SendMessageBatchResponse.builder().successful(successEntries(request.entries())).build());
+		});
+
+		SqsOperations template = SqsTemplate.newSyncTemplate(mockClient);
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		assertThat(result.successful()).hasSize(27);
+		assertThat(result.failed()).isEmpty();
+		assertThat(captured).hasSize(4);
+		assertThat(captured).allSatisfy(request -> {
+			String firstGroupId = request.entries().get(0).messageGroupId();
+			assertThat(request.entries()).allMatch(entry -> firstGroupId.equals(entry.messageGroupId()));
+		});
+	}
+
+	@Test
+	void shouldBinPackAutoGeneratedGroupIdMessagesForFifoQueues() {
+		String queue = "test-queue.fifo";
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("payload-" + i).build()).toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		List<SendMessageBatchRequest> captured = new ArrayList<>();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			captured.add(request);
+			return CompletableFuture.completedFuture(
+					SendMessageBatchResponse.builder().successful(successEntries(request.entries())).build());
+		});
+
+		SqsOperations template = SqsTemplate.newSyncTemplate(mockClient);
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		assertThat(captured).hasSize(3);
+		assertThat(captured.get(0).entries()).hasSize(10);
+		assertThat(captured.get(1).entries()).hasSize(10);
+		assertThat(captured.get(2).entries()).hasSize(5);
+		assertThat(result.successful()).hasSize(25);
+		assertThat(result.failed()).isEmpty();
+		assertThat(captured).allSatisfy(request -> assertThat(request.entries())
+				.allSatisfy(entry -> assertThat(entry.messageGroupId()).isNotNull()));
+	}
+
+	@Test
+	void shouldHandleBatchExceptionForStandardQueues() {
+		String queue = "test-queue";
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("payload-" + i).build()).toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			if (request.entries().get(0).messageBody().equals("payload-10")) {
+				return CompletableFuture.failedFuture(new RuntimeException("test exception"));
+			}
+			return CompletableFuture.completedFuture(
+					SendMessageBatchResponse.builder().successful(successEntries(request.entries())).build());
+		});
+
+		SqsTemplate template = SqsTemplate.builder().configure(
+				options -> options.sendBatchFailureHandlingStrategy(SendBatchFailureHandlingStrategy.DO_NOT_THROW))
+				.sqsAsyncClient(mockClient).build();
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		assertThat(result.successful().size() + result.failed().size()).isEqualTo(25);
+		assertThat(result.failed()).isNotEmpty();
+		assertThat(result.failed()).allSatisfy(f -> assertThat(f.errorMessage()).isEqualTo("test exception"));
+	}
+
+	@Test
+	void shouldHandleBatchExceptionForFifoQueues() {
+		String queue = "test-queue.fifo";
+		String groupId = "test-group";
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("payload-" + i)
+						.setHeader(SqsHeaders.MessageSystemAttributes.SQS_MESSAGE_GROUP_ID_HEADER, groupId).build())
+				.toList();
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+
+		AtomicInteger callCount = new AtomicInteger();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class))).willAnswer(invocation -> {
+			SendMessageBatchRequest request = invocation.getArgument(0);
+			if (callCount.incrementAndGet() == 2) {
+				return CompletableFuture.failedFuture(new RuntimeException("test fifo exception"));
+			}
+			return CompletableFuture.completedFuture(
+					SendMessageBatchResponse.builder().successful(successEntries(request.entries())).build());
+		});
+
+		SqsTemplate template = SqsTemplate.builder().configure(
+				options -> options.sendBatchFailureHandlingStrategy(SendBatchFailureHandlingStrategy.DO_NOT_THROW))
+				.sqsAsyncClient(mockClient).build();
+		SendResult.Batch<String> result = template.sendMany(queue, messages);
+
+		then(mockClient).should(times(2)).sendMessageBatch(any(SendMessageBatchRequest.class));
+		assertThat(result.successful()).hasSize(10);
+		assertThat(result.failed()).hasSize(15);
+		assertThat(result.failed().stream().filter(f -> f.errorMessage().equals("test fifo exception")).count())
+				.isEqualTo(10);
+		assertThat(result.failed().stream()
+				.filter(f -> f.errorMessage().equals("Skipped due to previous batch failure")).count()).isEqualTo(5);
+	}
+
+	private static List<software.amazon.awssdk.services.sqs.model.Message> sqsMessages(int count) {
+		return IntStream.range(0, count)
+				.mapToObj(i -> software.amazon.awssdk.services.sqs.model.Message.builder().build())
+				.collect(Collectors.toCollection(ArrayList::new));
+	}
+
+	@Test
 	void shouldCreateByDefaultIfQueueNotFound() {
 		String queue = "test-queue";
 		String payload = "test-payload";
@@ -712,6 +926,40 @@ class SqsTemplateTests {
 			assertThat(receivedPayload.firstProperty).isEqualTo(payload.firstProperty);
 			assertThat(receivedPayload.secondProperty).isEqualTo(payload.secondProperty);
 		});
+	}
+
+	@Test
+	void shouldConvertToPayloadClassOfEachReceive() throws Exception {
+		String queue = "test-queue";
+		SampleRecord payload = new SampleRecord("first-prop", "second-prop");
+		String payloadString = new ObjectMapper().writeValueAsString(payload);
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+		ReceiveMessageResponse receiveMessageResponse = ReceiveMessageResponse.builder()
+				.messages(builder -> builder.messageId(UUID.randomUUID().toString())
+						.receiptHandle("test-receipt-handle").body(payloadString).build())
+				.build();
+		given(mockClient.receiveMessage(any(ReceiveMessageRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(receiveMessageResponse));
+		DeleteMessageBatchResponse deleteResponse = DeleteMessageBatchResponse.builder()
+				.successful(builder -> builder.id(UUID.randomUUID().toString())).build();
+		given(mockClient.deleteMessageBatch(any(DeleteMessageBatchRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(deleteResponse));
+		SqsOperations template = SqsTemplate.newSyncTemplate(mockClient);
+
+		Optional<Message<?>> rawMessage = template.receive(from -> from.queue(queue));
+		assertThat(rawMessage).isPresent()
+				.hasValueSatisfying(message -> assertThat(message.getPayload()).isEqualTo(payloadString));
+		Optional<Message<SampleRecord>> convertedMessage = template.receive(from -> from.queue(queue),
+				SampleRecord.class);
+		assertThat(convertedMessage).isPresent()
+				.hasValueSatisfying(message -> assertThat(message.getPayload()).isEqualTo(payload));
+		Optional<Message<?>> rawMessageAgain = template.receive(from -> from.queue(queue));
+		assertThat(rawMessageAgain).isPresent()
+				.hasValueSatisfying(message -> assertThat(message.getPayload()).isEqualTo(payloadString));
 	}
 
 	record SampleRecord(String firstProperty, String secondProperty) {
@@ -1192,6 +1440,58 @@ class SqsTemplateTests {
 	}
 
 	@Test
+	void shouldHandleNonUuidMessageIdInSendResponse() {
+		String queue = "test-queue";
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+		String nonUuidMessageId = "92898073-7bd6a160-5797b060-54a7e539";
+		SendMessageResponse response = SendMessageResponse.builder().messageId(nonUuidMessageId).build();
+		given(mockClient.sendMessage(any(SendMessageRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(response));
+		SqsOperations template = SqsTemplate.builder().sqsAsyncClient(mockClient)
+				.configure(options -> options.convertMessageIdToUuid(false)).build();
+		String payload = "test-payload";
+		SendResult<String> result = template.send(to -> to.queue(queue).payload(payload));
+		assertThat(result.messageId())
+				.isEqualTo(UUID.nameUUIDFromBytes(nonUuidMessageId.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+		assertThat(result.additionalInformation().get(SqsTemplateParameters.SQS_RAW_MESSAGE_ID_PARAMETER_NAME))
+				.isEqualTo(nonUuidMessageId);
+	}
+
+	@Test
+	void shouldHandleNonUuidMessageIdInBatchSendResponse() {
+		String queue = "test-queue";
+		String payload1 = "test-payload-1";
+		String payload2 = "test-payload-2";
+		Message<String> message1 = MessageBuilder.withPayload(payload1).build();
+		Message<String> message2 = MessageBuilder.withPayload(payload2).build();
+		List<Message<String>> messages = List.of(message1, message2);
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+		mockQueueAttributes(mockClient, Map.of());
+		String nonUuidMessageId1 = "92898073-7bd6a160-5797b060-54a7e539";
+		String nonUuidMessageId2 = "a2898073-8bd6a160-6797b060-64a7e539";
+		SendMessageBatchResponse response = SendMessageBatchResponse.builder()
+				.successful(
+						builder -> builder.id(message1.getHeaders().getId().toString()).messageId(nonUuidMessageId1),
+						builder -> builder.id(message2.getHeaders().getId().toString()).messageId(nonUuidMessageId2))
+				.build();
+		given(mockClient.sendMessageBatch(any(SendMessageBatchRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(response));
+		SqsOperations template = SqsTemplate.builder().sqsAsyncClient(mockClient)
+				.configure(options -> options.convertMessageIdToUuid(false)).build();
+		SendResult.Batch<String> results = template.sendMany(queue, messages);
+		assertThat(results.successful()).hasSize(2);
+		results.successful().forEach(result -> {
+			assertThat(result.messageId()).isNotNull();
+		});
+	}
+
+	@Test
 	void shouldPropagateTracingAsMessageSystemAttribute() {
 		String queue = "test-queue";
 		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
@@ -1218,4 +1518,117 @@ class SqsTemplateTests {
 				value -> assertThat(value.stringValue()).isEqualTo("abc"));
 	}
 
+	@Test
+	void shouldRemoveFailedQueueAttributesFromCache() {
+		// Given - First attempt will fail
+		String queue = "test-queue";
+		String payload = "test-payload";
+
+		CompletableFuture<GetQueueUrlResponse> failedFuture = new CompletableFuture<>();
+		failedFuture.completeExceptionally(new RuntimeException("Queue attributes resolution failed"));
+
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class))).willReturn(failedFuture);
+
+		SqsOperations template = SqsTemplate.newTemplate(mockClient);
+
+		// When - First attempt should fail
+		assertThatThrownBy(() -> template.send(queue, payload)).isInstanceOf(MessagingOperationFailedException.class);
+
+		// Then - Setup successful response for retry
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+
+		mockQueueAttributes(mockClient, Map.of());
+
+		SendMessageResponse sendResponse = SendMessageResponse.builder().messageId(UUID.randomUUID().toString())
+				.build();
+		given(mockClient.sendMessage(any(SendMessageRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(sendResponse));
+
+		// When - Retry should work (not use cached failure)
+		SendResult<String> result = template.send(queue, payload);
+
+		// Then - Verify getQueueUrl was called twice (failure was not cached)
+		then(mockClient).should(times(2)).getQueueUrl(any(GetQueueUrlRequest.class));
+		assertThat(result.endpoint()).isEqualTo(queue);
+		assertThat(result.message().getPayload()).isEqualTo(payload);
+	}
+
+	@Test
+	void shouldCacheSuccessfulQueueAttributes() {
+		// Given - Setup successful responses
+		String queue = "test-queue";
+		String payload1 = "test-payload-1";
+		String payload2 = "test-payload-2";
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+
+		SendMessageResponse sendResponse = SendMessageResponse.builder().messageId(UUID.randomUUID().toString())
+				.build();
+		given(mockClient.sendMessage(any(SendMessageRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(sendResponse));
+
+		SqsOperations template = SqsTemplate.newTemplate(mockClient);
+
+		// When - Send twice to same queue
+		SendResult<String> result1 = template.send(queue, payload1);
+		SendResult<String> result2 = template.send(queue, payload2);
+
+		// Then - Queue URL should be cached (only called once)
+		then(mockClient).should(times(1)).getQueueUrl(any(GetQueueUrlRequest.class));
+		then(mockClient).should(times(2)).sendMessage(any(SendMessageRequest.class));
+	}
+
+	@Test
+	void shouldCacheSuccessfulQueueAttributesWithAttributeNames() {
+		// Given - Template with queueAttributeNames configured
+		String queue = "test-queue";
+		String payload1 = "test-payload-1";
+		String payload2 = "test-payload-2";
+
+		GetQueueUrlResponse urlResponse = GetQueueUrlResponse.builder().queueUrl(queue).build();
+		given(mockClient.getQueueUrl(any(GetQueueUrlRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(urlResponse));
+
+		GetQueueAttributesResponse attributesResponse = GetQueueAttributesResponse.builder()
+				.attributes(Map.of(QueueAttributeName.QUEUE_ARN, "test-arn")).build();
+		given(mockClient.getQueueAttributes(any(Consumer.class)))
+				.willReturn(CompletableFuture.completedFuture(attributesResponse));
+
+		SendMessageResponse sendResponse = SendMessageResponse.builder().messageId(UUID.randomUUID().toString())
+				.build();
+		given(mockClient.sendMessage(any(SendMessageRequest.class)))
+				.willReturn(CompletableFuture.completedFuture(sendResponse));
+
+		// Create template with queueAttributeNames configured
+		SqsOperations template = SqsTemplate.builder().sqsAsyncClient(mockClient)
+				.configure(
+						options -> options.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN)))
+				.buildSyncTemplate();
+
+		// When - Send twice to same queue
+		template.send(queue, payload1);
+		template.send(queue, payload2);
+
+		// Then - Queue attributes should be cached (only called once each)
+		then(mockClient).should(times(1)).getQueueUrl(any(GetQueueUrlRequest.class));
+		then(mockClient).should(times(1)).getQueueAttributes(any(Consumer.class));
+		then(mockClient).should(times(2)).sendMessage(any(SendMessageRequest.class));
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Consumer<SendMessageBatchResultEntry.Builder>[] successEntries(
+			List<SendMessageBatchRequestEntry> entries) {
+		return entries.stream().<Consumer<SendMessageBatchResultEntry.Builder>> map(
+				e -> b -> b.id(e.id()).messageId(UUID.randomUUID().toString())).toArray(Consumer[]::new);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Consumer<BatchResultErrorEntry.Builder>[] failedEntries(List<SendMessageBatchRequestEntry> entries) {
+		return entries.stream().<Consumer<BatchResultErrorEntry.Builder>> map(
+				e -> b -> b.id(e.id()).message("error").code("ERR").senderFault(true)).toArray(Consumer[]::new);
+	}
 }

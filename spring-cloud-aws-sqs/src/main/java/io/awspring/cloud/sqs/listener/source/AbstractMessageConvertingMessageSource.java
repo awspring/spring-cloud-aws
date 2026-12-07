@@ -26,9 +26,9 @@ import io.awspring.cloud.sqs.support.converter.MessagingMessageConverter;
 import java.util.Collection;
 import java.util.Objects;
 import java.util.stream.Collectors;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.lang.Nullable;
 import org.springframework.messaging.Message;
 
 /**
@@ -45,6 +45,7 @@ import org.springframework.messaging.Message;
  * method/.
  *
  * @author Tomaz Fernandes
+ * @author Jeongmin Kim
  * @since 3.0
  */
 public abstract class AbstractMessageConvertingMessageSource<T, S> implements MessageSource<T> {
@@ -76,6 +77,50 @@ public abstract class AbstractMessageConvertingMessageSource<T, S> implements Me
 					AcknowledgementAwareMessageConversionContext.class,
 					aamcc -> aamcc.setAcknowledgementCallback(callback));
 		}
+	}
+
+	/**
+	 * Set the payload deserialization type. This will be used by the message converter to deserialize messages to the
+	 * target type. Note that type mappers in MessagingMessageConverters take precedence over this type.
+	 * @param payloadDeserializationType the target class
+	 */
+	public void setPayloadDeserializationType(@Nullable Class<?> payloadDeserializationType) {
+		this.setPayloadDeserializationType(payloadDeserializationType, null);
+	}
+
+	/**
+	 * Set the payload deserialization type and conversion hint.
+	 * @param payloadDeserializationType the target class
+	 * @param conversionHint an optional hint for a smart message converter
+	 */
+	public void setPayloadDeserializationType(@Nullable Class<?> payloadDeserializationType,
+			@Nullable Object conversionHint) {
+		ConfigUtils.INSTANCE.acceptBothIfNoneNull(payloadDeserializationType, this.messageConversionContext,
+				(payloadType, context) -> doConfigurePayloadTypeOnContext(payloadType, conversionHint, context));
+	}
+
+	/**
+	 * Hook method for subclasses to configure the payload type on their specific MessageConversionContext
+	 * implementation.
+	 * @param payloadType the payload type to configure
+	 * @param context the message conversion context
+	 */
+	protected void doConfigurePayloadTypeOnContext(Class<?> payloadType, MessageConversionContext context) {
+	}
+
+	/**
+	 * Hook method for subclasses to configure the payload type and conversion hint on their specific
+	 * {@link MessageConversionContext} implementation.
+	 * <p>
+	 * The default implementation delegates to {@link #doConfigurePayloadTypeOnContext(Class, MessageConversionContext)}
+	 * for backwards compatibility with existing subclasses.
+	 * @param payloadType the payload type to configure
+	 * @param conversionHint an optional hint for a smart message converter
+	 * @param context the message conversion context
+	 */
+	protected void doConfigurePayloadTypeOnContext(Class<?> payloadType, @Nullable Object conversionHint,
+			MessageConversionContext context) {
+		doConfigurePayloadTypeOnContext(payloadType, context);
 	}
 
 	@Nullable
@@ -112,6 +157,10 @@ public abstract class AbstractMessageConvertingMessageSource<T, S> implements Me
 	@Nullable
 	protected MessageConversionContext getMessageConversionContext() {
 		return this.messageConversionContext;
+	}
+
+	protected MessagingMessageConverter<S> getMessagingMessageConverter() {
+		return this.messagingMessageConverter;
 	}
 
 }

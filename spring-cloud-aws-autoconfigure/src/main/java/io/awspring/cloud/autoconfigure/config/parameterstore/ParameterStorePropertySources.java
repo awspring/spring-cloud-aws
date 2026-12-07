@@ -18,7 +18,7 @@ package io.awspring.cloud.autoconfigure.config.parameterstore;
 import io.awspring.cloud.parameterstore.ParameterStorePropertySource;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 import software.amazon.awssdk.services.ssm.SsmClient;
 
@@ -55,14 +55,6 @@ public class ParameterStorePropertySources {
 			}
 		}
 		return null;
-	}
-
-	static class AwsParameterPropertySourceNotFoundException extends RuntimeException {
-
-		AwsParameterPropertySourceNotFoundException(Exception source) {
-			super(source);
-		}
-
 	}
 
 }

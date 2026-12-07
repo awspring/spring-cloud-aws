@@ -15,7 +15,6 @@
  */
 package io.awspring.cloud.sns.handlers;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.awspring.cloud.sns.annotation.handlers.NotificationMessage;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -23,6 +22,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
@@ -30,8 +30,10 @@ import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.converter.StringHttpMessageConverter;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.util.StringUtils;
+import software.amazon.awssdk.messagemanager.sns.SnsMessageManager;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Handles conversion of SNS notification value to a variable that is annotated with {@link NotificationMessage}.
@@ -46,18 +48,30 @@ public class NotificationMessageHandlerMethodArgumentResolver
 
 	private final List<HttpMessageConverter<?>> messageConverter;
 
+	@Nullable
+	private final SnsMessageManager snsMessageManager;
+
+	public static final List<HttpMessageConverter<?>> converters = Arrays.asList(new JacksonJsonHttpMessageConverter(),
+			new StringHttpMessageConverter());
+
 	public NotificationMessageHandlerMethodArgumentResolver() {
-		this(Arrays.asList(new MappingJackson2HttpMessageConverter(), new StringHttpMessageConverter()));
+		this(converters);
 	}
 
 	public NotificationMessageHandlerMethodArgumentResolver(List<HttpMessageConverter<?>> messageConverter) {
+		this(messageConverter, null);
+	}
+
+	public NotificationMessageHandlerMethodArgumentResolver(List<HttpMessageConverter<?>> messageConverter,
+			@Nullable SnsMessageManager snsMessageManager) {
+		this.snsMessageManager = snsMessageManager;
 		this.messageConverter = messageConverter;
 	}
 
 	private static MediaType getMediaType(JsonNode content) {
 		JsonNode contentTypeNode = content.findPath("MessageAttributes").findPath("contentType");
 		if (contentTypeNode.isObject()) {
-			String contentType = contentTypeNode.findPath("Value").asText();
+			String contentType = contentTypeNode.findPath("Value").asString();
 			if (StringUtils.hasText(contentType)) {
 				return MediaType.parseMediaType(contentType);
 			}
@@ -75,13 +89,16 @@ public class NotificationMessageHandlerMethodArgumentResolver
 	@SuppressWarnings({ "unchecked", "rawtypes" })
 	protected Object doResolveArgumentFromNotificationMessage(JsonNode content, HttpInputMessage request,
 			Class<?> parameterType) {
-		if (!"Notification".equals(content.get("Type").asText())) {
+		if (!"Notification".equals(content.get("Type").asString())) {
 			throw new IllegalArgumentException(
 					"@NotificationMessage annotated parameters are only allowed for method that receive a notification message.");
 		}
 
 		MediaType mediaType = getMediaType(content);
-		String messageContent = content.findPath("Message").asText();
+		String messageContent = content.findPath("Message").asString();
+		if (snsMessageManager != null) {
+			verifySignature(content.toString());
+		}
 		for (HttpMessageConverter<?> converter : this.messageConverter) {
 			if (converter.canRead(parameterType, mediaType)) {
 				try {
@@ -97,6 +114,10 @@ public class NotificationMessageHandlerMethodArgumentResolver
 
 		throw new HttpMessageNotReadableException(
 				"Error converting notification message with payload:" + messageContent, request);
+	}
+
+	private void verifySignature(String payload) {
+		snsMessageManager.parseMessage(payload);
 	}
 
 	public static final class ByteArrayHttpInputMessage implements HttpInputMessage {
@@ -119,8 +140,7 @@ public class NotificationMessageHandlerMethodArgumentResolver
 		}
 
 		private Charset getCharset() {
-			return this.mediaType.getCharset() != null ? this.mediaType.getCharset()
-					: Charset.forName(StandardCharsets.UTF_8.name());
+			return this.mediaType.getCharset() != null ? this.mediaType.getCharset() : StandardCharsets.UTF_8;
 		}
 
 		@Override

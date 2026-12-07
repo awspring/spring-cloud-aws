@@ -20,7 +20,7 @@ import java.util.Collection;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 import org.springframework.util.CollectionUtils;
 
 /**
@@ -89,6 +89,14 @@ public class ConfigUtils {
 
 	public <T> ConfigUtils acceptMany(Collection<T> values, Consumer<T> consumer) {
 		values.forEach(consumer);
+		return this;
+	}
+
+	public <T, V> ConfigUtils acceptManyIfNotNullAndInstance(@Nullable T value, Collection<?> values, Class<V> clazz,
+			BiConsumer<T, V> consumer) {
+		if (value != null) {
+			values.forEach(v -> acceptIfInstance(v, clazz, instance -> consumer.accept(value, instance)));
+		}
 		return this;
 	}
 

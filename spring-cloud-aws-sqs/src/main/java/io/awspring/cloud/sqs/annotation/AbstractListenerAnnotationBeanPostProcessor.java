@@ -15,14 +15,15 @@
  */
 package io.awspring.cloud.sqs.annotation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.awspring.cloud.sqs.ConfigUtils;
+import io.awspring.cloud.sqs.DefaultMessageConverterConfiguration;
 import io.awspring.cloud.sqs.config.Endpoint;
 import io.awspring.cloud.sqs.config.EndpointRegistrar;
 import io.awspring.cloud.sqs.config.HandlerMethodEndpoint;
 import io.awspring.cloud.sqs.config.SqsEndpoint;
 import io.awspring.cloud.sqs.config.SqsListenerConfigurer;
 import io.awspring.cloud.sqs.listener.acknowledgement.handler.AcknowledgementMode;
+import io.awspring.cloud.sqs.support.converter.legacy.JacksonMessageConverterMigration;
 import io.awspring.cloud.sqs.support.resolver.AcknowledgmentHandlerMethodArgumentResolver;
 import io.awspring.cloud.sqs.support.resolver.BatchAcknowledgmentArgumentResolver;
 import io.awspring.cloud.sqs.support.resolver.BatchPayloadMethodArgumentResolver;
@@ -35,10 +36,12 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
+import org.jspecify.annotations.Nullable;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
@@ -53,9 +56,7 @@ import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.core.MethodIntrospector;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.convert.support.DefaultConversionService;
-import org.springframework.lang.Nullable;
 import org.springframework.messaging.converter.CompositeMessageConverter;
-import org.springframework.messaging.converter.MappingJackson2MessageConverter;
 import org.springframework.messaging.converter.MessageConverter;
 import org.springframework.messaging.converter.SimpleMessageConverter;
 import org.springframework.messaging.converter.StringMessageConverter;
@@ -76,6 +77,8 @@ import org.springframework.util.StringUtils;
  *
  * @author Tomaz Fernandes
  * @author Joao Calassio
+ * @author José Iêdo
+ * @author Matej Nedic
  * @since 3.0
  */
 public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Annotation>
@@ -97,6 +100,8 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 	@Nullable
 	private BeanExpressionContext expressionContext;
 
+	private final List<HandlerMethodArgumentResolver> argumentResolvers = new ArrayList<>();
+
 	@Override
 	public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
 		Class<?> targetClass = AopUtils.getTargetClass(bean);
@@ -105,6 +110,10 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 		}
 		detectAnnotationsAndRegisterEndpoints(bean, targetClass);
 		return bean;
+	}
+
+	protected EndpointRegistrar createEndpointRegistrar() {
+		return new EndpointRegistrar();
 	}
 
 	@Nullable
@@ -120,15 +129,32 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 		Map<Method, A> annotatedMethods = MethodIntrospector.selectMethods(targetClass,
 				(MethodIntrospector.MetadataLookup<A>) method -> AnnotatedElementUtils.findMergedAnnotation(method,
 						getAnnotationClass()));
-		if (annotatedMethods.isEmpty()) {
+
+		A classListener = AnnotatedElementUtils.findMergedAnnotation(targetClass, getAnnotationClass());
+		boolean hasMethodLevelListeners = !annotatedMethods.isEmpty();
+		boolean hasClassLevelListeners = classListener != null;
+
+		if (!hasMethodLevelListeners && !hasClassLevelListeners) {
 			this.nonAnnotatedClasses.add(targetClass);
 		}
-		annotatedMethods.entrySet().stream()
-				.map(entry -> createAndConfigureEndpoint(bean, entry.getKey(), entry.getValue()))
-				.forEach(this.endpointRegistrar::registerEndpoint);
+		else {
+			if (hasMethodLevelListeners) {
+				annotatedMethods.entrySet().stream()
+						.map(entry -> createAndConfigureEndpoint(bean, entry.getKey(), entry.getValue()))
+						.forEach(this.endpointRegistrar::registerEndpoint);
+			}
+
+			if (hasClassLevelListeners) {
+				Set<Method> handlerMethods = getHandlerMethods(targetClass);
+				createAndConfigureMultiMethodEndpoint(bean, targetClass, classListener,
+						new ArrayList<>(handlerMethods));
+			}
+		}
 	}
 
 	protected abstract Class<A> getAnnotationClass();
+
+	protected abstract Set<Method> getHandlerMethods(Class<?> targetClass);
 
 	private Endpoint createAndConfigureEndpoint(Object bean, Method method, A annotation) {
 		Endpoint endpoint = createEndpoint(annotation);
@@ -136,11 +162,34 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 			hme.setBean(bean);
 			hme.setMethod(method);
 			hme.setHandlerMethodFactory(this.delegatingHandlerMethodFactory);
+			hme.setArgumentResolvers(this.argumentResolvers);
 		});
 		return endpoint;
 	}
 
+	private void createAndConfigureMultiMethodEndpoint(Object bean, Class<?> targetClass, A classListener,
+			List<Method> handlerMethods) {
+		Assert.notEmpty(handlerMethods, "No handler method found for listener in class: " + targetClass);
+		Method defaultMethod = getDefaultHandlerMethod(targetClass, handlerMethods);
+
+		Endpoint endpoint = createMultiMethodEndpoint(classListener, handlerMethods, defaultMethod, bean);
+		for (Method method : handlerMethods) {
+			ConfigUtils.INSTANCE.acceptIfInstance(endpoint, HandlerMethodEndpoint.class, hme -> {
+				hme.setBean(bean);
+				hme.setMethod(method);
+				hme.setHandlerMethodFactory(this.delegatingHandlerMethodFactory);
+			});
+		}
+
+		this.endpointRegistrar.registerEndpoint(endpoint);
+	}
+
+	protected abstract Method getDefaultHandlerMethod(Class<?> targetClass, List<Method> handlerMethods);
+
 	protected abstract Endpoint createEndpoint(A sqsListenerAnnotation);
+
+	protected abstract Endpoint createMultiMethodEndpoint(A sqsListenerAnnotation, List<Method> methods,
+			@Nullable Method defaultMethod, Object bean);
 
 	protected Collection<String> resolveEndpointNames(String[] endpointNames) {
 		return Arrays.stream(endpointNames).map(this::resolveExpression)
@@ -273,16 +322,17 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 	protected void configureDefaultHandlerMethodFactory(DefaultMessageHandlerMethodFactory handlerMethodFactory) {
 		CompositeMessageConverter compositeMessageConverter = createCompositeMessageConverter();
 
-		List<HandlerMethodArgumentResolver> methodArgumentResolvers = new ArrayList<>(
-				createAdditionalArgumentResolvers(compositeMessageConverter, this.endpointRegistrar.getObjectMapper()));
+		List<HandlerMethodArgumentResolver> methodArgumentResolvers = new ArrayList<>(createAdditionalArgumentResolvers(
+				compositeMessageConverter, endpointRegistrar.getJacksonMessageConverterMigration()));
 		methodArgumentResolvers.addAll(createArgumentResolvers(compositeMessageConverter));
 		this.endpointRegistrar.getMethodArgumentResolversConsumer().accept(methodArgumentResolvers);
 		handlerMethodFactory.setArgumentResolvers(methodArgumentResolvers);
 		handlerMethodFactory.afterPropertiesSet();
+		this.argumentResolvers.addAll(methodArgumentResolvers);
 	}
 
 	protected Collection<HandlerMethodArgumentResolver> createAdditionalArgumentResolvers(
-			MessageConverter messageConverter, ObjectMapper objectMapper) {
+			MessageConverter messageConverter, @Nullable JacksonMessageConverterMigration wrapper) {
 		return createAdditionalArgumentResolvers();
 	}
 
@@ -294,7 +344,13 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 		List<MessageConverter> messageConverters = new ArrayList<>();
 		messageConverters.add(new StringMessageConverter());
 		messageConverters.add(new SimpleMessageConverter());
-		messageConverters.add(createDefaultMappingJackson2MessageConverter(this.endpointRegistrar.getObjectMapper()));
+		if (endpointRegistrar.getJacksonMessageConverterMigration() != null) {
+			messageConverters
+					.add(endpointRegistrar.getJacksonMessageConverterMigration().createMigrationMessageConverter());
+		}
+		else {
+			messageConverters.add(DefaultMessageConverterConfiguration.createDefaultMessageConverter());
+		}
 		this.endpointRegistrar.getMessageConverterConsumer().accept(messageConverters);
 		return new CompositeMessageConverter(messageConverters);
 	}
@@ -311,20 +367,6 @@ public abstract class AbstractListenerAnnotationBeanPostProcessor<A extends Anno
 				new PayloadMethodArgumentResolver(messageConverter,  this.endpointRegistrar.getValidator()));
 	}
 	// @formatter:on
-
-	protected MappingJackson2MessageConverter createDefaultMappingJackson2MessageConverter(ObjectMapper objectMapper) {
-		MappingJackson2MessageConverter jacksonMessageConverter = new MappingJackson2MessageConverter();
-		jacksonMessageConverter.setSerializedPayloadClass(String.class);
-		jacksonMessageConverter.setStrictContentTypeMatch(false);
-		if (objectMapper != null) {
-			jacksonMessageConverter.setObjectMapper(objectMapper);
-		}
-		return jacksonMessageConverter;
-	}
-
-	protected EndpointRegistrar createEndpointRegistrar() {
-		return new EndpointRegistrar();
-	}
 
 	private static class DelegatingMessageHandlerMethodFactory implements MessageHandlerMethodFactory {
 

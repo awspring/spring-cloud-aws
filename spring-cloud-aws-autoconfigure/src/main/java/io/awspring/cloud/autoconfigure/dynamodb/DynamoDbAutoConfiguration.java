@@ -17,7 +17,6 @@ package io.awspring.cloud.autoconfigure.dynamodb;
 
 import io.awspring.cloud.autoconfigure.AwsSyncClientCustomizer;
 import io.awspring.cloud.autoconfigure.core.AwsClientBuilderConfigurer;
-import io.awspring.cloud.autoconfigure.core.AwsClientCustomizer;
 import io.awspring.cloud.autoconfigure.core.AwsConnectionDetails;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
@@ -47,7 +46,6 @@ import software.amazon.awssdk.enhanced.dynamodb.DynamoDbEnhancedClient;
 import software.amazon.awssdk.enhanced.dynamodb.TableSchema;
 import software.amazon.awssdk.regions.providers.AwsRegionProvider;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
-import software.amazon.awssdk.services.dynamodb.DynamoDbClientBuilder;
 import software.amazon.dax.ClusterDaxClient;
 
 /**
@@ -79,24 +77,20 @@ public class DynamoDbAutoConfiguration {
 
 			PropertyMapper propertyMapper = PropertyMapper.get();
 			software.amazon.dax.Configuration.Builder configuration = software.amazon.dax.Configuration.builder();
-			propertyMapper.from(daxProperties.getIdleTimeoutMillis()).whenNonNull()
-					.to(configuration::idleTimeoutMillis);
-			propertyMapper.from(daxProperties.getConnectionTtlMillis()).whenNonNull()
-					.to(configuration::connectionTtlMillis);
-			propertyMapper.from(daxProperties.getConnectTimeoutMillis()).whenNonNull()
-					.to(configuration::connectTimeoutMillis);
-			propertyMapper.from(daxProperties.getRequestTimeoutMillis()).whenNonNull()
-					.to(configuration::requestTimeoutMillis);
-			propertyMapper.from(daxProperties.getWriteRetries()).whenNonNull().to(configuration::writeRetries);
-			propertyMapper.from(daxProperties.getReadRetries()).whenNonNull().to(configuration::readRetries);
-			propertyMapper.from(daxProperties.getClusterUpdateIntervalMillis()).whenNonNull()
+			propertyMapper.from(daxProperties.getIdleTimeoutMillis()).to(configuration::idleTimeoutMillis);
+			propertyMapper.from(daxProperties.getConnectionTtlMillis()).to(configuration::connectionTtlMillis);
+			propertyMapper.from(daxProperties.getConnectTimeoutMillis()).to(configuration::connectTimeoutMillis);
+			propertyMapper.from(daxProperties.getRequestTimeoutMillis()).to(configuration::requestTimeoutMillis);
+			propertyMapper.from(daxProperties.getWriteRetries()).to(configuration::writeRetries);
+			propertyMapper.from(daxProperties.getReadRetries()).to(configuration::readRetries);
+			propertyMapper.from(daxProperties.getClusterUpdateIntervalMillis())
 					.to(configuration::clusterUpdateIntervalMillis);
-			propertyMapper.from(daxProperties.getEndpointRefreshTimeoutMillis()).whenNonNull()
+			propertyMapper.from(daxProperties.getEndpointRefreshTimeoutMillis())
 					.to(configuration::endpointRefreshTimeoutMillis);
-			propertyMapper.from(daxProperties.getMaxConcurrency()).whenNonNull().to(configuration::maxConcurrency);
-			propertyMapper.from(daxProperties.getMaxPendingConnectionAcquires()).whenNonNull()
+			propertyMapper.from(daxProperties.getMaxConcurrency()).to(configuration::maxConcurrency);
+			propertyMapper.from(daxProperties.getMaxPendingConnectionAcquires())
 					.to(configuration::maxPendingConnectionAcquires);
-			propertyMapper.from(daxProperties.getSkipHostNameVerification()).whenNonNull()
+			propertyMapper.from(daxProperties.getSkipHostNameVerification())
 					.to(configuration::skipHostNameVerification);
 
 			configuration.region(AwsClientBuilderConfigurer.resolveRegion(properties,
@@ -114,13 +108,13 @@ public class DynamoDbAutoConfiguration {
 		@ConditionalOnMissingBean
 		@Bean
 		public DynamoDbClient dynamoDbClient(AwsClientBuilderConfigurer awsClientBuilderConfigurer,
-				ObjectProvider<AwsClientCustomizer<DynamoDbClientBuilder>> configurer,
 				ObjectProvider<AwsConnectionDetails> connectionDetails, DynamoDbProperties properties,
 				ObjectProvider<DynamoDbClientCustomizer> dynamoDbClientCustomizers,
 				ObjectProvider<AwsSyncClientCustomizer> awsSyncClientCustomizers) {
-			return awsClientBuilderConfigurer.configureSyncClient(DynamoDbClient.builder(), properties,
-					connectionDetails.getIfAvailable(), configurer.getIfAvailable(),
-					dynamoDbClientCustomizers.orderedStream(), awsSyncClientCustomizers.orderedStream()).build();
+			return awsClientBuilderConfigurer
+					.configureSyncClient(DynamoDbClient.builder(), properties, connectionDetails.getIfAvailable(),
+							dynamoDbClientCustomizers.orderedStream(), awsSyncClientCustomizers.orderedStream())
+					.build();
 		}
 
 	}
@@ -140,7 +134,8 @@ public class DynamoDbAutoConfiguration {
 	@ConditionalOnMissingBean(DynamoDbTableNameResolver.class)
 	@Bean
 	public DefaultDynamoDbTableNameResolver dynamoDbTableNameResolver(DynamoDbProperties properties) {
-		return new DefaultDynamoDbTableNameResolver(properties.getTablePrefix(), properties.getTableSuffix());
+		return new DefaultDynamoDbTableNameResolver(properties.getTablePrefix(), properties.getTableSuffix(),
+				properties.getTableSeparator());
 	}
 
 	@ConditionalOnMissingBean(DynamoDbOperations.class)

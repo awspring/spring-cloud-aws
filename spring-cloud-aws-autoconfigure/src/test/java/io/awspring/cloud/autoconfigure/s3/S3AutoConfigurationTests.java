@@ -22,7 +22,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsPresigner;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
-import io.awspring.cloud.autoconfigure.core.AwsClientCustomizer;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.s3.properties.S3Properties;
@@ -36,8 +35,8 @@ import io.awspring.cloud.s3.S3OutputStreamProvider;
 import io.awspring.cloud.s3.S3Template;
 import java.io.IOException;
 import java.net.URI;
-import java.time.Duration;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -45,13 +44,8 @@ import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.lang.Nullable;
 import org.springframework.test.util.ReflectionTestUtils;
 import software.amazon.awssdk.awscore.defaultsmode.DefaultsMode;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.core.client.config.SdkClientOption;
-import software.amazon.awssdk.http.SdkHttpClient;
-import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.s3accessgrants.plugin.S3AccessGrantsIdentityProvider;
 import software.amazon.awssdk.s3accessgrants.plugin.S3AccessGrantsPlugin;
@@ -60,6 +54,7 @@ import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.utils.AttributeMap;
 import software.amazon.encryption.s3.S3EncryptionClient;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Tests for {@link S3AutoConfiguration}.
@@ -243,7 +238,9 @@ class S3AutoConfigurationTests {
 
 		@Test
 		void withoutJacksonOnClasspathDoesNotConfigureObjectConverter() {
-			contextRunner.withClassLoader(new FilteredClassLoader(ObjectMapper.class, S3EncryptionClient.class))
+			contextRunner
+					.withClassLoader(
+							new FilteredClassLoader(JsonMapper.class, ObjectMapper.class, S3EncryptionClient.class))
 					.run(context -> {
 						assertThat(context).doesNotHaveBean(S3ObjectConverter.class);
 						assertThat(context).doesNotHaveBean(S3Template.class);
@@ -254,18 +251,7 @@ class S3AutoConfigurationTests {
 		void usesCustomObjectMapperBean() {
 			contextRunner.withUserConfiguration(CustomJacksonConfiguration.class).run(context -> {
 				S3ObjectConverter s3ObjectConverter = context.getBean(S3ObjectConverter.class);
-				assertThat(s3ObjectConverter).extracting("objectMapper")
-						.isEqualTo(context.getBean("customObjectMapper"));
-			});
-		}
-
-		@Test
-		void useAwsConfigurerClient() {
-			contextRunner.withUserConfiguration(CustomAwsConfigurerClient.class).run(context -> {
-				S3ClientBuilder s3ClientBuilder = context.getBean(S3ClientBuilder.class);
-				assertThat(s3ClientBuilder.overrideConfiguration().apiCallTimeout()).contains(Duration.ofMillis(1542));
-				AttributeMap.Builder attributeMap = resolveAttributeMap(s3ClientBuilder);
-				assertThat(attributeMap.get(SdkClientOption.CONFIGURED_SYNC_HTTP_CLIENT)).isNotNull();
+				assertThat(s3ObjectConverter).extracting("jsonMapper").isEqualTo(context.getBean("customJsonMapper"));
 			});
 		}
 
@@ -363,8 +349,8 @@ class S3AutoConfigurationTests {
 	@Configuration(proxyBeanMethods = false)
 	static class CustomJacksonConfiguration {
 		@Bean
-		ObjectMapper customObjectMapper() {
-			return new ObjectMapper();
+		JsonMapper customJsonMapper() {
+			return new JsonMapper();
 		}
 	}
 
@@ -401,30 +387,6 @@ class S3AutoConfigurationTests {
 		S3AesProvider aesProvider() {
 			return new MyAesProvider();
 		}
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	static class CustomAwsConfigurerClient {
-
-		@Bean
-		AwsClientCustomizer<S3ClientBuilder> s3ClientBuilderAwsClientConfigurer() {
-			return new S3AwsClientClientConfigurer();
-		}
-
-		static class S3AwsClientClientConfigurer implements AwsClientCustomizer<S3ClientBuilder> {
-			@Override
-			@Nullable
-			public ClientOverrideConfiguration overrideConfiguration() {
-				return ClientOverrideConfiguration.builder().apiCallTimeout(Duration.ofMillis(1542)).build();
-			}
-
-			@Override
-			@Nullable
-			public SdkHttpClient httpClient() {
-				return ApacheHttpClient.builder().connectionTimeout(Duration.ofMillis(1542)).build();
-			}
-		}
-
 	}
 
 	static class CustomS3OutputStreamProvider implements S3OutputStreamProvider {

@@ -20,6 +20,9 @@ import io.awspring.cloud.sqs.LifecycleHandler;
 import io.awspring.cloud.sqs.MessageExecutionThread;
 import io.awspring.cloud.sqs.MessageExecutionThreadFactory;
 import io.awspring.cloud.sqs.UnsupportedThreadFactoryException;
+import io.awspring.cloud.sqs.VirtualThreadUtils;
+import io.awspring.cloud.sqs.listener.backpressure.BackPressureHandler;
+import io.awspring.cloud.sqs.listener.backpressure.BackPressureHandlerFactory;
 import io.awspring.cloud.sqs.listener.pipeline.AcknowledgementHandlerExecutionStage;
 import io.awspring.cloud.sqs.listener.pipeline.AfterProcessingContextInterceptorExecutionStage;
 import io.awspring.cloud.sqs.listener.pipeline.AfterProcessingInterceptorExecutionStage;
@@ -32,9 +35,11 @@ import io.awspring.cloud.sqs.listener.pipeline.MessageProcessingPipeline;
 import io.awspring.cloud.sqs.listener.pipeline.MessageProcessingPipelineBuilder;
 import io.awspring.cloud.sqs.listener.sink.MessageProcessingPipelineSink;
 import io.awspring.cloud.sqs.listener.sink.MessageSink;
+import io.awspring.cloud.sqs.listener.source.AbstractMessageConvertingMessageSource;
 import io.awspring.cloud.sqs.listener.source.AcknowledgementProcessingMessageSource;
 import io.awspring.cloud.sqs.listener.source.MessageSource;
 import io.awspring.cloud.sqs.listener.source.PollingMessageSource;
+import io.awspring.cloud.sqs.support.observation.AbstractListenerObservation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -42,11 +47,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.lang.Nullable;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 /**
@@ -141,10 +146,14 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 	}
 
 	private void verifyThreadType() {
-		if (!MessageExecutionThread.class.isAssignableFrom(Thread.currentThread().getClass())) {
-			throw new UnsupportedThreadFactoryException("Custom TaskExecutors must use a %s."
-				.formatted(MessageExecutionThreadFactory.class.getSimpleName()));
+		if (Thread.currentThread() instanceof MessageExecutionThread) {
+			return;
 		}
+		if (VirtualThreadUtils.isVirtual(Thread.currentThread())) {
+			return;
+		}
+		throw new UnsupportedThreadFactoryException("Custom TaskExecutors must use a %s or virtual threads."
+			.formatted(MessageExecutionThreadFactory.class.getSimpleName()));
 	}
 	// @formatter:on
 
@@ -160,7 +169,11 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 				.acceptManyIfInstance(this.messageSources, AcknowledgementProcessingMessageSource.class,
 						ams -> ams.setAcknowledgementResultCallback(getAcknowledgementResultCallback()))
 				.acceptManyIfInstance(this.messageSources, TaskExecutorAware.class,
-						teac -> teac.setTaskExecutor(taskExecutor));
+						teac -> teac.setTaskExecutor(taskExecutor))
+				.acceptManyIfNotNullAndInstance(getPayloadDeserializationType(), this.messageSources,
+						AbstractMessageConvertingMessageSource.class,
+						(type, source) -> source.setPayloadDeserializationType(type, getPayloadConversionHint()));
+
 		doConfigureMessageSources(this.messageSources);
 	}
 
@@ -174,9 +187,13 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 				.acceptIfInstance(this.messageSink, TaskExecutorAware.class,
 						teac -> teac.setTaskExecutor(getComponentsTaskExecutor()))
 				.acceptIfInstance(this.messageSink, MessageProcessingPipelineSink.class,
-						mls -> mls.setMessagePipeline(messageProcessingPipeline));
+						mls -> mls.setMessagePipeline(messageProcessingPipeline))
+				.acceptIfInstance(this.messageSink, ObservableComponent.class,
+						oc -> oc.setObservationSpecifics(createMessagingObservationSpecifics()));
 		doConfigureMessageSink(this.messageSink);
 	}
+
+	protected abstract AbstractListenerObservation.Specifics<?> createMessagingObservationSpecifics();
 
 	protected void doConfigureMessageSink(MessageSink<T> messageSink) {
 	}
@@ -225,10 +242,9 @@ public abstract class AbstractPipelineMessageListenerContainer<T, O extends Cont
 	}
 
 	protected BackPressureHandler createBackPressureHandler() {
-		return SemaphoreBackPressureHandler.builder().batchSize(getContainerOptions().getMaxMessagesPerPoll())
-				.totalPermits(getContainerOptions().getMaxConcurrentMessages())
-				.acquireTimeout(getContainerOptions().getMaxDelayBetweenPolls())
-				.throughputConfiguration(getContainerOptions().getBackPressureMode()).build();
+		O containerOptions = getContainerOptions();
+		BackPressureHandlerFactory factory = containerOptions.getBackPressureHandlerFactory();
+		return factory.createBackPressureHandler(containerOptions);
 	}
 
 	protected TaskExecutor createSourcesTaskExecutor() {

@@ -19,7 +19,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,24 +29,19 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import net.bytebuddy.utility.RandomString;
-import org.apache.http.HttpEntity;
-import org.apache.http.HttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPut;
-import org.apache.http.entity.StringEntity;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPut;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.ClassicHttpResponse;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.HttpResponse;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.util.StreamUtils;
-import org.testcontainers.containers.localstack.LocalStackContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-import org.testcontainers.utility.DockerImageName;
-import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
-import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.HttpStatusCode;
@@ -59,6 +53,7 @@ import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.ListBucketsResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Integration tests for {@link S3Template}.
@@ -67,38 +62,31 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
  * @author Yuki Yoshida
  * @author Ziemowit Stolarczyk
  * @author Hardik Singh Behl
+ * @author Artem Bilan
  */
-@Testcontainers
-class S3TemplateIntegrationTests {
+class S3TemplateIntegrationTests implements LocalstackContainerTest {
 
 	private static final String BUCKET_NAME = "test-bucket";
-
-	@Container
-	static LocalStackContainer localstack = new LocalStackContainer(
-			DockerImageName.parse("localstack/localstack:3.8.1")).withEnv("S3_SKIP_SIGNATURE_VALIDATION", "0");
 
 	private static S3Client client;
 
 	private static S3Presigner presigner;
+
 	private S3Template s3Template;
 
 	@BeforeAll
 	static void beforeAll() {
-		// region and credentials are irrelevant for test, but must be added to make
-		// test work on environments without AWS cli configured
-		StaticCredentialsProvider credentialsProvider = StaticCredentialsProvider
-				.create(AwsBasicCredentials.create(localstack.getAccessKey(), localstack.getSecretKey()));
-		client = S3Client.builder().region(Region.of(localstack.getRegion())).credentialsProvider(credentialsProvider)
-				.endpointOverride(localstack.getEndpoint()).build();
-		presigner = S3Presigner.builder().region(Region.of(localstack.getRegion()))
-				.credentialsProvider(credentialsProvider).endpointOverride(localstack.getEndpoint()).build();
+		client = LocalstackContainerTest.s3Client();
+		presigner = S3Presigner.builder().region(Region.of(LocalstackContainerTest.LOCAL_STACK_CONTAINER.getRegion()))
+				.credentialsProvider(LocalstackContainerTest.credentialsProvider())
+				.endpointOverride(LocalstackContainerTest.LOCAL_STACK_CONTAINER.getEndpoint()).build();
 	}
 
 	@BeforeEach
 	void init() {
 		this.s3Template = new S3Template(client,
 				new DiskBufferingS3OutputStreamProvider(client, new PropertiesS3ObjectContentTypeResolver()),
-				new Jackson2JsonS3ObjectConverter(new ObjectMapper()), presigner);
+				new Jackson2JsonS3ObjectConverter(new JsonMapper()), presigner);
 
 		client.createBucket(r -> r.bucket(BUCKET_NAME));
 	}
@@ -191,6 +179,22 @@ class S3TemplateIntegrationTests {
 	}
 
 	@Test
+	void listAllObjects() throws IOException {
+		client.putObject(r -> r.bucket(BUCKET_NAME).key("hello-en.txt"), RequestBody.fromString("hello"));
+		client.putObject(r -> r.bucket(BUCKET_NAME).key("hello-fr.txt"), RequestBody.fromString("bonjour"));
+		client.putObject(r -> r.bucket(BUCKET_NAME).key("bye.txt"), RequestBody.fromString("bye"));
+
+		List<S3Resource> resources = s3Template.listAllObjects(BUCKET_NAME);
+		assertThat(resources.size()).isEqualTo(3);
+
+		// According to the S3Client doc : "Objects are returned sorted in an ascending order of the respective key
+		// names in the list."
+		assertThat(resources).extracting(S3Resource::getInputStream)
+				.map(is -> new String(is.readAllBytes(), StandardCharsets.UTF_8))
+				.containsExactly("bye", "hello", "bonjour");
+	}
+
+	@Test
 	void listObjects() throws IOException {
 		client.putObject(r -> r.bucket(BUCKET_NAME).key("hello-en.txt"), RequestBody.fromString("hello"));
 		client.putObject(r -> r.bucket(BUCKET_NAME).key("hello-fr.txt"), RequestBody.fromString("bonjour"));
@@ -263,9 +267,9 @@ class S3TemplateIntegrationTests {
 
 		CloseableHttpClient httpClient = HttpClients.createDefault();
 		HttpGet httpGet = new HttpGet(signedGetUrl.toString());
-		HttpResponse response = httpClient.execute(httpGet);
 
-		try (InputStream content = response.getEntity().getContent()) {
+		try (ClassicHttpResponse response = httpClient.executeOpen(null, httpGet, null);
+				InputStream content = response.getEntity().getContent()) {
 			String result = StreamUtils.copyToString(content, StandardCharsets.UTF_8);
 			assertThat(result).isEqualTo("hello");
 		}
@@ -296,7 +300,7 @@ class S3TemplateIntegrationTests {
 		HeadObjectResponse headObjectResponse = client
 				.headObject(HeadObjectRequest.builder().bucket(BUCKET_NAME).key("file.txt").build());
 
-		assertThat(response.getStatusLine().getStatusCode()).isEqualTo(HttpStatusCode.OK);
+		assertThat(response.getCode()).isEqualTo(HttpStatusCode.OK);
 		assertThat(headObjectResponse.contentLength()).isEqualTo(contentLength);
 		assertThat(headObjectResponse.metadata().containsKey("testkey")).isTrue();
 		assertThat(headObjectResponse.metadata().get("testkey")).isEqualTo("testvalue");
@@ -323,7 +327,7 @@ class S3TemplateIntegrationTests {
 		HttpResponse response = httpClient.execute(httpPut);
 		httpClient.close();
 
-		assertThat(response.getStatusLine().getStatusCode()).isEqualTo(HttpStatusCode.FORBIDDEN);
+		assertThat(response.getCode()).isEqualTo(HttpStatusCode.FORBIDDEN);
 	}
 
 	private void bucketDoesNotExist(ListBucketsResponse r, String bucketName) {
@@ -347,7 +351,9 @@ class S3TemplateIntegrationTests {
 	}
 
 	static class Person {
+
 		private String firstName;
+
 		private String lastName;
 
 		public Person() {
@@ -373,6 +379,7 @@ class S3TemplateIntegrationTests {
 		public void setFirstName(String firstName) {
 			this.firstName = firstName;
 		}
+
 	}
 
 }

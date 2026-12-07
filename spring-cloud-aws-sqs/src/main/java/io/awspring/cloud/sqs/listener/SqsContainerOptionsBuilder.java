@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.sqs.listener;
 
+import io.awspring.cloud.sqs.support.observation.SqsListenerObservation;
 import java.time.Duration;
 import java.util.Collection;
 import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 /**
  * {@link ContainerOptionsBuilder} specialization for SQS specific options.
  * @author Tomaz Fernandes
+ * @author Jeongmin Kim
  * @since 3.0
  */
 public interface SqsContainerOptionsBuilder
@@ -73,5 +75,20 @@ public interface SqsContainerOptionsBuilder
 	 * @return this instance.
 	 */
 	SqsContainerOptionsBuilder queueNotFoundStrategy(QueueNotFoundStrategy queueNotFoundStrategy);
+
+	/**
+	 * Set a custom SqsListenerObservation.Convention to be used in this container.
+	 * @param observationConvention the custom observation convention.
+	 * @return this instance.
+	 */
+	SqsContainerOptionsBuilder observationConvention(SqsListenerObservation.Convention observationConvention);
+
+	/**
+	 * Set whether to convert SQS message IDs to UUIDs. Set to {@code false} for SQS-compatible providers that return
+	 * non-UUID message IDs.
+	 * @param convertMessageIdToUuid whether to convert message IDs to UUIDs.
+	 * @return this instance.
+	 */
+	SqsContainerOptionsBuilder convertMessageIdToUuid(boolean convertMessageIdToUuid);
 
 }

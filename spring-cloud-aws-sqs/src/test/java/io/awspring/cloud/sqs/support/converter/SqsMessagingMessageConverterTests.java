@@ -1,5 +1,5 @@
 /*
- * Copyright 2013-2022 the original author or authors.
+ * Copyright 2013-2025 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -16,22 +16,22 @@
 package io.awspring.cloud.sqs.support.converter;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.BDDMockito.given;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.type;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.Collections;
+import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodParameter;
 import org.springframework.messaging.MessageHeaders;
+import org.springframework.messaging.converter.CompositeMessageConverter;
+import org.springframework.messaging.converter.JacksonJsonMessageConverter;
 import org.springframework.messaging.converter.MessageConverter;
-import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.messaging.converter.SmartMessageConverter;
 import software.amazon.awssdk.services.sqs.model.Message;
-import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Tests for {@link SqsMessagingMessageConverter}.
@@ -40,99 +40,247 @@ import software.amazon.awssdk.services.sqs.model.MessageAttributeValue;
  */
 class SqsMessagingMessageConverterTests {
 
-	private final ObjectMapper objectMapper = new ObjectMapper();
+	@Test
+	void shouldCreateConverterWithDefaultJsonMapper() {
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+
+		assertThat(converter).extracting("payloadMessageConverter").asInstanceOf(type(CompositeMessageConverter.class))
+				.extracting(CompositeMessageConverter::getConverters).asList()
+				.filteredOn(c -> c instanceof JacksonJsonMessageConverter).hasSize(1).first().extracting("mapper")
+				.isNotNull();
+	}
 
 	@Test
-	void shouldUseProvidedTypeMapper() throws Exception {
+	void shouldCreateConverterWithProvidedJsonMapper() {
+		JsonMapper customMapper = JsonMapper.builder().build();
+
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter(customMapper);
+
+		assertThat(converter).extracting("payloadMessageConverter").asInstanceOf(type(CompositeMessageConverter.class))
+				.extracting(CompositeMessageConverter::getConverters).asList()
+				.filteredOn(c -> c instanceof JacksonJsonMessageConverter).hasSize(1).first().extracting("mapper")
+				.isSameAs(customMapper);
+	}
+
+	@Test
+	void shouldThrowWhenJsonMapperIsNull() {
+		assertThatThrownBy(() -> new SqsMessagingMessageConverter(null)).isInstanceOf(NullPointerException.class)
+				.hasMessageContaining("jsonMapper cannot be null");
+	}
+
+	@Test
+	void shouldConvertMessageWithCustomJsonMapper() throws Exception {
+		JsonMapper customMapper = JsonMapper.builder().build();
 		MyPojo myPojo = new MyPojo();
-		String payload = new ObjectMapper().writeValueAsString(myPojo);
+		String payload = customMapper.writeValueAsString(myPojo);
 		Message message = Message.builder().body(payload).messageId(UUID.randomUUID().toString()).build();
-		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter(customMapper);
 		converter.setPayloadTypeMapper(msg -> MyPojo.class);
+
 		org.springframework.messaging.Message<?> resultMessage = converter.toMessagingMessage(message);
+
 		assertThat(resultMessage.getPayload()).isEqualTo(myPojo);
 	}
 
 	@Test
-	void shouldUseProvidedTypeHeader() throws Exception {
-		String typeHeader = "myHeader";
-		MyPojo myPojo = new MyPojo();
-		String payload = this.objectMapper.writeValueAsString(myPojo);
-		Message message = Message.builder()
-				.messageAttributes(Collections.singletonMap(typeHeader,
-						MessageAttributeValue.builder().dataType(MessageAttributeDataTypes.STRING)
-								.stringValue(MyPojo.class.getName()).build()))
-				.body(payload).messageId(UUID.randomUUID().toString()).build();
+	void shouldPassConversionHintToSmartPayloadConverter() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listen", GenericWrapper.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		RecordingSmartMessageConverter payloadConverter = new RecordingSmartMessageConverter();
 		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
-		converter.setPayloadTypeHeader(typeHeader);
-		org.springframework.messaging.Message<?> resultMessage = converter.toMessagingMessage(message);
-		assertThat(resultMessage.getPayload()).isEqualTo(myPojo);
+		converter.setPayloadMessageConverter(payloadConverter);
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("{}").messageId(UUID.randomUUID().toString()).build();
+
+		converter.toMessagingMessage(message, context);
+
+		assertThat(payloadConverter.targetClass).isEqualTo(GenericWrapper.class);
+		assertThat(payloadConverter.conversionHint).isSameAs(conversionHint);
+		assertThat(payloadConverter.smartOverloadInvoked).isTrue();
 	}
 
 	@Test
-	void shouldUseHeaderOverPayloadClass() throws Exception {
-		String typeHeader = "myHeader";
-		MyPojo myPojo = new MyPojo();
-		String payload = this.objectMapper.writeValueAsString(myPojo);
-		Message message = Message.builder()
-				.messageAttributes(Collections.singletonMap(typeHeader,
-						MessageAttributeValue.builder().dataType(MessageAttributeDataTypes.STRING)
-								.stringValue(MyPojo.class.getName()).build()))
-				.body(payload).messageId(UUID.randomUUID().toString()).build();
+	void shouldNotUseInferredConversionHintWhenCustomPayloadTypeMapperTakesPrecedence() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listen", GenericWrapper.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		RecordingSmartMessageConverter payloadConverter = new RecordingSmartMessageConverter();
 		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		converter.setPayloadMessageConverter(payloadConverter);
+		converter.setPayloadTypeMapper(message -> String.class);
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("{}").messageId(UUID.randomUUID().toString()).build();
+
+		converter.toMessagingMessage(message, context);
+
+		assertThat(payloadConverter.targetClass).isEqualTo(String.class);
+		assertThat(payloadConverter.conversionHint).isNull();
+		assertThat(payloadConverter.smartOverloadInvoked).isFalse();
+	}
+
+	@Test
+	void shouldFallBackToRegularPayloadConverterWhenConversionHintIsPresent() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listen", GenericWrapper.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		RecordingMessageConverter payloadConverter = new RecordingMessageConverter();
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		converter.setPayloadMessageConverter(payloadConverter);
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("{}").messageId(UUID.randomUUID().toString()).build();
+
+		converter.toMessagingMessage(message, context);
+
+		assertThat(payloadConverter.targetClass).isEqualTo(GenericWrapper.class);
+	}
+
+	@Test
+	void shouldDeserializeGenericWrapperUsingListenerMethodConversionHint() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listen", GenericWrapper.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("""
+				{"value":{"name":"nested-value"}}
+				""").messageId(UUID.randomUUID().toString()).build();
+
+		org.springframework.messaging.Message<?> result = converter.toMessagingMessage(message, context);
+
+		assertThat(result.getPayload()).isInstanceOfSatisfying(GenericWrapper.class,
+				wrapper -> assertThat(wrapper.value()).isEqualTo(new NestedPojo("nested-value")));
+	}
+
+	@Test
+	void shouldDeserializeMessageWithGenericCollectionPayloadUsingListenerMethodConversionHint() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listenToMessage",
+				org.springframework.messaging.Message.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		SqsMessageConversionContext context = createConversionContext(List.class, conversionHint);
+		Message message = Message.builder().body("""
+				[{"name":"first"},{"name":"second"}]
+				""").messageId(UUID.randomUUID().toString()).build();
+
+		org.springframework.messaging.Message<?> result = converter.toMessagingMessage(message, context);
+
+		assertThat(result.getPayload()).isEqualTo(List.of(new NestedPojo("first"), new NestedPojo("second")));
+	}
+
+	@Test
+	void shouldDeserializeGenericWrapperFromBatchElementConversionHint() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listenToBatch", List.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0).nested();
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("""
+				{"value":{"name":"batch-value"}}
+				""").messageId(UUID.randomUUID().toString()).build();
+
+		org.springframework.messaging.Message<?> result = converter.toMessagingMessage(message, context);
+
+		assertThat(result.getPayload()).isInstanceOfSatisfying(GenericWrapper.class,
+				wrapper -> assertThat(wrapper.value()).isEqualTo(new NestedPojo("batch-value")));
+	}
+
+	@Test
+	void shouldDeserializeNestedGenericWrapperUsingListenerMethodConversionHint() throws Exception {
+		Method listenerMethod = GenericListener.class.getDeclaredMethod("listenToNestedWrapper", GenericWrapper.class);
+		MethodParameter conversionHint = new MethodParameter(listenerMethod, 0);
+		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
+		SqsMessageConversionContext context = createConversionContext(GenericWrapper.class, conversionHint);
+		Message message = Message.builder().body("""
+				{"value":[{"name":"first"},{"name":"second"}]}
+				""").messageId(UUID.randomUUID().toString()).build();
+
+		org.springframework.messaging.Message<?> result = converter.toMessagingMessage(message, context);
+
+		assertThat(result.getPayload()).isInstanceOfSatisfying(GenericWrapper.class,
+				wrapper -> assertThat(wrapper.value())
+						.isEqualTo(List.of(new NestedPojo("first"), new NestedPojo("second"))));
+	}
+
+	private SqsMessageConversionContext createConversionContext(Class<?> payloadClass, Object conversionHint) {
 		SqsMessageConversionContext context = new SqsMessageConversionContext();
-		context.setPayloadClass(String.class);
-		converter.setPayloadTypeHeader(typeHeader);
-		org.springframework.messaging.Message<?> resultMessage = converter.toMessagingMessage(message, context);
-		assertThat(resultMessage.getPayload()).isEqualTo(myPojo);
+		context.setPayloadClass(payloadClass);
+		context.setConversionHint(conversionHint);
+		return context;
 	}
 
-	@SuppressWarnings("unchecked")
-	@Test
-	void shouldUseProvidedHeaderMapper() {
-		Message message = Message.builder().body("test-payload").messageId(UUID.randomUUID().toString()).build();
-		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
-		HeaderMapper<software.amazon.awssdk.services.sqs.model.Message> mapper = mock(HeaderMapper.class);
-		MessageHeaders messageHeaders = new MessageHeaders(Collections.singletonMap("testHeader", "testHeaderValue"));
-		given(mapper.toHeaders(message)).willReturn(messageHeaders);
-		converter.setHeaderMapper(mapper);
-		org.springframework.messaging.Message<?> resultMessage = converter.toMessagingMessage(message);
-		assertThat(resultMessage.getHeaders()).isEqualTo(messageHeaders);
+	static class GenericListener {
+
+		void listen(GenericWrapper<NestedPojo> payload) {
+		}
+
+		void listenToMessage(org.springframework.messaging.Message<List<NestedPojo>> message) {
+		}
+
+		void listenToBatch(List<GenericWrapper<NestedPojo>> payload) {
+		}
+
+		void listenToNestedWrapper(GenericWrapper<List<NestedPojo>> payload) {
+		}
+
 	}
 
-	@Test
-	void shouldUseProvidedPayloadConverter() throws Exception {
-		MyPojo myPojo = new MyPojo();
-		String payload = new ObjectMapper().writeValueAsString(myPojo);
-		Message message = Message.builder().body(payload).messageId(UUID.randomUUID().toString()).build();
-		MessageConverter payloadConverter = mock(MessageConverter.class);
-		when(payloadConverter.fromMessage(any(org.springframework.messaging.Message.class), eq(MyPojo.class)))
-				.thenReturn(myPojo);
-		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
-		converter.setPayloadMessageConverter(payloadConverter);
-		converter.setPayloadTypeMapper(msg -> MyPojo.class);
-		org.springframework.messaging.Message<?> resultMessage = converter.toMessagingMessage(message);
-		assertThat(resultMessage.getPayload()).isEqualTo(myPojo);
+	record GenericWrapper<T>(T value)
+	{
 	}
 
-	@Test
-	void shouldUseHeadersFromPayloadConverter() {
-		MessageConverter payloadConverter = mock(MessageConverter.class);
-		org.springframework.messaging.Message convertedMessageWithContentType = MessageBuilder.withPayload("example")
-				.setHeader("contentType", "application/json").build();
-		when(payloadConverter.toMessage(any(MyPojo.class), any())).thenReturn(convertedMessageWithContentType);
+	record NestedPojo(String name) {
+	}
 
-		SqsMessagingMessageConverter converter = new SqsMessagingMessageConverter();
-		converter.setPayloadMessageConverter(payloadConverter);
-		converter.setPayloadTypeMapper(msg -> MyPojo.class);
+	static class RecordingSmartMessageConverter implements SmartMessageConverter {
 
-		org.springframework.messaging.Message<MyPojo> message = MessageBuilder.createMessage(new MyPojo(),
-				new MessageHeaders(null));
-		Message resultMessage = converter.fromMessagingMessage(message);
+		private Class<?> targetClass;
 
-		assertThat(resultMessage.messageId()).isEqualTo(message.getHeaders().getId().toString());
-		assertThat(resultMessage.messageAttributes()).containsEntry("contentType",
-				MessageAttributeValue.builder().stringValue("application/json").dataType("String").build());
+		private Object conversionHint;
+
+		private boolean smartOverloadInvoked;
+
+		@Override
+		public Object fromMessage(org.springframework.messaging.Message<?> message, Class<?> targetClass) {
+			this.targetClass = targetClass;
+			this.conversionHint = null;
+			this.smartOverloadInvoked = false;
+			return "converted";
+		}
+
+		@Override
+		public Object fromMessage(org.springframework.messaging.Message<?> message, Class<?> targetClass,
+				Object conversionHint) {
+			this.targetClass = targetClass;
+			this.conversionHint = conversionHint;
+			this.smartOverloadInvoked = true;
+			return "converted";
+		}
+
+		@Override
+		public org.springframework.messaging.Message<?> toMessage(Object payload, MessageHeaders headers) {
+			return null;
+		}
+
+		@Override
+		public org.springframework.messaging.Message<?> toMessage(Object payload, MessageHeaders headers,
+				Object conversionHint) {
+			return null;
+		}
+
+	}
+
+	static class RecordingMessageConverter implements MessageConverter {
+
+		private Class<?> targetClass;
+
+		@Override
+		public Object fromMessage(org.springframework.messaging.Message<?> message, Class<?> targetClass) {
+			this.targetClass = targetClass;
+			return "converted";
+		}
+
+		@Override
+		public org.springframework.messaging.Message<?> toMessage(Object payload, MessageHeaders headers) {
+			return null;
+		}
+
 	}
 
 	static class MyPojo {

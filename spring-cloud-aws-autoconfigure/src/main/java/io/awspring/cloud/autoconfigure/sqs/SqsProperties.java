@@ -18,14 +18,16 @@ package io.awspring.cloud.autoconfigure.sqs;
 import io.awspring.cloud.autoconfigure.AwsClientProperties;
 import io.awspring.cloud.sqs.listener.QueueNotFoundStrategy;
 import java.time.Duration;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.lang.Nullable;
+import org.springframework.boot.context.properties.NestedConfigurationProperty;
 
 /**
  * Properties related to AWS SQS.
  *
  * @author Tomaz Fernandes
  * @author Wei Jiang
+ * @author Jeongmin Kim
  * @since 3.0
  */
 @ConfigurationProperties(prefix = SqsProperties.PREFIX)
@@ -49,6 +51,25 @@ public class SqsProperties extends AwsClientProperties {
 	@Nullable
 	private QueueNotFoundStrategy queueNotFoundStrategy;
 
+	private Boolean observationEnabled = false;
+
+	/**
+	 * Whether to convert SQS message IDs to UUIDs. Set to {@code false} for SQS-compatible providers that return
+	 * non-UUID message IDs.
+	 */
+	private Boolean convertMessageIdToUuid = true;
+
+	@NestedConfigurationProperty
+	private SqsExtendedClientProperties extended = new SqsExtendedClientProperties();
+
+	public Boolean getConvertMessageIdToUuid() {
+		return convertMessageIdToUuid;
+	}
+
+	public void setConvertMessageIdToUuid(Boolean convertMessageIdToUuid) {
+		this.convertMessageIdToUuid = convertMessageIdToUuid;
+	}
+
 	/**
 	 * Return the strategy to use if the queue is not found.
 	 * @return the {@link QueueNotFoundStrategy}
@@ -64,6 +85,22 @@ public class SqsProperties extends AwsClientProperties {
 	 */
 	public void setQueueNotFoundStrategy(QueueNotFoundStrategy queueNotFoundStrategy) {
 		this.queueNotFoundStrategy = queueNotFoundStrategy;
+	}
+
+	public Boolean isObservationEnabled() {
+		return this.observationEnabled;
+	}
+
+	public void setObservationEnabled(Boolean observationEnabled) {
+		this.observationEnabled = observationEnabled;
+	}
+
+	public SqsExtendedClientProperties getExtended() {
+		return extended;
+	}
+
+	public void setExtended(SqsExtendedClientProperties extended) {
+		this.extended = extended;
 	}
 
 	public static class Listener {
@@ -86,6 +123,25 @@ public class SqsProperties extends AwsClientProperties {
 		 */
 		@Nullable
 		private Duration pollTimeout;
+
+		/**
+		 * The maximum amount of time to wait between consecutive polls to SQS.
+		 */
+		@Nullable
+		private Duration maxDelayBetweenPolls;
+
+		/**
+		 * Defines whether SQS listeners will start automatically or not.
+		 */
+		@Nullable
+		private Boolean autoStartup;
+
+		/**
+		 * Whether the auto-configured listener container factory uses virtual threads when
+		 * spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for SQS
+		 * listeners.
+		 */
+		private boolean virtualThreadsEnabled = true;
 
 		@Nullable
 		public Integer getMaxConcurrentMessages() {
@@ -112,6 +168,32 @@ public class SqsProperties extends AwsClientProperties {
 
 		public void setPollTimeout(Duration pollTimeout) {
 			this.pollTimeout = pollTimeout;
+		}
+
+		@Nullable
+		public Duration getMaxDelayBetweenPolls() {
+			return maxDelayBetweenPolls;
+		}
+
+		public void setMaxDelayBetweenPolls(Duration maxDelayBetweenPolls) {
+			this.maxDelayBetweenPolls = maxDelayBetweenPolls;
+		}
+
+		@Nullable
+		public Boolean getAutoStartup() {
+			return autoStartup;
+		}
+
+		public void setAutoStartup(Boolean autoStartup) {
+			this.autoStartup = autoStartup;
+		}
+
+		public boolean isVirtualThreadsEnabled() {
+			return this.virtualThreadsEnabled;
+		}
+
+		public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+			this.virtualThreadsEnabled = virtualThreadsEnabled;
 		}
 	}
 

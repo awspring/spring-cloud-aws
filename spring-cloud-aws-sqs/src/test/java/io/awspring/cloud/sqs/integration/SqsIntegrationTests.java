@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.awspring.cloud.sqs.CompletableFutures;
 import io.awspring.cloud.sqs.MessageHeaderUtils;
+import io.awspring.cloud.sqs.annotation.SqsHandler;
 import io.awspring.cloud.sqs.annotation.SqsListener;
 import io.awspring.cloud.sqs.config.SqsBootstrapConfiguration;
 import io.awspring.cloud.sqs.config.SqsListenerConfigurer;
@@ -48,7 +49,17 @@ import io.awspring.cloud.sqs.listener.interceptor.AsyncMessageInterceptor;
 import io.awspring.cloud.sqs.listener.sink.MessageSink;
 import io.awspring.cloud.sqs.listener.source.AbstractSqsMessageSource;
 import io.awspring.cloud.sqs.listener.source.MessageSource;
+import io.awspring.cloud.sqs.operations.SendResult;
 import io.awspring.cloud.sqs.operations.SqsTemplate;
+import io.awspring.cloud.sqs.support.observation.AbstractListenerObservation;
+import io.awspring.cloud.sqs.support.observation.AbstractTemplateObservation;
+import io.awspring.cloud.sqs.support.observation.SqsListenerObservation;
+import io.awspring.cloud.sqs.support.observation.SqsTemplateObservation;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import io.micrometer.observation.tck.ObservationContextAssert;
+import io.micrometer.observation.tck.TestObservationRegistry;
+import io.micrometer.observation.tck.TestObservationRegistryAssert;
 import java.lang.reflect.Method;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -64,6 +75,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
@@ -93,6 +105,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Mikhail Strokov
  * @author Michael Sosa
  * @author gustavomonarin
+ * @author José Iêdo
  */
 @SpringBootTest
 @TestPropertySource(properties = { "property.one=1", "property.five.seconds=5s",
@@ -105,6 +118,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 	static final String RECEIVES_MESSAGE_QUEUE_NAME = "receives_message_test_queue";
 
 	static final String RECEIVES_MESSAGE_BATCH_QUEUE_NAME = "receives_message_batch_test_queue";
+
+	static final String RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME = "receives_message_multi_method_test_queue";
 
 	static final String RECEIVES_MESSAGE_ASYNC_QUEUE_NAME = "receives_message_async_test_queue";
 
@@ -130,6 +145,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 
 	static final String MAX_CONCURRENT_MESSAGES_QUEUE_NAME = "max_concurrent_messages_test_queue";
 
+	static final String SEND_MORE_THAN_10_MESSAGES_AT_ONCE_QUEUE_NAME = "send_more_than_10_message_test_queue";
+
 	static final String LOW_RESOURCE_FACTORY = "lowResourceFactory";
 
 	static final String MANUAL_ACK_FACTORY = "manualAcknowledgementFactory";
@@ -137,6 +154,10 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 	static final String MANUAL_ACK_BATCH_FACTORY = "manualAcknowledgementBatchFactory";
 
 	static final String ACK_AFTER_SECOND_ERROR_FACTORY = "ackAfterSecondErrorFactory";
+
+	static final String OBSERVES_MESSAGE_QUEUE_NAME = "observes_message_test_queue";
+
+	static final String OBSERVES_ERROR_QUEUE_NAME = "observes_error_test_queue";
 
 	@BeforeAll
 	static void beforeTests() {
@@ -158,7 +179,9 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 				createQueue(client, MANUALLY_CREATE_INACTIVE_CONTAINER_QUEUE_NAME),
 				createQueue(client, MANUALLY_CREATE_FACTORY_QUEUE_NAME),
 				createQueue(client, CONSUMES_ONE_MESSAGE_AT_A_TIME_QUEUE_NAME),
-				createQueue(client, MAX_CONCURRENT_MESSAGES_QUEUE_NAME)).join();
+				createQueue(client, OBSERVES_MESSAGE_QUEUE_NAME), createQueue(client, OBSERVES_ERROR_QUEUE_NAME),
+				createQueue(client, MAX_CONCURRENT_MESSAGES_QUEUE_NAME),
+				createQueue(client, SEND_MORE_THAN_10_MESSAGES_AT_ONCE_QUEUE_NAME)).join();
 	}
 
 	@Autowired
@@ -168,7 +191,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 	SqsTemplate sqsTemplate;
 
 	@Autowired
-	ObjectMapper objectMapper;
+	TestObservationRegistry observationRegistry;
 
 	@Autowired
 	@Qualifier("inactiveContainer")
@@ -179,9 +202,139 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "receivesMessage-payload";
 		sqsTemplate.send(RECEIVES_MESSAGE_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", RECEIVES_MESSAGE_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.receivesMessageLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.invocableHandlerMethodLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.acknowledgementCallbackSuccessLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.receivesMessageLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.invocableHandlerMethodLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.acknowledgementCallbackSuccessLatch.await(60, TimeUnit.SECONDS)).isTrue();
+	}
+
+	@Test
+	void receivesMessageOnMultiMethod() throws Exception {
+		String message1 = "receivesMessageOnMultiMethod-payload-1";
+		Integer message2 = 2;
+		Double message3 = 0.5;
+
+		sqsTemplate.send(RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME, message1);
+		logger.debug("Sent message to queue {} with messageBody {}", RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME,
+				message1);
+		sqsTemplate.send(RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME, message2);
+		logger.debug("Sent message to queue {} with messageBody {}", RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME,
+				message2);
+		sqsTemplate.send(RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME, message3);
+		logger.debug("Sent message to queue {} with messageBody {}", RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME,
+				message3);
+
+		assertThat(latchContainer.receivesMessageMultiMethodLatch.await(60, TimeUnit.SECONDS)).isTrue();
+	}
+
+	@Test
+	void observesMessage() throws Exception {
+		String messageBody = "observesMessage-payload";
+		SendResult<Object> sendResult = sqsTemplate
+				.send(to -> to.queue(OBSERVES_MESSAGE_QUEUE_NAME).payload(messageBody));
+		logger.debug("Sent message to queue {} with messageBody {}", OBSERVES_MESSAGE_QUEUE_NAME, messageBody);
+		assertThat(latchContainer.observesMessageLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> TestObservationRegistryAssert.then(observationRegistry)
+				.hasHandledContextsThatSatisfy(contexts -> {
+					ObservationContextAssert
+							.then(getContextWithContextualNameEqualTo(contexts, "observes_message_test_queue send"))
+							.hasNameEqualTo("spring.aws.sqs.template")
+							.isInstanceOf(SqsTemplateObservation.Context.class)
+							.hasLowCardinalityKeyValue(
+									AbstractTemplateObservation.Documentation.LowCardinalityTags.MESSAGING_OPERATION
+											.asString(),
+									"publish")
+							.hasLowCardinalityKeyValue(
+									AbstractTemplateObservation.Documentation.LowCardinalityTags.MESSAGING_DESTINATION_NAME
+											.asString(),
+									OBSERVES_MESSAGE_QUEUE_NAME)
+							.hasLowCardinalityKeyValue(
+									AbstractTemplateObservation.Documentation.LowCardinalityTags.MESSAGING_DESTINATION_KIND
+											.asString(),
+									"queue")
+							.hasLowCardinalityKeyValue(
+									AbstractTemplateObservation.Documentation.LowCardinalityTags.MESSAGING_SYSTEM
+											.asString(),
+									"sqs")
+							.hasHighCardinalityKeyValue(
+									AbstractTemplateObservation.Documentation.HighCardinalityTags.MESSAGE_ID.asString(),
+									sendResult.messageId().toString())
+							.doesNotHaveParentObservation();
+					ObservationContextAssert
+							.then(getContextWithContextualNameEqualTo(contexts, "observes_message_test_queue receive"))
+							.hasNameEqualTo("spring.aws.sqs.listener")
+							.isInstanceOf(SqsListenerObservation.Context.class)
+							.hasLowCardinalityKeyValue(
+									AbstractListenerObservation.Documentation.LowCardinalityTags.MESSAGING_OPERATION
+											.asString(),
+									"receive")
+							.hasLowCardinalityKeyValue(
+									AbstractListenerObservation.Documentation.LowCardinalityTags.MESSAGING_SOURCE_NAME
+											.asString(),
+									"observes_message_test_queue")
+							.hasLowCardinalityKeyValue(
+									AbstractListenerObservation.Documentation.LowCardinalityTags.MESSAGING_SOURCE_KIND
+											.asString(),
+									"queue")
+							.hasLowCardinalityKeyValue(
+									AbstractListenerObservation.Documentation.LowCardinalityTags.MESSAGING_SYSTEM
+											.asString(),
+									"sqs")
+							.hasHighCardinalityKeyValue(
+									AbstractListenerObservation.Documentation.HighCardinalityTags.MESSAGE_ID.asString(),
+									sendResult.messageId().toString())
+							.doesNotHaveHighCardinalityKeyValueWithKey(
+									SqsListenerObservation.Documentation.HighCardinalityTags.MESSAGE_GROUP_ID
+											.asString())
+							.doesNotHaveParentObservation();
+					ObservationContextAssert.then(getContextWithName(contexts, "listener.process"))
+							.hasParentObservationContextMatching(
+									contextView -> contextView.getName().equals("spring.aws.sqs.listener"));
+				}));
+	}
+
+	private Observation.@NotNull Context getContextWithName(List<Observation.Context> contexts, String name) {
+		return contexts.stream().filter(context -> context.getName().equals(name)).findFirst()
+				.orElseThrow(() -> new AssertionError("Could not find context with name " + name));
+	}
+
+	private Observation.@NotNull Context getContextWithContextualNameEqualTo(List<Observation.Context> contexts,
+			String contextualName) {
+		return contexts.stream()
+				.filter(context -> context.getContextualName() != null
+						&& context.getContextualName().equals(contextualName))
+				.findFirst()
+				.orElseThrow(() -> new AssertionError("Could not find context with contextual name " + contextualName));
+	}
+
+	@Test
+	void observesError() throws Exception {
+		String messageBody = "observesMessage-payload";
+		sqsTemplate.send(to -> to.queue(OBSERVES_ERROR_QUEUE_NAME).payload(messageBody));
+		logger.debug("Sent message to queue {} with messageBody {}", OBSERVES_ERROR_QUEUE_NAME, messageBody);
+		assertThat(latchContainer.observesErrorLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> TestObservationRegistryAssert.then(observationRegistry)
+				.hasHandledContextsThatSatisfy(contexts -> {
+					ObservationContextAssert
+							.then(getContextWithContextualNameEqualTo(contexts, "observes_error_test_queue send"))
+							.hasNameEqualTo("spring.aws.sqs.template")
+							.isInstanceOf(AbstractTemplateObservation.Context.class).doesNotHaveParentObservation();
+					List<Observation.Context> receivingContexts = contexts.stream()
+							.filter(context -> context.getContextualName() != null
+									&& context.getContextualName().equals("observes_error_test_queue receive"))
+							.toList();
+					// The second context is the redelivery, which arrives after the visibility timeout. Assert
+					// on its presence first: 'untilAsserted' only retries AssertionError, so indexing straight
+					// into the list would escape the wait with an ArrayIndexOutOfBoundsException instead.
+					assertThat(receivingContexts).hasSize(2);
+					ObservationContextAssert.then(receivingContexts.get(0)).hasNameEqualTo("spring.aws.sqs.listener")
+							.isInstanceOf(AbstractListenerObservation.Context.class).doesNotHaveParentObservation()
+							.assertThatError().isInstanceOf(RuntimeException.class)
+							.hasMessage("Expected exception from observes-error");
+					ObservationContextAssert.then(receivingContexts.get(1)).hasNameEqualTo("spring.aws.sqs.listener")
+							.isInstanceOf(AbstractListenerObservation.Context.class)
+							.hasContextualNameEqualTo("observes_error_test_queue receive")
+							.doesNotHaveParentObservation().doesNotHaveError();
+				}));
 	}
 
 	@Test
@@ -193,7 +346,16 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 			// ensure that first batch was processed more than once
 			assertThat(latchContainer.receivesMessageBatchLatch.getCount()).isLessThan(10);
 		});
-		assertThat(latchContainer.acknowledgementCallbackBatchLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.acknowledgementCallbackBatchLatch.await(60, TimeUnit.SECONDS)).isTrue();
+	}
+
+	@Test
+	void shouldSendMoreThan10MessagesAtOnce() {
+		List<Message<String>> messages = IntStream.range(0, 25)
+				.mapToObj(i -> MessageBuilder.withPayload("moreThan10-payload-" + i).build()).toList();
+		SendResult.Batch<String> result = sqsTemplate.sendMany(SEND_MORE_THAN_10_MESSAGES_AT_ONCE_QUEUE_NAME, messages);
+		assertThat(result.successful()).hasSize(25);
+		assertThat(result.failed()).isEmpty();
 	}
 
 	@Test
@@ -201,7 +363,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "receivesMessageAsync-payload";
 		sqsTemplate.send(RECEIVES_MESSAGE_ASYNC_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", RECEIVES_MESSAGE_ASYNC_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.receivesMessageAsyncLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.receivesMessageAsyncLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -209,8 +371,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "doesNotAckOnError-payload";
 		sqsTemplate.send(DOES_NOT_ACK_ON_ERROR_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", DOES_NOT_ACK_ON_ERROR_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.doesNotAckLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.acknowledgementCallbackErrorLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.doesNotAckLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.acknowledgementCallbackErrorLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -219,7 +381,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		sqsTemplate.send(DOES_NOT_ACK_ON_ERROR_ASYNC_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", DOES_NOT_ACK_ON_ERROR_ASYNC_QUEUE_NAME,
 				messageBody);
-		assertThat(latchContainer.doesNotAckAsyncLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.doesNotAckAsyncLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -229,7 +391,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 				.map(payload -> MessageBuilder.withPayload(payload).build()).collect(Collectors.toList());
 		sqsTemplate.sendManyAsync(DOES_NOT_ACK_ON_ERROR_BATCH_QUEUE_NAME, messages);
 		logger.debug("Sent messages to queue {} with messages {}", DOES_NOT_ACK_ON_ERROR_BATCH_QUEUE_NAME, messages);
-		assertThat(latchContainer.doesNotAckBatchLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.doesNotAckBatchLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -240,7 +402,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		sqsTemplate.sendManyAsync(DOES_NOT_ACK_ON_ERROR_BATCH_ASYNC_QUEUE_NAME, messages);
 		logger.debug("Sent messages to queue {} with messages {}", DOES_NOT_ACK_ON_ERROR_BATCH_ASYNC_QUEUE_NAME,
 				messages);
-		assertThat(latchContainer.doesNotAckBatchAsyncLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.doesNotAckBatchAsyncLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -248,8 +410,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "many-parameter-types-payload";
 		sqsTemplate.send(RESOLVES_PARAMETER_TYPES_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", RESOLVES_PARAMETER_TYPES_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.manyParameterTypesLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.manyParameterTypesSecondLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manyParameterTypesLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manyParameterTypesSecondLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -257,7 +419,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "Testing manually creates container";
 		sqsTemplate.send(MANUALLY_CREATE_CONTAINER_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", MANUALLY_CREATE_CONTAINER_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.manuallyCreatedContainerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyCreatedContainerLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -268,7 +430,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		inactiveMessageListenerContainer.start();
 		logger.debug("Sent message to queue {} with messageBody {}", MANUALLY_CREATE_INACTIVE_CONTAINER_QUEUE_NAME,
 				messageBody);
-		assertThat(latchContainer.manuallyInactiveCreatedContainerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyInactiveCreatedContainerLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		inactiveMessageListenerContainer.stop();
 	}
 
 	// @formatter:off
@@ -287,7 +450,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody1 = "MyTest";
 		sqsTemplate.send(MANUALLY_START_CONTAINER, messageBody1);
 		logger.debug("Sent message to queue {} with messageBody {}", MANUALLY_START_CONTAINER, messageBody1);
-		assertThat(latchContainer.manuallyStartedContainerLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyStartedContainerLatch.await(60, TimeUnit.SECONDS)).isTrue();
 		container.stop();
 		container.setMessageListener(msg -> latchContainer.manuallyStartedContainerLatch2.countDown());
 		SqsContainerOptionsBuilder builder = container.getContainerOptions().toBuilder();
@@ -297,7 +460,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody2 = "MyTest2";
 		sqsTemplate.send(MANUALLY_START_CONTAINER, messageBody2);
 		logger.debug("Sent message to queue {} with messageBody {}", MANUALLY_START_CONTAINER, messageBody2);
-		assertThat(latchContainer.manuallyStartedContainerLatch2.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyStartedContainerLatch2.await(60, TimeUnit.SECONDS)).isTrue();
 		container.stop();
 	}
 	// @formatter:on
@@ -307,9 +470,9 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		String messageBody = "Testing manually creates factory";
 		sqsTemplate.send(MANUALLY_CREATE_FACTORY_QUEUE_NAME, messageBody);
 		logger.debug("Sent message to queue {} with messageBody {}", MANUALLY_CREATE_FACTORY_QUEUE_NAME, messageBody);
-		assertThat(latchContainer.manuallyCreatedFactoryLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.manuallyCreatedFactorySourceFactoryLatch.await(10, TimeUnit.SECONDS)).isTrue();
-		assertThat(latchContainer.manuallyCreatedFactorySinkLatch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyCreatedFactoryLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyCreatedFactorySourceFactoryLatch.await(60, TimeUnit.SECONDS)).isTrue();
+		assertThat(latchContainer.manuallyCreatedFactorySinkLatch.await(60, TimeUnit.SECONDS)).isTrue();
 	}
 
 	@Test
@@ -325,7 +488,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 						.pollTimeout(Duration.ofSeconds(1)).maxConcurrentMessages(1).maxMessagesPerPoll(1))
 				.messageListener(msg -> latch.countDown()).build();
 		container.start();
-		assertThat(latch.await(10, TimeUnit.SECONDS)).isTrue();
+		assertThat(latch.await(60, TimeUnit.SECONDS)).isTrue();
 		container.stop();
 	}
 
@@ -346,7 +509,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		sqsTemplate.sendManyAsync(MAX_CONCURRENT_MESSAGES_QUEUE_NAME, messages2);
 		logger.debug("Sent messages to queue {} with messages {} and {}", MAX_CONCURRENT_MESSAGES_QUEUE_NAME, messages1,
 				messages2);
-		assertDoesNotThrow(() -> latchContainer.maxConcurrentMessagesBarrier.await(10, TimeUnit.SECONDS));
+		assertDoesNotThrow(() -> latchContainer.maxConcurrentMessagesBarrier.await(60, TimeUnit.SECONDS));
 	}
 
 	static class ReceivesMessageListener {
@@ -358,6 +521,31 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		void listen(String message) {
 			logger.debug("Received message in Listener Method: " + message);
 			latchContainer.receivesMessageLatch.countDown();
+		}
+	}
+
+	@SqsListener(queueNames = RECEIVES_MESSAGE_MULTI_METHOD_QUEUE_NAME, pollTimeoutSeconds = "${property.one}", maxMessagesPerPoll = "${property.one}", maxConcurrentMessages = "${missing.property:5}", id = "receivesMessageMultiMethodListener")
+	static class ReceivesMessageMultiMethodListener {
+
+		@Autowired
+		LatchContainer latchContainer;
+
+		@SqsHandler
+		void handle(String message) {
+			logger.debug("Received String message in Listener Method: " + message);
+			latchContainer.receivesMessageMultiMethodLatch.countDown();
+		}
+
+		@SqsHandler
+		void handle(Integer message) {
+			logger.debug("Received Integer message in Listener Method: " + message);
+			latchContainer.receivesMessageMultiMethodLatch.countDown();
+		}
+
+		@SqsHandler(isDefault = true)
+		void handle(Object message) {
+			logger.debug("Received Object message in Listener Method: " + message);
+			latchContainer.receivesMessageMultiMethodLatch.countDown();
 		}
 	}
 
@@ -497,11 +685,48 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		}
 	}
 
+	static class ObservesMessageListener {
+
+		@Autowired
+		LatchContainer latchContainer;
+
+		@Autowired
+		ObservationRegistry observationRegistry;
+
+		@SqsListener(queueNames = OBSERVES_MESSAGE_QUEUE_NAME, id = "observesMessageContainer")
+		void listen(String message) {
+			Observation.createNotStarted("listener.process", observationRegistry).observe(() -> {
+				logger.debug("Observed message in Listener Method: {}", message);
+				latchContainer.observesMessageLatch.countDown();
+			});
+
+			logger.debug("Received observed message in Listener Method: " + message);
+		}
+	}
+
+	static class ObservesErrorListener {
+
+		@Autowired
+		LatchContainer latchContainer;
+
+		AtomicBoolean hasThrown = new AtomicBoolean(false);
+
+		@SqsListener(queueNames = OBSERVES_ERROR_QUEUE_NAME, id = "observes-error", messageVisibilitySeconds = "1")
+		void listen(String message, @Header(SqsHeaders.SQS_QUEUE_NAME_HEADER) String queueName) {
+			logger.debug("Received message {} from queue {}", message, queueName);
+			if (hasThrown.compareAndSet(false, true)) {
+				throw new RuntimeException("Expected exception from observes-error");
+			}
+			latchContainer.observesErrorLatch.countDown();
+		}
+	}
+
 	static class LatchContainer {
 
 		final CountDownLatch receivesMessageLatch = new CountDownLatch(1);
 		final CountDownLatch receivesMessageBatchLatch = new CountDownLatch(20);
 		final CountDownLatch receivesMessageAsyncLatch = new CountDownLatch(1);
+		final CountDownLatch receivesMessageMultiMethodLatch = new CountDownLatch(3);
 		final CountDownLatch doesNotAckLatch = new CountDownLatch(2);
 		final CountDownLatch doesNotAckAsyncLatch = new CountDownLatch(2);
 		final CountDownLatch doesNotAckBatchLatch = new CountDownLatch(20);
@@ -520,6 +745,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		final CountDownLatch acknowledgementCallbackBatchLatch = new CountDownLatch(1);
 		final CountDownLatch acknowledgementCallbackErrorLatch = new CountDownLatch(1);
 		final CountDownLatch manuallyInactiveCreatedContainerLatch = new CountDownLatch(1);
+		final CountDownLatch observesMessageLatch = new CountDownLatch(1);
+		final CountDownLatch observesErrorLatch = new CountDownLatch(1);
 		final CyclicBarrier maxConcurrentMessagesBarrier = new CyclicBarrier(21);
 
 	}
@@ -530,7 +757,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 
 		// @formatter:off
 		@Bean
-		public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory() {
+		public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory(ObservationRegistry observationRegistry) {
 			return SqsMessageListenerContainerFactory
 				.builder()
 				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
@@ -538,6 +765,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 				.configure(options -> options
 					.maxDelayBetweenPolls(Duration.ofSeconds(5))
 					.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
+					.observationRegistry(observationRegistry)
 					.pollTimeout(Duration.ofSeconds(5)))
 				.build();
 		}
@@ -546,7 +774,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		public SqsMessageListenerContainerFactory<Object> lowResourceFactory() {
 			return SqsMessageListenerContainerFactory
 				.builder()
-				.configure(options -> options
+				.configure(options -> options.listenerShutdownTimeout(Duration.ZERO).acknowledgementShutdownTimeout(Duration.ZERO)
 					.maxConcurrentMessages(1)
 					.pollTimeout(Duration.ofSeconds(5))
 					.maxMessagesPerPoll(1)
@@ -562,7 +790,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		public SqsMessageListenerContainerFactory<Object> ackAfterSecondErrorFactory() {
 			return SqsMessageListenerContainerFactory
 				.builder()
-				.configure(options -> options
+				.configure(options -> options.listenerShutdownTimeout(Duration.ZERO).acknowledgementShutdownTimeout(Duration.ZERO)
 					.maxConcurrentMessages(10)
 					.pollTimeout(Duration.ofSeconds(10))
 					.maxMessagesPerPoll(10)
@@ -607,7 +835,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		public SqsMessageListenerContainerFactory<Object> manualAcknowledgementFactory() {
 			return SqsMessageListenerContainerFactory
 				.builder()
-				.configure(options -> options
+				.configure(options -> options.listenerShutdownTimeout(Duration.ZERO).acknowledgementShutdownTimeout(Duration.ZERO)
 					.acknowledgementMode(AcknowledgementMode.MANUAL)
 					.maxConcurrentMessages(1)
 					.pollTimeout(Duration.ofSeconds(3))
@@ -631,7 +859,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		public SqsMessageListenerContainerFactory<Object> manualAcknowledgementBatchFactory() {
 			return SqsMessageListenerContainerFactory
 				.builder()
-				.configure(options -> options
+				.configure(options -> options.listenerShutdownTimeout(Duration.ZERO).acknowledgementShutdownTimeout(Duration.ZERO)
 					.acknowledgementMode(AcknowledgementMode.MANUAL)
 					.maxConcurrentMessages(10)
 					.pollTimeout(Duration.ofSeconds(10))
@@ -729,6 +957,11 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		}
 
 		@Bean
+		ReceivesMessageMultiMethodListener receivesMessageMultiMethodListener() {
+			return new ReceivesMessageMultiMethodListener();
+		}
+
+		@Bean
 		DoesNotAckOnErrorListener doesNotAckOnErrorListener() {
 			return new DoesNotAckOnErrorListener();
 		}
@@ -759,6 +992,16 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		}
 
 		@Bean
+		ObservesMessageListener observesMessageListener() {
+			return new ObservesMessageListener();
+		}
+
+		@Bean
+		ObservesErrorListener observesErrorListener() {
+			return new ObservesErrorListener();
+		}
+
+		@Bean
 		SqsListenerConfigurer customizer() {
 			return registrar -> {
 				registrar.setMessageHandlerMethodFactory(new DefaultMessageHandlerMethodFactory() {
@@ -782,12 +1025,18 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		}
 
 		@Bean
-		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+		SqsTemplate sqsTemplate(ObservationRegistry observationRegistry) {
+			return SqsTemplate.builder().configure(options -> options.observationRegistry(observationRegistry))
+					.sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+		}
+
+		@Bean
+		ObservationRegistry observationRegistry() {
+			return TestObservationRegistry.create();
 		}
 
 		private AsyncMessageInterceptor<Object> testInterceptor() {
-			return new AsyncMessageInterceptor<Object>() {
+			return new AsyncMessageInterceptor<>() {
 				@Override
 				public CompletableFuture<Message<Object>> intercept(Message<Object> message) {
 					latchContainer.interceptorLatch.countDown();

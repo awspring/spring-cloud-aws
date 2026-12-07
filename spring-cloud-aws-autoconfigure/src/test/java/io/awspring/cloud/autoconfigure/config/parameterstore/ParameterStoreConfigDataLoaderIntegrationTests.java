@@ -22,6 +22,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 
+import com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient;
 import io.awspring.cloud.autoconfigure.AwsSyncClientCustomizer;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import java.io.IOException;
@@ -31,25 +32,25 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.springframework.boot.BootstrapRegistry;
-import org.springframework.boot.BootstrapRegistryInitializer;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.bootstrap.BootstrapRegistry;
+import org.springframework.boot.bootstrap.BootstrapRegistryInitializer;
+import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.utility.DockerImageName;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.http.SdkHttpClient;
-import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
@@ -71,7 +72,7 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 
 	@Container
 	static LocalStackContainer localstack = new LocalStackContainer(
-			DockerImageName.parse("localstack/localstack:3.8.1"));
+			DockerImageName.parse("localstack/localstack:4.4.0"));
 
 	@BeforeAll
 	static void beforeAll() {
@@ -84,6 +85,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void resolvesPropertyFromParameterStore() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = runApplication(application,
 				"aws-parameterstore:/config/spring/")) {
@@ -97,6 +100,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void propertyIsNotResolvedWhenIntegrationIsDisabled() {
 		SpringApplication application = new SpringApplication(ParameterStoreConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = application.run(
 				"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -113,6 +118,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void resolvesPropertiesWithPrefixes() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = runApplication(application,
 				"aws-parameterstore:/config/spring/?prefix=first.;/config/second/?prefix=second.")) {
@@ -126,16 +133,52 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	}
 
 	@Test
-	void clientIsConfiguredWithConfigurerProvidedToBootstrapRegistry() {
+	void resolvesPropertiesWithPrefixProperties() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
-		application.addBootstrapRegistryInitializer(new AwsConfigurerClientConfiguration());
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
+		String applicationProperties = """
+				first.message=value from tests
+				first.another-parameter=another parameter value
+				second.secondMessage=second value from tests
+				""";
+		putParameter(localstack, "/test/path/secondMessage", applicationProperties, REGION);
 
 		try (ConfigurableApplicationContext context = runApplication(application,
-				"aws-parameterstore:/config/spring/")) {
-			ConfiguredAwsClient ssmClient = new ConfiguredAwsClient(context.getBean(SsmClient.class));
-			assertThat(ssmClient.getApiCallTimeout()).isEqualTo(Duration.ofMillis(2828));
-			assertThat(ssmClient.getSyncHttpClient()).isNotNull();
+				"aws-parameterstore:/test/path/?extension=properties")) {
+			assertThat(context.getEnvironment().getProperty("first.message")).isEqualTo("value from tests");
+			assertThat(context.getEnvironment().getProperty("first.another-parameter"))
+					.isEqualTo("another parameter value");
+			assertThat(context.getEnvironment().getProperty("second.secondMessage"))
+					.isEqualTo("second value from tests");
+			assertThat(context.getEnvironment().getProperty("non-existing-parameter")).isNull();
+		}
+	}
+
+	@Test
+	void resolvesPropertiesWithPrefixYaml() {
+		SpringApplication application = new SpringApplication(App.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
+		String applicationYaml = """
+				first:
+				  message: value from tests
+				  another-parameter: another parameter value
+				second:
+				  secondMessage: second value from tests
+				""";
+		putParameter(localstack, "/test/second/message", applicationYaml, REGION);
+
+		try (ConfigurableApplicationContext context = runApplication(application,
+				"aws-parameterstore:/test/second/?extension=yaml")) {
+			assertThat(context.getEnvironment().getProperty("first.message")).isEqualTo("value from tests");
+			assertThat(context.getEnvironment().getProperty("first.another-parameter"))
+					.isEqualTo("another parameter value");
+			assertThat(context.getEnvironment().getProperty("second.secondMessage"))
+					.isEqualTo("second value from tests");
+			assertThat(context.getEnvironment().getProperty("non-existing-parameter")).isNull();
 		}
 	}
 
@@ -143,6 +186,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void clientIsConfiguredWithCustomizerProvidedToBootstrapRegistry() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		application.addBootstrapRegistryInitializer(new CustomizerConfiguration());
 
 		try (ConfigurableApplicationContext context = runApplication(application,
@@ -157,12 +202,36 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void whenKeysAreNotSpecifiedFailsWithHumanReadableFailureMessage(CapturedOutput output) {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = runApplication(application, "aws-parameterstore:")) {
 			fail("Context without keys should fail to start");
 		}
 		catch (Exception e) {
 			assertThat(e).isInstanceOf(ParameterStoreKeysMissingException.class);
+			// ensure that failure analyzer catches the exception and provides meaningful
+			// error message
+			// Ensure that new line character should be platform independent
+			String errorMessage = "Description:%1$s%1$sCould not import properties from AWS Parameter Store"
+					.formatted(NEW_LINE_CHAR);
+			assertThat(output.getOut()).contains(errorMessage);
+		}
+	}
+
+	@Test
+	void whenKeysCannotBeFoundFailWithHumanReadableMessage(CapturedOutput output) {
+		SpringApplication application = new SpringApplication(App.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
+
+		try (ConfigurableApplicationContext context = runApplicationWithWrongEndpoint(application,
+				"aws-parameterstore:/config/fail/")) {
+			fail("Context without keys should fail to start");
+		}
+		catch (Exception e) {
+			assertThat(e).isInstanceOf(AwsParameterPropertySourceNotFoundException.class);
 			// ensure that failure analyzer catches the exception and provides meaningful
 			// error message
 			// Ensure that new line character should be platform independent
@@ -180,6 +249,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 						.parameters(Parameter.builder().name("message").value("value from mock").build()).build());
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		application.addBootstrapRegistryInitializer(registry -> {
 			registry.register(SsmClient.class, ctx -> mockClient);
 		});
@@ -198,6 +269,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 				.create(AwsBasicCredentials.create("mock-key", "mock-secret"));
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		application.addBootstrapRegistryInitializer(registry -> {
 			registry.register(AwsCredentialsProvider.class, ctx -> bootstrapCredentialsProvider);
 		});
@@ -213,6 +286,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void outputsDebugLogs(CapturedOutput output) {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = runApplication(application,
 				"aws-parameterstore:/config/spring/")) {
@@ -225,6 +300,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void endpointCanBeOverwrittenWithGlobalAwsProperties() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = runApplication(application, "aws-parameterstore:/config/spring/",
 				"spring.cloud.aws.endpoint")) {
@@ -236,6 +313,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void serviceSpecificEndpointTakesPrecedenceOverGlobalAwsRegion() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = application.run(
 				"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -253,6 +332,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void parameterStoreClientUsesGlobalRegion() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		try (ConfigurableApplicationContext context = application.run(
 				"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -268,6 +349,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 	void arrayParameterNames() {
 		SpringApplication application = new SpringApplication(App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 		putParameter(localstack, "/config/myservice/key_0_.value", "value1", REGION);
 		putParameter(localstack, "/config/myservice/key_0_.nested_0_.nestedValue", "key_nestedValue1", REGION);
@@ -303,6 +386,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 		void reloadsPropertiesWhenPropertyValueChanges() {
 			SpringApplication application = new SpringApplication(App.class);
 			application.setWebApplicationType(WebApplicationType.NONE);
+			application.setResourceLoader(
+					new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 			try (ConfigurableApplicationContext context = application.run(
 					"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -329,6 +414,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 		void reloadsPropertiesWhenNewPropertyIsAdded() {
 			SpringApplication application = new SpringApplication(App.class);
 			application.setWebApplicationType(WebApplicationType.NONE);
+			application.setResourceLoader(
+					new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 			try (ConfigurableApplicationContext context = application.run(
 					"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -355,6 +442,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 		void doesNotReloadPropertiesWhenReloadStrategyIsNotSet() {
 			SpringApplication application = new SpringApplication(App.class);
 			application.setWebApplicationType(WebApplicationType.NONE);
+			application.setResourceLoader(
+					new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 			try (ConfigurableApplicationContext context = application.run(
 					"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -380,6 +469,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 		void reloadsPropertiesWithRestartContextStrategy() {
 			SpringApplication application = new SpringApplication(App.class);
 			application.setWebApplicationType(WebApplicationType.NONE);
+			application.setResourceLoader(
+					new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 
 			try (ConfigurableApplicationContext context = application.run(
 					"--spring.config.import=aws-parameterstore:/config/spring/",
@@ -417,6 +508,20 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 		return runApplication(application, springConfigImport, "spring.cloud.aws.parameterstore.endpoint");
 	}
 
+	private ConfigurableApplicationContext runApplicationWithWrongEndpoint(SpringApplication application,
+			String springConfigImport) {
+		return runApplicationWrongEndpoint(application, springConfigImport, "spring.cloud.aws.parameterstore.endpoint");
+	}
+
+	private ConfigurableApplicationContext runApplicationWrongEndpoint(SpringApplication application,
+			String springConfigImport, String endpointProperty) {
+		return application.run("--spring.config.import=" + springConfigImport,
+				"--spring.cloud.aws.parameterstore.region=" + REGION,
+				"--" + endpointProperty + "=" + localstack.getEndpoint() + 1,
+				"--spring.cloud.aws.credentials.access-key=tst", "--spring.cloud.aws.credentials.secret-key=empty",
+				"--spring.cloud.aws.region.static=eu-west-1", "--logging.level.io.awspring.cloud.parameterstore=debug");
+	}
+
 	private static void putParameter(LocalStackContainer localstack, String parameterName, String parameterValue,
 			String region) {
 		try {
@@ -445,27 +550,6 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 
 	}
 
-	static class AwsConfigurerClientConfiguration implements BootstrapRegistryInitializer {
-
-		@Override
-		public void initialize(BootstrapRegistry registry) {
-			registry.register(AwsParameterStoreClientCustomizer.class,
-					context -> new AwsParameterStoreClientCustomizer() {
-
-						@Override
-						public ClientOverrideConfiguration overrideConfiguration() {
-							return ClientOverrideConfiguration.builder().apiCallTimeout(Duration.ofMillis(2828))
-									.build();
-						}
-
-						@Override
-						public SdkHttpClient httpClient() {
-							return ApacheHttpClient.builder().connectionTimeout(Duration.ofMillis(1542)).build();
-						}
-					});
-		}
-	}
-
 	static class CustomizerConfiguration implements BootstrapRegistryInitializer {
 
 		@Override
@@ -476,7 +560,8 @@ class ParameterStoreConfigDataLoaderIntegrationTests {
 				}));
 			}));
 			registry.register(AwsSyncClientCustomizer.class, context -> (builder -> {
-				builder.httpClient(ApacheHttpClient.builder().connectionTimeout(Duration.ofMillis(1542)).build());
+				builder.httpClient(Apache5HttpClient.builder().connectionTimeout(Duration.ofMillis(1542))
+						.socketTimeout(Duration.ofSeconds(30)).build());
 			}));
 		}
 	}

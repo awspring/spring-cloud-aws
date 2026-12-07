@@ -19,7 +19,8 @@ import io.awspring.cloud.sqs.listener.QueueAttributes;
 import io.awspring.cloud.sqs.listener.QueueAttributesAware;
 import io.awspring.cloud.sqs.listener.SqsAsyncClientAware;
 import io.awspring.cloud.sqs.listener.acknowledgement.AcknowledgementCallback;
-import org.springframework.lang.Nullable;
+import io.awspring.cloud.sqs.support.converter.legacy.LegacyJackson2SqsMessagingMessageConverter;
+import org.jspecify.annotations.Nullable;
 import org.springframework.messaging.MessageHeaders;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
 
@@ -30,7 +31,7 @@ import software.amazon.awssdk.services.sqs.SqsAsyncClient;
  * @author Tomaz Fernandes
  * @since 3.0
  * @see SqsHeaderMapper
- * @see SqsMessagingMessageConverter
+ * @see LegacyJackson2SqsMessagingMessageConverter
  */
 public class SqsMessageConversionContext
 		implements AcknowledgementAwareMessageConversionContext, SqsAsyncClientAware, QueueAttributesAware {
@@ -46,6 +47,9 @@ public class SqsMessageConversionContext
 
 	@Nullable
 	private Class<?> payloadClass;
+
+	@Nullable
+	private Object conversionHint;
 
 	@Override
 	public void setQueueAttributes(QueueAttributes queueAttributes) {
@@ -64,6 +68,10 @@ public class SqsMessageConversionContext
 
 	public void setPayloadClass(Class<?> payloadClass) {
 		this.payloadClass = payloadClass;
+	}
+
+	public void setConversionHint(@Nullable Object conversionHint) {
+		this.conversionHint = conversionHint;
 	}
 
 	@Nullable
@@ -85,5 +93,11 @@ public class SqsMessageConversionContext
 	@Nullable
 	public Class<?> getPayloadClass() {
 		return this.payloadClass;
+	}
+
+	@Nullable
+	@Override
+	public Object getConversionHint() {
+		return this.conversionHint;
 	}
 }

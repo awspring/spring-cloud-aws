@@ -26,9 +26,9 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.lang.Nullable;
 import org.springframework.util.Assert;
 import software.amazon.awssdk.arns.Arn;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
@@ -86,16 +86,22 @@ public class QueueAttributesResolver {
 	}
 
 	private CompletableFuture<QueueAttributes> wrapException(Throwable t) {
+		Throwable unwrapped = t instanceof CompletionException ? t.getCause() : t;
+
+		if (unwrapped instanceof QueueDoesNotExistException && QueueNotFoundStrategy.IGNORE.equals(this.queueNotFoundStrategy)) {
+			return CompletableFutures.failedFuture(new QueueAttributesResolvingException(
+					"Queue not found: " + this.queueName, unwrapped, true));
+		}
+
 		String message = "Error resolving attributes for queue "
 			+ this.queueName + " with strategy " + this.queueNotFoundStrategy + " and queueAttributesNames " + this.queueAttributeNames;
 
-		if (t.getCause() instanceof SqsException) {
+		if (unwrapped instanceof SqsException) {
 			message += "\n This might be due to connectivity issues or incorrect configuration. " +
 				"Please verify your AWS credentials, network settings, and queue configuration.";
 		}
 
-		return CompletableFutures.failedFuture(new QueueAttributesResolvingException(message,
-			t instanceof CompletionException ? t.getCause() : t));
+		return CompletableFutures.failedFuture(new QueueAttributesResolvingException(message, unwrapped));
 	}
 
 	private CompletableFuture<String> resolveQueueUrl() {
@@ -120,10 +126,10 @@ public class QueueAttributesResolver {
 	}
 
 	private CompletableFuture<String> handleException(Throwable t) {
-		return t.getCause() instanceof QueueDoesNotExistException
-			&& QueueNotFoundStrategy.CREATE.equals(this.queueNotFoundStrategy)
-				? createQueue()
-				: CompletableFutures.failedFuture(t);
+		if (t.getCause() instanceof QueueDoesNotExistException && QueueNotFoundStrategy.CREATE.equals(this.queueNotFoundStrategy)) {
+			return createQueue();
+		}
+		return CompletableFutures.failedFuture(t);
 	}
 
 	private CompletableFuture<String> createQueue() {

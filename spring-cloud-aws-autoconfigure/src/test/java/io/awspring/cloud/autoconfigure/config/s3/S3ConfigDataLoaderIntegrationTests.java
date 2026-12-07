@@ -16,10 +16,11 @@
 package io.awspring.cloud.autoconfigure.config.s3;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.*;
-import static org.testcontainers.containers.localstack.LocalStackContainer.Service.S3;
 import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 
+import com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient;
 import io.awspring.cloud.autoconfigure.AwsSyncClientCustomizer;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.s3.S3ClientCustomizer;
@@ -28,16 +29,21 @@ import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.BootstrapRegistry;
-import org.springframework.boot.BootstrapRegistryInitializer;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.bootstrap.BootstrapRegistry;
+import org.springframework.boot.bootstrap.BootstrapRegistryInitializer;
+import org.springframework.boot.test.context.FilteredClassLoader;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.testcontainers.containers.localstack.LocalStackContainer;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.localstack.LocalStackContainer;
 import org.testcontainers.shaded.com.fasterxml.jackson.core.JsonProcessingException;
 import org.testcontainers.shaded.com.fasterxml.jackson.databind.ObjectMapper;
 import org.testcontainers.utility.DockerImageName;
@@ -46,7 +52,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.builder.SdkDefaultClientBuilder;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.http.SdkHttpClient;
-import software.amazon.awssdk.http.apache.ApacheHttpClient;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
@@ -59,15 +65,18 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
  */
 
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 public class S3ConfigDataLoaderIntegrationTests {
 	private static final String YAML_TYPE = "application/x-yaml";
 	private static final String YAML_TYPE_ALTERNATIVE = "text/yaml";
 	private static final String TEXT_TYPE = "text/plain";
 	private static final String JSON_TYPE = "application/json";
 	private static String BUCKET = "test-bucket";
+
+	private static final String NEW_LINE_CHAR = System.lineSeparator();
 	@Container
 	static LocalStackContainer localstack = new LocalStackContainer(
-			DockerImageName.parse("localstack/localstack:1.4.0")).withServices(S3).withReuse(true);
+			DockerImageName.parse("localstack/localstack:4.4.0")).withReuse(true);
 
 	@BeforeAll
 	static void beforeAll() {
@@ -78,6 +87,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void resolvesPropertyFromS3() {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket("key1=value1", "application.properties", TEXT_TYPE);
 
 		try (ConfigurableApplicationContext context = runApplication(application,
@@ -90,6 +101,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void resolvesPropertyFromS3ComplexPath() {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket("key1=value1", "myPath/unusual/application.properties", TEXT_TYPE);
 
 		try (ConfigurableApplicationContext context = runApplication(application,
@@ -102,6 +115,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void resolvesYamlFromS3() {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket("key1: value1", "application.yaml", YAML_TYPE);
 
 		try (ConfigurableApplicationContext context = runApplication(application,
@@ -114,6 +129,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void resolvesYamlAlternative() {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket("key1: value1", "test.yaml", YAML_TYPE_ALTERNATIVE);
 
 		try (ConfigurableApplicationContext context = runApplication(application, "aws-s3:test-bucket/test.yaml")) {
@@ -125,6 +142,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void resolveJson() throws JsonProcessingException {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket(new ObjectMapper().writeValueAsString(Map.of("key1", "value1")), "application.json",
 				JSON_TYPE);
 
@@ -138,6 +157,8 @@ public class S3ConfigDataLoaderIntegrationTests {
 	void clientIsConfiguredWithCustomizerProvidedToBootstrapRegistry() throws JsonProcessingException {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		application.addBootstrapRegistryInitializer(new S3ConfigDataLoaderIntegrationTests.CustomizerConfiguration());
 		uploadFileToBucket(new ObjectMapper().writeValueAsString(Map.of("key1", "value1")), "application.json",
 				JSON_TYPE);
@@ -152,9 +173,33 @@ public class S3ConfigDataLoaderIntegrationTests {
 	}
 
 	@Test
+	void failOnKeysMissing(CapturedOutput output) {
+		SpringApplication application = new SpringApplication(App.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
+
+		try (ConfigurableApplicationContext context = runApplication(application,
+				"aws-s3:test-bucket/tst.properties")) {
+			fail("Context without keys should fail to start");
+		}
+		catch (Exception e) {
+			assertThat(e).isInstanceOf(AwsS3PropertySourceNotFoundException.class);
+			// ensure that failure analyzer catches the exception and provides meaningful
+			// error message
+			// Ensure that new line character should be platform independent
+			String errorMessage = "Description:%1$s%1$sCould not import properties from AWS S3. Exception happened while trying to load the keys:"
+					.formatted(NEW_LINE_CHAR);
+			assertThat(output.getOut()).contains(errorMessage);
+		}
+	}
+
+	@Test
 	void reloadPropertiesFromS3() {
 		SpringApplication application = new SpringApplication(S3ConfigDataLoaderIntegrationTests.App.class);
 		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setResourceLoader(
+				new DefaultResourceLoader(new FilteredClassLoader(AmazonSQSExtendedAsyncClient.class)));
 		uploadFileToBucket("key1=value1", "reload.properties", TEXT_TYPE);
 
 		try (ConfigurableApplicationContext context = application.run(
@@ -218,7 +263,7 @@ public class S3ConfigDataLoaderIntegrationTests {
 				}));
 			}));
 
-			SdkHttpClient mock = spy(ApacheHttpClient.builder().build());
+			SdkHttpClient mock = spy(Apache5HttpClient.builder().build());
 			when(mock.clientName()).thenReturn("mock-client");
 
 			registry.register(SdkHttpClient.class, context -> mock);

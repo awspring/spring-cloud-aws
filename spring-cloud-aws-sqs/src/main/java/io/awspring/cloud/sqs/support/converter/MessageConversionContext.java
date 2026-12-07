@@ -15,7 +15,7 @@
  */
 package io.awspring.cloud.sqs.support.converter;
 
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Marker interface for a message conversion context.
@@ -32,5 +32,14 @@ public interface MessageConversionContext {
 	 */
 	@Nullable
 	Class<?> getPayloadClass();
+
+	/**
+	 * An optional hint to be used by the payload conversion process.
+	 * @return the conversion hint.
+	 */
+	@Nullable
+	default Object getConversionHint() {
+		return null;
+	}
 
 }

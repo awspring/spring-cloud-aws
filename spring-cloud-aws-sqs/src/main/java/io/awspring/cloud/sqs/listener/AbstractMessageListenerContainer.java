@@ -26,10 +26,10 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
-import org.springframework.lang.Nullable;
 import org.springframework.messaging.Message;
 import org.springframework.util.Assert;
 
@@ -70,6 +70,12 @@ public abstract class AbstractMessageListenerContainer<T, O extends ContainerOpt
 	};
 
 	private int phase = DEFAULT_PHASE;
+
+	@Nullable
+	private Class<?> payloadDeserializationType;
+
+	@Nullable
+	private Object payloadConversionHint;
 
 	/**
 	 * Create an instance with the provided {@link ContainerOptions}
@@ -173,6 +179,37 @@ public abstract class AbstractMessageListenerContainer<T, O extends ContainerOpt
 	}
 
 	/**
+	 * Set the target type for payload deserialization. When set, messages will be deserialized to this type at the
+	 * {@link org.springframework.context.MessageSource} before being passed to the listener.
+	 * <p>
+	 * Since 4.0.0, this type is typically inferred automatically from the {@code @SqsListener} method signature when
+	 * using @SqsListener annotations, but can also be set manually for programmatic container configuration.
+	 * <p>
+	 * <b>Note on precedence:</b> Payload type mappers on the converter take precedence over the type manually set by
+	 * this method.
+	 * <p>
+	 * @param payloadDeserializationType the target type for deserialization
+	 * @see io.awspring.cloud.sqs.support.converter.AbstractMessagingMessageConverter
+	 */
+	public void setPayloadDeserializationType(@Nullable Class<?> payloadDeserializationType) {
+		setPayloadDeserializationType(payloadDeserializationType, null);
+	}
+
+	/**
+	 * Set the target type and conversion hint for payload deserialization.
+	 * <p>
+	 * Since 4.0.0, the target type is typically inferred automatically from the {@code @SqsListener} method signature.
+	 * A conversion hint can additionally preserve generic type information from that method.
+	 * @param payloadDeserializationType the target type for deserialization
+	 * @param conversionHint an optional hint for a smart message converter
+	 */
+	public void setPayloadDeserializationType(@Nullable Class<?> payloadDeserializationType,
+			@Nullable Object conversionHint) {
+		this.payloadDeserializationType = payloadDeserializationType;
+		this.payloadConversionHint = payloadDeserializationType != null ? conversionHint : null;
+	}
+
+	/**
 	 * Returns the {@link ContainerOptions} instance for this container. Changed options will take effect on container
 	 * restart.
 	 */
@@ -225,6 +262,24 @@ public abstract class AbstractMessageListenerContainer<T, O extends ContainerOpt
 	 */
 	public AsyncAcknowledgementResultCallback<T> getAcknowledgementResultCallback() {
 		return this.acknowledgementResultCallback;
+	}
+
+	/**
+	 * Return the target type for payload deserialization, or null if not set.
+	 * @return the payload deserialization type.
+	 */
+	@Nullable
+	public Class<?> getPayloadDeserializationType() {
+		return this.payloadDeserializationType;
+	}
+
+	/**
+	 * Return the payload conversion hint, or null if not set.
+	 * @return the payload conversion hint.
+	 */
+	@Nullable
+	public Object getPayloadConversionHint() {
+		return this.payloadConversionHint;
 	}
 
 	@Override

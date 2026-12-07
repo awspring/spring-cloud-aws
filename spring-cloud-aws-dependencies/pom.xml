@@ -7,7 +7,7 @@
 	<parent>
 		<groupId>org.springframework.cloud</groupId>
 		<artifactId>spring-cloud-dependencies-parent</artifactId>
-		<version>4.1.3</version>
+		<version>5.1.0</version>
 		<relativePath/>
 	</parent>
 	<scm>
@@ -19,22 +19,25 @@
 	<groupId>io.awspring.cloud</groupId>
 	<artifactId>spring-cloud-aws-dependencies</artifactId>
 	<name>Spring Cloud AWS Dependencies</name>
-	<version>3.4.0-SNAPSHOT</version>
+	<version>4.3.0-SNAPSHOT</version>
 	<packaging>pom</packaging>
 
 	<properties>
 		<spotless.version>2.31.0</spotless.version>
-		<awssdk-v2.version>2.29.52</awssdk-v2.version>
-		<amazon.dax.version>2.0.5</amazon.dax.version>
-		<amazon.encryption.s3.version>3.3.0</amazon.encryption.s3.version>
+		<awssdk-v2.version>2.59.15</awssdk-v2.version>
+		<kcl.version>3.5.4</kcl.version>
+		<kpl.version>1.1.1</kpl.version>
+		<amazon.dax.version>2.0.11</amazon.dax.version>
+		<dynamodb-streams.version>2.6.0</dynamodb-streams.version>
+		<amazon.encryption.s3.version>4.0.4</amazon.encryption.s3.version>
+		<amazon.s3.accessgrants>2.5.0</amazon.s3.accessgrants>
+		<amazon.sqs.extended.client>2.1.3</amazon.sqs.extended.client>
 		<maven-gpg-plugin.version>1.6</maven-gpg-plugin.version>
-		<spring-cloud-commons.version>4.2.0</spring-cloud-commons.version>
-		<jakarta.mail.version>2.1.0</jakarta.mail.version>
-		<eclipse.jakarta.mail.version>1.0.0</eclipse.jakarta.mail.version>
-		<bytebuddy.version>1.14.9</bytebuddy.version>
-		<spring-modulith.version>1.3.1</spring-modulith.version>
-		<wiremock-standalone.version>3.3.1</wiremock-standalone.version>
-		<amazon.s3.accessgrants>2.3.0</amazon.s3.accessgrants>
+		<spring-cloud-commons.version>5.1.0</spring-cloud-commons.version>
+		<spring-cloud-stream.version>5.1.0</spring-cloud-stream.version>
+		<jakarta.mail.version>2.1.5</jakarta.mail.version>
+		<eclipse.jakarta.mail.version>2.0.5</eclipse.jakarta.mail.version>
+		<spring-modulith.version>2.2.0</spring-modulith.version>
 	</properties>
 
 	<dependencyManagement>
@@ -51,6 +54,13 @@
 				<groupId>org.springframework.cloud</groupId>
 				<artifactId>spring-cloud-commons-dependencies</artifactId>
 				<version>${spring-cloud-commons.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+			<dependency>
+				<groupId>org.springframework.cloud</groupId>
+				<artifactId>spring-cloud-stream-dependencies</artifactId>
+				<version>${spring-cloud-stream.version}</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
@@ -78,6 +88,14 @@
 			</dependency>
 
 			<dependency>
+				<groupId>com.amazonaws</groupId>
+				<artifactId>amazon-sqs-java-extended-client-lib</artifactId>
+				<version>${amazon.sqs.extended.client}</version>
+				<optional>true</optional>
+			</dependency>
+
+
+			<dependency>
 				<groupId>software.amazon.s3.accessgrants</groupId>
 				<artifactId>aws-s3-accessgrants-java-plugin</artifactId>
 				<version>${amazon.s3.accessgrants}</version>
@@ -96,6 +114,13 @@
 				<version>${project.version}</version>
 			</dependency>
 
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-app-config</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
 			<dependency>
 				<groupId>io.awspring.cloud</groupId>
 				<artifactId>spring-cloud-aws-parameter-store</artifactId>
@@ -111,6 +136,48 @@
 			<dependency>
 				<groupId>io.awspring.cloud</groupId>
 				<artifactId>spring-cloud-aws-dynamodb</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-kinesis</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-kinesis-stream-binder</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-kinesis</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-kinesis</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-app-config</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-kinesis-producer</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-kinesis-client</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-stream-kinesis</artifactId>
 				<version>${project.version}</version>
 			</dependency>
 
@@ -182,6 +249,12 @@
 
 			<dependency>
 				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-dynamodb</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
 				<artifactId>spring-cloud-aws-starter-imds</artifactId>
 				<version>${project.version}</version>
 			</dependency>
@@ -212,13 +285,31 @@
 
 			<dependency>
 				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-s3</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
 				<artifactId>spring-cloud-aws-starter-sns</artifactId>
 				<version>${project.version}</version>
 			</dependency>
 
 			<dependency>
 				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-sns</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
 				<artifactId>spring-cloud-aws-starter-sqs</artifactId>
+				<version>${project.version}</version>
+			</dependency>
+
+			<dependency>
+				<groupId>io.awspring.cloud</groupId>
+				<artifactId>spring-cloud-aws-starter-integration-sqs</artifactId>
 				<version>${project.version}</version>
 			</dependency>
 
@@ -239,23 +330,20 @@
 				<artifactId>jakarta.mail</artifactId>
 				<version>${eclipse.jakarta.mail.version}</version>
 			</dependency>
-
 			<dependency>
-				<groupId>net.bytebuddy</groupId>
-				<artifactId>byte-buddy-agent</artifactId>
-				<version>${bytebuddy.version}</version>
+				<groupId>software.amazon.kinesis</groupId>
+				<artifactId>amazon-kinesis-client</artifactId>
+				<version>${kcl.version}</version>
 			</dependency>
-
 			<dependency>
-				<groupId>net.bytebuddy</groupId>
-				<artifactId>byte-buddy</artifactId>
-				<version>${bytebuddy.version}</version>
+				<groupId>software.amazon.kinesis</groupId>
+				<artifactId>amazon-kinesis-producer</artifactId>
+				<version>${kpl.version}</version>
 			</dependency>
-
 			<dependency>
-				<groupId>org.wiremock</groupId>
-				<artifactId>wiremock-standalone</artifactId>
-				<version>${wiremock-standalone.version}</version>
+				<groupId>com.amazonaws</groupId>
+				<artifactId>dynamodb-streams-kinesis-adapter</artifactId>
+				<version>${dynamodb-streams.version}</version>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>
@@ -329,6 +417,15 @@
 			<build>
 				<plugins>
 					<plugin>
+						<groupId>org.sonatype.central</groupId>
+						<artifactId>central-publishing-maven-plugin</artifactId>
+						<version>0.9.0</version>
+						<extensions>true</extensions>
+						<configuration>
+							<publishingServerId>central</publishingServerId>
+						</configuration>
+					</plugin>
+					<plugin>
 						<groupId>org.apache.maven.plugins</groupId>
 						<artifactId>maven-gpg-plugin</artifactId>
 						<version>${maven-gpg-plugin.version}</version>
@@ -353,11 +450,4 @@
 			</build>
 		</profile>
 	</profiles>
-
-	<distributionManagement>
-		<repository>
-			<id>ossrh-awspring</id>
-			<url>https://oss.sonatype.org/service/local/staging/deploy/maven2/</url>
-		</repository>
-	</distributionManagement>
 </project>

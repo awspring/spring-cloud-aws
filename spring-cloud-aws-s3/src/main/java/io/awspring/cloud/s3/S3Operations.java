@@ -19,7 +19,7 @@ import java.io.InputStream;
 import java.net.URL;
 import java.time.Duration;
 import java.util.List;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CreateBucketResponse;
 
@@ -79,6 +79,15 @@ public interface S3Operations {
 	 * @return true if object exists; false otherwise
 	 */
 	boolean objectExists(String bucketName, String key);
+
+	/**
+	 * Returns some or all (up to 1,000) of the objects in a bucket. Does not handle pagination. If you need pagination
+	 * you should use {@link S3PathMatchingResourcePatternResolver} or {@link S3Client}
+	 *
+	 * @param bucketName - the bucket name
+	 * @return list of {@link S3Resource}
+	 */
+	List<S3Resource> listAllObjects(String bucketName);
 
 	/**
 	 * Returns some or all (up to 1,000) of the objects in a bucket. Does not handle pagination. If you need pagination
