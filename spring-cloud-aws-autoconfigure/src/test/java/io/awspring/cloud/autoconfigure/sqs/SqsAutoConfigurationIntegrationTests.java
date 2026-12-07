@@ -57,7 +57,7 @@ import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
  */
 @SpringBootTest
 @Testcontainers
-class SqsAutoConfigurationIntegrationTest {
+class SqsAutoConfigurationIntegrationTests {
 
 	private static final String QUEUE_NAME = "my_queue_name";
 

@@ -38,7 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @author Damien Chomat
  */
-class SnsNotificationArgumentResolverTest {
+class SnsNotificationArgumentResolverTests {
 
 	private final ObjectMapper objectMapper = new ObjectMapper();
 

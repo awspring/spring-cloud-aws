@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Tomaz Fernandes
  */
-class ExceptionUtilsTest {
+class ExceptionUtilsTests {
 
 	@Test
 	void shouldReturnOriginalExceptionWhenNoExceptionsToUnwrap() {

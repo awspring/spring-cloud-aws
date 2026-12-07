@@ -70,7 +70,7 @@ import software.amazon.awssdk.services.sqs.model.Message;
  * @author Tomaz Fernandes
  * @author Wei Jiang
  */
-class LegacySqsAutoConfigurationTest {
+class LegacySqsAutoConfigurationTests {
 
 	private static final String CUSTOM_OBJECT_MAPPER_BEAN_NAME = "customObjectMapper";
 	private static final String CUSTOM_MESSAGE_CONVERTER_BEAN_NAME = "customMessageConverter";

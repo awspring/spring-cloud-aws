@@ -51,7 +51,7 @@ import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
  */
 @Testcontainers
 @SpringBootTest
-class SqsListenerContainerStartupIntegrationTest {
+class SqsListenerContainerStartupIntegrationTests {
 
 	private static final String EXISTING_QUEUE_NAME = "messaging-greetings-notifications";
 

@@ -82,7 +82,7 @@ import tools.jackson.databind.json.JsonMapper;
  * @author Tomaz Fernandes
  * @author Wei Jiang
  */
-class SqsAutoConfigurationTest {
+class SqsAutoConfigurationTests {
 
 	private static final String CUSTOM_MESSAGE_CONVERTER_BEAN_NAME = "customMessageConverter";
 

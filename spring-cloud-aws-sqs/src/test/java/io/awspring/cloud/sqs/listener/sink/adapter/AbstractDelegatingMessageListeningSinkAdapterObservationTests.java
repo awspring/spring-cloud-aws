@@ -37,7 +37,7 @@ import org.springframework.messaging.Message;
  *
  * @author Tomaz Fernandes
  */
-class AbstractDelegatingMessageListeningSinkAdapterObservationTest {
+class AbstractDelegatingMessageListeningSinkAdapterObservationTests {
 
 	private TestDelegatingMessageListeningSinkAdapter adapter;
 	private ObservableComponent observableDelegate;

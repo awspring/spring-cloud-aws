@@ -40,7 +40,7 @@ import org.springframework.messaging.MessageHeaders;
  * @author Rafael Pavarini
  */
 @SuppressWarnings("unchecked")
-class ErrorHandlerVisibilityHelperTest {
+class ErrorHandlerVisibilityHelperTests {
 
 	@Test
 	void getReceiveMessageCount() {

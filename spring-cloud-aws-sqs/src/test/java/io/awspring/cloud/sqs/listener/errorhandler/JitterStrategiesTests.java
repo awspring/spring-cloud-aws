@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Tomaz Fernandes
  */
-class JitterStrategiesTest {
+class JitterStrategiesTests {
 
 	private final Supplier<Random> randomSupplier = ThreadLocalRandom::current;
 

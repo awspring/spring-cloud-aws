@@ -31,7 +31,7 @@ import org.springframework.messaging.support.MessageBuilder;
  *
  * @author Tomaz Fernandes
  */
-class AbstractTemplateObservationTest {
+class AbstractTemplateObservationTests {
 
 	@Test
 	void conventionShouldReturnExpectedValues() {

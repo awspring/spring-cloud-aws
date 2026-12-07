@@ -31,7 +31,7 @@ import org.springframework.messaging.support.MessageBuilder;
  *
  * @author Tomaz Fernandes
  */
-class MessageHeaderContextAccessorTest {
+class MessageHeaderContextAccessorTests {
 
 	private MessageHeaderContextAccessor accessor;
 	private MessageHeaders headers;

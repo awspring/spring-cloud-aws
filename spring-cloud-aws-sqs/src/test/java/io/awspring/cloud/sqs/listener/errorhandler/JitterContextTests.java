@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Tomaz Fernandes
  */
-class JitterContextTest {
+class JitterContextTests {
 
 	@Test
 	void shouldCreateContextWithValidParameters() {

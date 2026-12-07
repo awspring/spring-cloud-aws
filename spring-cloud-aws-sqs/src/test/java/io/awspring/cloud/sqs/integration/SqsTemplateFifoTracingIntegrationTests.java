@@ -57,8 +57,8 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Igor Quintanilha
  */
 @SpringBootTest
-public class SqsTemplateFifoTracingIntegrationTest extends BaseSqsIntegrationTest {
-	private static final Logger logger = LoggerFactory.getLogger(SqsTemplateFifoTracingIntegrationTest.class);
+public class SqsTemplateFifoTracingIntegrationTests extends BaseSqsIntegrationTests {
+	private static final Logger logger = LoggerFactory.getLogger(SqsTemplateFifoTracingIntegrationTests.class);
 
 	private static final String FIFO_QUEUE_NAME = "trace-context-test-queue.fifo";
 	private static final String FIFO_CACHE_HIT_QUEUE_NAME = "trace-context-test-queue-cache-hit.fifo";

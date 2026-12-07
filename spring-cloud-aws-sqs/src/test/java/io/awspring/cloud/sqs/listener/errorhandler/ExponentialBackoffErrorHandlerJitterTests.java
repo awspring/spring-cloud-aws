@@ -41,7 +41,7 @@ import org.springframework.messaging.MessageHeaders;
  * @author Bruno Garcia
  * @author Rafael Pavarini
  */
-class ExponentialBackoffErrorHandlerJitterTest extends BaseExponentialBackoffErrorHandlerJitterTest {
+class ExponentialBackoffErrorHandlerJitterTests extends BaseExponentialBackoffErrorHandlerJitterTests {
 	static Supplier<Random> midRandomSupplier = () -> new MockedRandomNextInt(timeout -> timeout / 2);
 	static Supplier<Random> maxRandomSupplier = () -> new MockedRandomNextInt(timeout -> timeout - 1);
 

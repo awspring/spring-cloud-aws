@@ -96,7 +96,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author José Iêdo
  */
 @SpringBootTest
-class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
+class SqsFifoIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsFifoIntegrationTests.class);
 
@@ -463,7 +463,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 						.maxMessagesPerPoll(10).maxDelayBetweenPolls(Duration.ofSeconds(1))
 						.fifoBatchGroupingStrategy(FifoBatchGroupingStrategy.PROCESS_MULTIPLE_GROUPS_IN_SAME_BATCH)
 						.listenerMode(ListenerMode.BATCH))
-				.sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 
 		try {
 			container.start();
@@ -807,7 +807,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 					.acknowledgementShutdownTimeout(Duration.ZERO).maxConcurrentMessages(10)
 					.acknowledgementThreshold(10).acknowledgementOrdering(AcknowledgementOrdering.ORDERED_BY_GROUP)
 					.acknowledgementInterval(Duration.ofSeconds(1)).observationRegistry(observationRegistry));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createHighThroughputAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createHighThroughputAsyncClient);
 			return factory;
 		}
 
@@ -821,7 +821,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 				.acknowledgementOrdering(AcknowledgementOrdering.ORDERED_BY_GROUP)
 				.acknowledgementInterval(Duration.ofSeconds(1))
 			);
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createHighThroughputAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createHighThroughputAsyncClient);
 			factory.setAcknowledgementResultCallback(new AcknowledgementResultCallback<String>() {
 
 				final AtomicInteger ackedMessages = new AtomicInteger();
@@ -855,7 +855,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 				.acknowledgementInterval(Duration.ofMillis(200))
 				.maxDelayBetweenPolls(Duration.ofSeconds(1))
 				.pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.setContainerComponentFactories(Collections.singletonList(new FifoSqsComponentFactory<String>() {
 				@Override
 				public AcknowledgementHandler<String> createAcknowledgementHandler(SqsContainerOptions options) {
@@ -964,7 +964,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 					.pollTimeout(Duration.ofSeconds(1))
 					.maxMessagesPerPoll(10)
 					.maxDelayBetweenPolls(Duration.ofSeconds(1)));
-			factory.setSqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient());
+			factory.setSqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient());
 			factory.setMessageListener(msg -> {
 				logger.debug("Processed message {}", msg.getPayload());
 				messagesContainer.manuallyCreatedFactoryMessages.add(msg.getPayload());
@@ -982,7 +982,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 				.maxMessagesPerPoll(10)
 				.maxDelayBetweenPolls(Duration.ofSeconds(1))
 				.listenerMode(ListenerMode.BATCH));
-			factory.setSqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient());
+			factory.setSqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient());
 			factory.setMessageListener(new MessageListener<String>() {
 				@Override
 				public void onMessage(Message<String> message) {
@@ -1069,7 +1069,7 @@ class SqsFifoIntegrationTests extends BaseSqsIntegrationTest {
 		@Bean
 		SqsTemplate sqsTemplate(ObservationRegistry observationRegistry) {
 			return SqsTemplate.builder().configure(options -> options.observationRegistry(observationRegistry))
-					.sqsAsyncClient(BaseSqsIntegrationTest.createHighThroughputAsyncClient()).build();
+					.sqsAsyncClient(BaseSqsIntegrationTests.createHighThroughputAsyncClient()).build();
 		}
 
 	}

@@ -42,9 +42,9 @@ import software.amazon.awssdk.services.sqs.model.CreateQueueRequest;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 @Testcontainers
-abstract class BaseSqsIntegrationTest {
+abstract class BaseSqsIntegrationTests {
 
-	private static final Logger logger = LoggerFactory.getLogger(BaseSqsIntegrationTest.class);
+	private static final Logger logger = LoggerFactory.getLogger(BaseSqsIntegrationTests.class);
 
 	protected static final boolean useLocalStackClient = true;
 

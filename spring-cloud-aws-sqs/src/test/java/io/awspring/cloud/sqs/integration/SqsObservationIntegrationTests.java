@@ -79,7 +79,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  */
 @SpringBootTest
-class SqsObservationIntegrationTests extends BaseSqsIntegrationTest {
+class SqsObservationIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsObservationIntegrationTests.class);
 
@@ -364,7 +364,7 @@ class SqsObservationIntegrationTests extends BaseSqsIntegrationTest {
 				.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 				.acknowledgementMode(AcknowledgementMode.ALWAYS)
 				.pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.configure(options -> options.observationRegistry(observationRegistry()));
 			factory.addMessageInterceptor(interceptor1());
 			factory.addMessageInterceptor(interceptor2());
@@ -382,7 +382,7 @@ class SqsObservationIntegrationTests extends BaseSqsIntegrationTest {
 			factory.configure(options -> options.listenerShutdownTimeout(Duration.ZERO).acknowledgementShutdownTimeout(Duration.ZERO)
 				.maxDelayBetweenPolls(Duration.ofSeconds(1))
 				.pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.configure(options -> options.observationRegistry(observationRegistry()));
 			return factory;
 		}
@@ -412,7 +412,7 @@ class SqsObservationIntegrationTests extends BaseSqsIntegrationTest {
 		@Bean
 		SqsTemplate sqsTemplate() {
 			return SqsTemplate.builder().configure(options -> options.observationRegistry(observationRegistry()))
-					.sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+					.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 
 		@Bean

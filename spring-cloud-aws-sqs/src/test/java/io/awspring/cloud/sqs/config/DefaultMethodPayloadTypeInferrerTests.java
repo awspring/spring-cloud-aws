@@ -44,7 +44,7 @@ import org.springframework.messaging.handler.invocation.HandlerMethodArgumentRes
  *
  * @author Tomaz Fernandes
  */
-class DefaultMethodPayloadTypeInferrerTest {
+class DefaultMethodPayloadTypeInferrerTests {
 
 	private final DefaultMethodPayloadTypeInferrer inferrer = new DefaultMethodPayloadTypeInferrer();
 

@@ -70,7 +70,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  */
 @SpringBootTest
 @TestPropertySource(properties = { "test.property.acknowledgement=ALWAYS" })
-public class SqsAnnotationAcknowledgementIntegrationTests extends BaseSqsIntegrationTest {
+public class SqsAnnotationAcknowledgementIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsAnnotationAcknowledgementIntegrationTests.class);
 
@@ -247,7 +247,7 @@ public class SqsAnnotationAcknowledgementIntegrationTests extends BaseSqsIntegra
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 
 		@Bean
@@ -278,7 +278,7 @@ public class SqsAnnotationAcknowledgementIntegrationTests extends BaseSqsIntegra
 		@Bean
 		public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory() {
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.acknowledgementResultCallback(getAcknowledgementResultCallback())
 					.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(5))
@@ -296,7 +296,7 @@ public class SqsAnnotationAcknowledgementIntegrationTests extends BaseSqsIntegra
 							.maxDelayBetweenPolls(Duration.ofSeconds(1)))
 					.containerComponentFactories(getExceptionThrowingAckExecutor())
 					.acknowledgementResultCallback(getAcknowledgementResultCallback()).errorHandler(testErrorHandler())
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient).build();
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient).build();
 		}
 
 		private List<ContainerComponentFactory<Object, SqsContainerOptions>> getExceptionThrowingAckExecutor() {

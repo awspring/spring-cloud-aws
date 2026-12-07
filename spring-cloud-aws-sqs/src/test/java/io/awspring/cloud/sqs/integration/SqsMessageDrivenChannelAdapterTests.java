@@ -39,7 +39,7 @@ import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
  */
 @SpringJUnitConfig
 @DirtiesContext
-class SqsMessageDrivenChannelAdapterTests extends BaseSqsIntegrationTest {
+class SqsMessageDrivenChannelAdapterTests extends BaseSqsIntegrationTests {
 
 	static SqsAsyncClient AMAZON_SQS;
 

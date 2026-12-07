@@ -41,7 +41,7 @@ import org.springframework.messaging.MessageHeaders;
  * @author Bruno Garcia
  * @author Rafael Pavarini
  */
-class LinearBackoffErrorHandlerTest {
+class LinearBackoffErrorHandlerTests {
 	@Test
 	void shouldChangeVisibilityTimeoutLinearlyWithDefaultInitialVisibilityTimeout() {
 		Message<Object> message = mock(Message.class);

@@ -22,7 +22,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.springframework.messaging.Message;
 
-public abstract class BaseExponentialBackoffErrorHandlerJitterTest {
+public abstract class BaseExponentialBackoffErrorHandlerJitterTests {
 	static class BaseTestCase {
 		String sqsApproximateReceiveCount;
 		Supplier<Random> randomSupplier;
