@@ -49,6 +49,7 @@ import org.springframework.context.ApplicationEventPublisherAware;
 import org.springframework.core.AttributeAccessor;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.core.serializer.support.DeserializingConverter;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.integration.IntegrationMessageHeaderAccessor;
 import org.springframework.integration.endpoint.MessageProducerSupport;
 import org.springframework.integration.mapping.InboundMessageMapper;
@@ -137,6 +138,8 @@ public class KinesisMessageDrivenChannelAdapter extends MessageProducerSupport
 	private Executor consumerExecutor;
 
 	private boolean consumerExecutorExplicitlySet;
+
+	private boolean virtualThreadsEnabled = true;
 
 	private int maxConcurrency;
 
@@ -230,6 +233,15 @@ public class KinesisMessageDrivenChannelAdapter extends MessageProducerSupport
 	public void setDispatcherExecutor(Executor dispatcherExecutor) {
 		this.dispatcherExecutor = dispatcherExecutor;
 		this.dispatcherExecutorExplicitlySet = true;
+	}
+
+	/**
+	 * Whether to use virtual threads for internal consumer and dispatcher executors when
+	 * {@code spring.threads.virtual.enabled} is {@code true} on JDK 21 or later.
+	 * @param virtualThreadsEnabled {@code false} to keep platform threads.
+	 */
+	public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+		this.virtualThreadsEnabled = virtualThreadsEnabled;
 	}
 
 	public void setStreamInitialSequence(KinesisShardOffset streamInitialSequence) {
@@ -361,13 +373,17 @@ public class KinesisMessageDrivenChannelAdapter extends MessageProducerSupport
 		super.onInit();
 
 		final String componentName = getComponentName();
+		boolean useVirtualThreads = shouldUseVirtualThreads();
+
 		if (this.consumerExecutor == null) {
-			this.consumerExecutor = Executors.newCachedThreadPool(
-					new CustomizableThreadFactory((componentName == null ? "" : componentName) + "-kinesis-consumer-"));
+			String threadNamePrefix = (componentName == null ? "" : componentName) + "-kinesis-consumer-";
+			this.consumerExecutor = useVirtualThreads ? createVirtualThreadExecutor(threadNamePrefix)
+					: Executors.newCachedThreadPool(new CustomizableThreadFactory(threadNamePrefix));
 		}
 		if (this.dispatcherExecutor == null) {
-			this.dispatcherExecutor = Executors.newCachedThreadPool(new CustomizableThreadFactory(
-					(componentName == null ? "" : componentName) + "-kinesis-dispatcher-"));
+			String threadNamePrefix = (componentName == null ? "" : componentName) + "-kinesis-dispatcher-";
+			this.dispatcherExecutor = useVirtualThreads ? createVirtualThreadExecutor(threadNamePrefix)
+					: Executors.newCachedThreadPool(new CustomizableThreadFactory(threadNamePrefix));
 		}
 
 		if (this.streams == null) {
@@ -378,13 +394,41 @@ public class KinesisMessageDrivenChannelAdapter extends MessageProducerSupport
 		}
 	}
 
+	private boolean shouldUseVirtualThreads() {
+		var applicationContext = getApplicationContext();
+		// SimpleAsyncTaskExecutor.setVirtualThreads(true) throws UnsupportedOperationException on JDK < 21.
+		return this.virtualThreadsEnabled && Runtime.version().feature() >= 21 && applicationContext != null
+				&& Boolean.TRUE.equals(applicationContext.getEnvironment().getProperty("spring.threads.virtual.enabled",
+						Boolean.class));
+	}
+
+	private static SimpleAsyncTaskExecutor createVirtualThreadExecutor(String threadNamePrefix) {
+		SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor(threadNamePrefix);
+		executor.setVirtualThreads(true);
+		return executor;
+	}
+
 	@Override
 	public void destroy() {
 		if (!this.consumerExecutorExplicitlySet) {
-			((ExecutorService) this.consumerExecutor).shutdown();
+			shutdownExecutor(this.consumerExecutor);
 		}
 		if (!this.dispatcherExecutorExplicitlySet) {
-			((ExecutorService) this.dispatcherExecutor).shutdown();
+			shutdownExecutor(this.dispatcherExecutor);
+		}
+	}
+
+	private static void shutdownExecutor(@Nullable Executor executor) {
+		if (executor instanceof ExecutorService executorService) {
+			executorService.shutdown();
+		}
+		else if (executor instanceof AutoCloseable closeable) {
+			try {
+				closeable.close();
+			}
+			catch (Exception ex) {
+				throw new IllegalStateException("Failed to close executor", ex);
+			}
 		}
 	}
 
