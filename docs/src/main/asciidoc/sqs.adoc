@@ -803,6 +803,11 @@ public class MyListener {
 
 The `isDefault = true` parameter designates a method as the fallback handler for messages that do not match any other handler's parameter type.
 
+`@SqsHandler` methods can also return a `CompletableFuture`, in which case the message is acknowledged or retried only after the returned future completes.
+A class can mix both kinds of handlers.
+Handlers that do not return a `CompletableFuture` are executed as before, as blocking components: on a message execution thread, with the observation scope opened automatically.
+Their return value is ignored.
+
 To determine which handler method to invoke, the framework needs to know the payload type before deserialization.
 A custom `PayloadTypeMapper` should be configured to map incoming messages to their concrete types.
 See <<Custom payload type mapping>> for an example.

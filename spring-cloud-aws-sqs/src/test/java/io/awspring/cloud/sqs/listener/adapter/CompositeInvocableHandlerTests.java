@@ -25,7 +25,9 @@ import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodParameter;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
 
@@ -33,6 +35,7 @@ import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
  * Tests for {@link CompositeInvocableHandler}.
  *
  * @author José Iêdo
+ * @author kubistar
  */
 @SuppressWarnings("unchecked")
 class CompositeInvocableHandlerTests {
@@ -48,6 +51,10 @@ class CompositeInvocableHandlerTests {
 
 		public String handle(Object payload) {
 			return "Handled object: " + payload;
+		}
+
+		public CompletableFuture<Void> handleAsync(Integer payload) {
+			return CompletableFuture.completedFuture(null);
 		}
 	}
 
@@ -104,6 +111,29 @@ class CompositeInvocableHandlerTests {
 
 		assertThatThrownBy(() -> handlerGroup.invoke(message)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("Ambiguous handler method for payload type");
+	}
+
+	@Test
+	void reportsWhetherSelectedHandlerReturnsCompletionStage() throws Exception {
+		InvocableHandlerMethod stringHandler = mockHandler(String.class, null);
+		when(stringHandler.getReturnType())
+				.thenReturn(new MethodParameter(Listener.class.getDeclaredMethod("handle", String.class), -1));
+		InvocableHandlerMethod intHandler = mockHandler(Integer.class, null);
+		when(intHandler.getReturnType())
+				.thenReturn(new MethodParameter(Listener.class.getDeclaredMethod("handleAsync", Integer.class), -1));
+		CompositeInvocableHandler handler = new CompositeInvocableHandler(List.of(stringHandler, intHandler), null);
+
+		Message<String> stringMessage = mock(Message.class);
+		when(stringMessage.getPayload()).thenReturn("text");
+		Message<Integer> intMessage = mock(Message.class);
+		when(intMessage.getPayload()).thenReturn(1);
+		Message<Long> unknownMessage = mock(Message.class);
+		when(unknownMessage.getPayload()).thenReturn(1L);
+
+		assertThat(handler.returnsCompletionStage(stringMessage)).isFalse();
+		assertThat(handler.returnsCompletionStage(intMessage)).isTrue();
+		assertThatThrownBy(() -> handler.returnsCompletionStage(unknownMessage))
+				.isInstanceOf(IllegalStateException.class);
 	}
 
 	private InvocableHandlerMethod mockHandler(Class<?> paramType, Object returnValue) throws Exception {
