@@ -38,7 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * @author Damien Chomat
  */
-class SnsNotificationConverterTest {
+class SnsNotificationConverterTests {
 
 	private SnsNotificationConverter converter;
 

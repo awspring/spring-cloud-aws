@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Loïc Rouchon
  */
-class FullBatchBackPressureHandlerTest {
+class FullBatchBackPressureHandlerTests {
 
 	private FullBatchBackPressureHandler handler;
 

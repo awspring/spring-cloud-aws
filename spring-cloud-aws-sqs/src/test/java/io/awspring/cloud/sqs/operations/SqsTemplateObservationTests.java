@@ -44,7 +44,7 @@ import software.amazon.awssdk.services.sqs.model.SendMessageResponse;
  * @author Tomaz Fernandes
  * @author Hyunggeol Lee
  */
-class SqsTemplateObservationTest {
+class SqsTemplateObservationTests {
 
 	private SqsAsyncClient mockSqsAsyncClient;
 	private TestObservationRegistry observationRegistry;

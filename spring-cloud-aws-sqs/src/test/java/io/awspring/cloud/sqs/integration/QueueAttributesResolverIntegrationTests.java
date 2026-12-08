@@ -46,7 +46,7 @@ import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
  * @author Adrian Stoelken
  */
 @SpringBootTest(classes = SqsBootstrapConfiguration.class)
-class QueueAttributesResolverIntegrationTests extends BaseSqsIntegrationTest {
+class QueueAttributesResolverIntegrationTests extends BaseSqsIntegrationTests {
 
 	// @formatter:off
 	@Test

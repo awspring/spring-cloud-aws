@@ -41,7 +41,7 @@ import org.springframework.messaging.MessageHeaders;
  * @author Bruno Garcia
  * @author Rafael Pavarini
  */
-class ExponentialBackoffErrorHandlerTest {
+class ExponentialBackoffErrorHandlerTests {
 
 	@Test
 	void shouldChangeVisibilityTimeoutExponentiallyWithDefaultInitialVisibilityTimeout() {

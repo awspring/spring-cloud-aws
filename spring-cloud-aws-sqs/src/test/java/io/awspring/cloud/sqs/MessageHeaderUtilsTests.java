@@ -30,7 +30,7 @@ import org.springframework.messaging.support.MessageBuilder;
  * @author Tomaz Fernandes
  * @author Jeongmin Kim
  */
-class MessageHeaderUtilsTest {
+class MessageHeaderUtilsTests {
 
 	@Test
 	void shouldRemoveHeaderWhenPresent() {

@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Loïc Rouchon
  */
-class ConcurrencyLimiterBlockingBackPressureHandlerTest {
+class ConcurrencyLimiterBlockingBackPressureHandlerTests {
 
 	private static final int BATCH_SIZE = 5;
 	private static final int TOTAL_PERMITS = 10;

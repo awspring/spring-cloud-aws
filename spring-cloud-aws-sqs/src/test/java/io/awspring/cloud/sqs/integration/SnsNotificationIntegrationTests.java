@@ -66,7 +66,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest
 @TestPropertySource(properties = { "sns.notification.string.queue.name=" + SNS_NOTIFICATION_STRING_QUEUE_NAME,
 		"sns.notification.json.queue.name=" + SNS_NOTIFICATION_JSON_QUEUE_NAME, })
-class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
+class SnsNotificationIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger LOGGER = LoggerFactory.getLogger(SnsNotificationIntegrationTests.class);
 	protected static final String SNS_NOTIFICATION_QUEUE_BASE = "sns_notification_test_queue";
@@ -370,7 +370,7 @@ class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
 		@Bean
 		public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory() {
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.acknowledgementResultCallback(getAcknowledgementResultCallback())
 					.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(5))
@@ -386,7 +386,7 @@ class SnsNotificationIntegrationTests extends BaseSqsIntegrationTest {
 			converter.setHeaderMapper(new SnsAwareSqsHeaderMapper(jsonMapper));
 
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.configure(options -> options.messageConverter(converter).listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO).pollTimeout(Duration.ofSeconds(5)))
 					.build();

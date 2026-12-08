@@ -34,7 +34,7 @@ import org.springframework.messaging.support.MessageBuilder;
  *
  * @author Tomaz Fernandes
  */
-class SqsListenerObservationTest {
+class SqsListenerObservationTests {
 
 	private SqsListenerObservation.SqsSpecifics sqsSpecifics;
 	private String queueName;

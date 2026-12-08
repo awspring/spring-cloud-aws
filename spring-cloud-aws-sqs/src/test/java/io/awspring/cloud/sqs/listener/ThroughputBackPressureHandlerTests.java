@@ -30,7 +30,7 @@ import org.junit.jupiter.params.provider.CsvSource;
  *
  * @author Loïc Rouchon
  */
-class ThroughputBackPressureHandlerTest {
+class ThroughputBackPressureHandlerTests {
 	private ThroughputBackPressureHandler handler;
 
 	@BeforeEach

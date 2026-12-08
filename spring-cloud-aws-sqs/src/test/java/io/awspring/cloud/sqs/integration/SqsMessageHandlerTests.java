@@ -53,7 +53,7 @@ import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
  */
 @SpringJUnitConfig
 @DirtiesContext
-class SqsMessageHandlerTests extends BaseSqsIntegrationTest {
+class SqsMessageHandlerTests extends BaseSqsIntegrationTests {
 
 	static SqsAsyncClient AMAZON_SQS;
 

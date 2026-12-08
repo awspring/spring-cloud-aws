@@ -40,7 +40,7 @@ import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
  * @author Tomaz Fernandes
  */
 @SuppressWarnings("rawtypes")
-class AbstractEndpointTest {
+class AbstractEndpointTests {
 
 	private SqsEndpoint endpoint;
 

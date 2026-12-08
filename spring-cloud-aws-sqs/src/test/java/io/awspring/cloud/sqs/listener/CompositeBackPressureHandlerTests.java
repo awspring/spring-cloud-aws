@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
  *
  * @author Loïc Rouchon
  */
-class CompositeBackPressureHandlerTest {
+class CompositeBackPressureHandlerTests {
 
 	private BackPressureHandler handler1;
 	private BackPressureHandler handler2;

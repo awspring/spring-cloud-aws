@@ -44,7 +44,7 @@ import org.springframework.messaging.support.MessageBuilder;
  * @author Tomaz Fernandes
  */
 @SuppressWarnings({ "unchecked", "rawtypes" })
-class AbstractMessageProcessingPipelineSinkObservationTest {
+class AbstractMessageProcessingPipelineSinkObservationTests {
 
 	private TestMessageProcessingPipelineSink sink;
 

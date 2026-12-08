@@ -35,7 +35,7 @@ import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
  * @author José Iêdo
  */
 @SuppressWarnings("unchecked")
-class CompositeInvocableHandlerTest {
+class CompositeInvocableHandlerTests {
 
 	static class Listener {
 		public String handle(String payload) {
