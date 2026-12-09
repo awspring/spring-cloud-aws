@@ -238,11 +238,11 @@ The associated configuration options are:
 [cols="3,3,1,1"]
 |===
 | Name | Description | Required | Default value
-| `spring.cloud.aws.ses2.enabled` | Enables the SES integration. | No | `true`
-| `spring.cloud.aws.ses2.endpoint` | Configures endpoint used by `SesClient`. | No |
-| `spring.cloud.aws.ses2.region` | Configures region used by `SesClient`. | No |
-| `spring.cloud.aws.ses2.identity-arn` | Configures identity ARN, used only for sending authorization. | No |
-| `spring.cloud.aws.ses2.configuration-set-name` | The configuration set name used for every message | No |
+| `spring.cloud.aws.sesv2.enabled` | Enables the SES integration. | No | `true`
+| `spring.cloud.aws.sesv2.endpoint` | Configures endpoint used by `SesV2Client`. | No |
+| `spring.cloud.aws.sesv2.region` | Configures region used by `SesV2Client`. | No |
+| `spring.cloud.aws.sesv2.identity-arn` | Configures identity ARN, used only for sending authorization. | No |
+| `spring.cloud.aws.sesv2.configuration-set-name` | The configuration set name used for every message | No |
 |===
 
 `identityArn` is the ARN of the identity that is associated with the sending authorization policy that permits you to use the email address specified as `from` when sending emails.

@@ -17,14 +17,22 @@ package io.awspring.cloud.sesv2;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import jakarta.activation.FileTypeMap;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.internet.MimeMessage;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -60,7 +68,7 @@ class SimpleEmailServiceJavaMailSenderTest {
 
 		// Assert
 		assertThat(mimeMessage).isNotNull();
-		assertThat(mimeMessage.getSession().getProperties()).isEmpty();
+		assertThat(mimeMessage.getSession().getProperties().size()).isEqualTo(0);
 	}
 
 	@Test
@@ -202,9 +210,8 @@ class SimpleEmailServiceJavaMailSenderTest {
 
 		mailSender.send(preparator);
 
-		MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()),
-				new ByteArrayInputStream(request.getValue().content().raw().data().asByteArray()));
-		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0]).hasToString("to@domain.com");
+		MimeMessage mimeMessage = toMimeMessage(request.getValue());
+		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0].toString()).isEqualTo("to@domain.com");
 		assertThat(mimeMessage.getSubject()).isEqualTo("subject");
 		assertThat(mimeMessage.getContent()).isEqualTo("body");
 	}
@@ -220,16 +227,19 @@ class SimpleEmailServiceJavaMailSenderTest {
 		preparators[0] = mimeMessage -> {
 			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
 			mimeMessageHelper.setTo("to@domain.com");
+			mimeMessageHelper.setText("body1");
 		};
 
 		preparators[1] = mimeMessage -> {
 			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
 			mimeMessageHelper.setSubject("subject");
+			mimeMessageHelper.setText("body2");
 		};
 
 		preparators[2] = mimeMessage -> {
 			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-			mimeMessageHelper.setText("body");
+			mimeMessageHelper.setPriority(1);
+			mimeMessageHelper.setText("body3");
 		};
 
 		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
@@ -238,12 +248,16 @@ class SimpleEmailServiceJavaMailSenderTest {
 
 		mailSender.send(preparators);
 
-		MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()),
-				new ByteArrayInputStream(request.getValue().content().raw().data().asByteArray()));
-		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0]).hasToString("to@domain.com");
-		assertThat(mimeMessage.getSubject()).isEqualTo("subject");
-		assertThat(mimeMessage.getContent()).isEqualTo("body");
+		List<MimeMessage> messages = request.getAllValues().stream().map(this::toMimeMessage).toList();
 
+		assertThat(messages.get(0).getRecipients(Message.RecipientType.TO)[0].toString()).isEqualTo("to@domain.com");
+		assertThat(messages.get(0).getContent()).isEqualTo("body1");
+
+		assertThat(messages.get(1).getSubject()).isEqualTo("subject");
+		assertThat(messages.get(1).getContent()).isEqualTo("body2");
+
+		assertThat(messages.get(2).getContent()).isEqualTo("body3");
+		assertThat(messages.get(2).getHeader("X-Priority", ":")).isEqualTo("1");
 	}
 
 	@Test
@@ -286,8 +300,8 @@ class SimpleEmailServiceJavaMailSenderTest {
 			fail("Exception expected due to error while sending mail");
 		}
 		catch (MailSendException e) {
-			assertThat(e.getFailedMessages()).hasSize(1);
-			assertThat(e.getFailedMessages()).containsKey(failureMail);
+			assertThat(e.getFailedMessages().size()).isEqualTo(1);
+			assertThat(e.getFailedMessages().containsKey(failureMail)).isTrue();
 		}
 	}
 
@@ -305,9 +319,9 @@ class SimpleEmailServiceJavaMailSenderTest {
 		}
 		catch (MailSendException e) {
 			// expected due to empty mail message
-			assertThat(e.getFailedMessages()).hasSize(1);
+			assertThat(e.getFailedMessages().size()).isEqualTo(1);
 			// noinspection ThrowableResultOfMethodCallIgnored
-			assertThat(e.getFailedMessages().get(mimeMessage)).isInstanceOf(MailPreparationException.class);
+			assertThat(e.getFailedMessages().get(mimeMessage) instanceof MailPreparationException).isTrue();
 		}
 
 		MimeMessage failureMessage = null;
@@ -324,9 +338,9 @@ class SimpleEmailServiceJavaMailSenderTest {
 		}
 		catch (MailSendException e) {
 			// expected due to exception writing message
-			assertThat(e.getFailedMessages()).hasSize(1);
+			assertThat(e.getFailedMessages().size()).isEqualTo(1);
 			// noinspection ThrowableResultOfMethodCallIgnored
-			assertThat(e.getFailedMessages().get(failureMessage)).isInstanceOf(MailParseException.class);
+			assertThat(e.getFailedMessages().get(failureMessage) instanceof MailParseException).isTrue();
 		}
 	}
 
@@ -344,6 +358,16 @@ class SimpleEmailServiceJavaMailSenderTest {
 		ByteArrayOutputStream os = new ByteArrayOutputStream();
 		mimeMessage.writeTo(os);
 		return os.toByteArray();
+	}
+
+	private MimeMessage toMimeMessage(SendEmailRequest request) {
+		try {
+			return new MimeMessage(Session.getInstance(new Properties()),
+					new ByteArrayInputStream(request.content().raw().data().asByteArray()));
+		}
+		catch (MessagingException e) {
+			throw new RuntimeException(e);
+		}
 	}
 
 }

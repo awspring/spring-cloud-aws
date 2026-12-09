@@ -16,20 +16,25 @@
 package io.awspring.cloud.autoconfigure.sesv2;
 
 import io.awspring.cloud.autoconfigure.AwsSyncClientCustomizer;
-import io.awspring.cloud.autoconfigure.core.*;
+import io.awspring.cloud.autoconfigure.core.AwsClientBuilderConfigurer;
+import io.awspring.cloud.autoconfigure.core.AwsConnectionDetails;
+import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
+import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.sesv2.SimpleEmailServiceJavaMailSender;
 import io.awspring.cloud.sesv2.SimpleEmailServiceMailSender;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.mail.MailSender;
 import org.springframework.mail.javamail.JavaMailSender;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
-import software.amazon.awssdk.services.sesv2.SesV2ClientBuilder;
 
 /**
  * {@link EnableAutoConfiguration} for {@link SimpleEmailServiceMailSender} and
@@ -38,29 +43,29 @@ import software.amazon.awssdk.services.sesv2.SesV2ClientBuilder;
  * @author Agim Emruli
  * @author Eddú Meléndez
  * @author Arun Patra
+ * @author Matej Nedic
  */
 @AutoConfiguration
 @EnableConfigurationProperties(SesProperties.class)
 @ConditionalOnClass({ SesV2Client.class, MailSender.class, SimpleEmailServiceJavaMailSender.class })
 @AutoConfigureAfter({ CredentialsProviderAutoConfiguration.class, RegionProviderAutoConfiguration.class })
 @ConditionalOnProperty(name = "spring.cloud.aws.sesv2.enabled", havingValue = "true", matchIfMissing = true)
-public class SesAutoConfiguration {
+public class SesV2AutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingBean
 	public SesV2Client sesV2Client(SesProperties properties, AwsClientBuilderConfigurer awsClientBuilderConfigurer,
-			ObjectProvider<AwsClientCustomizer<SesV2ClientBuilder>> configurer,
 			ObjectProvider<AwsConnectionDetails> connectionDetails,
 			ObjectProvider<SesV2ClientCustomizer> sesClientCustomizers,
 			ObjectProvider<AwsSyncClientCustomizer> awsSyncClientCustomizers) {
-		return awsClientBuilderConfigurer.configureSyncClient(SesV2Client.builder(), properties,
-				connectionDetails.getIfAvailable(), configurer.getIfAvailable(), sesClientCustomizers.orderedStream(),
-				awsSyncClientCustomizers.orderedStream()).build();
+		return awsClientBuilderConfigurer
+				.configureSyncClient(SesV2Client.builder(), properties, connectionDetails.getIfAvailable(),
+						sesClientCustomizers.orderedStream(), awsSyncClientCustomizers.orderedStream())
+				.build();
 	}
 
 	@Bean
 	@ConditionalOnMissingClass("jakarta.mail.Session")
-	@ConditionalOnMissingBean
 	public MailSender simpleMailSender(SesV2Client sesClient, SesProperties properties) {
 		return new SimpleEmailServiceMailSender(sesClient, properties.getIdentityArn(),
 				properties.getConfigurationSetName());
@@ -68,7 +73,6 @@ public class SesAutoConfiguration {
 
 	@Bean
 	@ConditionalOnClass(name = "jakarta.mail.Session")
-	@ConditionalOnMissingBean
 	public JavaMailSender javaMailSender(SesV2Client sesClient, SesProperties properties) {
 		return new SimpleEmailServiceJavaMailSender(sesClient, properties.getIdentityArn(),
 				properties.getConfigurationSetName());

@@ -17,10 +17,10 @@ package io.awspring.cloud.sesv2;
 
 import java.util.HashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
-import org.springframework.lang.Nullable;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.MailSender;
@@ -28,6 +28,11 @@ import org.springframework.mail.SimpleMailMessage;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
+import software.amazon.awssdk.services.sesv2.model.Body;
+import software.amazon.awssdk.services.sesv2.model.Content;
+import software.amazon.awssdk.services.sesv2.model.Destination;
+import software.amazon.awssdk.services.sesv2.model.EmailContent;
+import software.amazon.awssdk.services.sesv2.model.Message;
 import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
 import software.amazon.awssdk.services.sesv2.model.SendEmailResponse;
 import software.amazon.awssdk.services.sesv2.model.SesV2Exception;
@@ -40,6 +45,7 @@ import software.amazon.awssdk.services.sesv2.model.SesV2Exception;
  * @author Agim Emruli
  * @author Eddú Meléndez
  * @author Arun Patra
+ * @author Matej Nedic
  */
 public class SimpleEmailServiceMailSender implements MailSender, DisposableBean {
 
@@ -120,21 +126,28 @@ public class SimpleEmailServiceMailSender implements MailSender, DisposableBean 
 
 	private SendEmailRequest prepareMessage(SimpleMailMessage simpleMailMessage) {
 		Assert.notNull(simpleMailMessage, "simpleMailMessage are required");
-		SendEmailRequest.Builder emailRequestBuilder = SendEmailRequest.builder().destination(destination -> {
-			if (simpleMailMessage.getTo() != null) {
-				destination.toAddresses(simpleMailMessage.getTo());
-			}
-			if (simpleMailMessage.getCc() != null) {
-				destination.ccAddresses(simpleMailMessage.getCc());
-			}
-			if (simpleMailMessage.getBcc() != null) {
-				destination.bccAddresses(simpleMailMessage.getBcc());
-			}
-		}).fromEmailAddress(simpleMailMessage.getFrom()).configurationSetName(getConfigurationSetName())
-				.fromEmailAddressIdentityArn(getIdentityArn())
-				.content(content -> content
-						.simple(message -> message.subject(subject -> subject.data(simpleMailMessage.getSubject()))
-								.body(body -> body.text(text -> text.data(simpleMailMessage.getText())))));
+		Destination.Builder destinationBuilder = Destination.builder();
+		if (simpleMailMessage.getTo() != null) {
+			destinationBuilder.toAddresses(simpleMailMessage.getTo());
+		}
+
+		if (simpleMailMessage.getCc() != null) {
+			destinationBuilder.ccAddresses(simpleMailMessage.getCc());
+		}
+
+		if (simpleMailMessage.getBcc() != null) {
+			destinationBuilder.bccAddresses(simpleMailMessage.getBcc());
+		}
+
+		Content subject = Content.builder().data(simpleMailMessage.getSubject()).build();
+		Body body = Body.builder().text(Content.builder().data(simpleMailMessage.getText()).build()).build();
+		Message message = Message.builder().body(body).subject(subject).build();
+		EmailContent content = EmailContent.builder().simple(message).build();
+
+		SendEmailRequest.Builder emailRequestBuilder = SendEmailRequest.builder()
+				.destination(destinationBuilder.build()).fromEmailAddress(simpleMailMessage.getFrom())
+				.fromEmailAddressIdentityArn(getIdentityArn()).configurationSetName(getConfigurationSetName())
+				.content(content);
 
 		if (StringUtils.hasText(simpleMailMessage.getReplyTo())) {
 			emailRequestBuilder.replyToAddresses(simpleMailMessage.getReplyTo());

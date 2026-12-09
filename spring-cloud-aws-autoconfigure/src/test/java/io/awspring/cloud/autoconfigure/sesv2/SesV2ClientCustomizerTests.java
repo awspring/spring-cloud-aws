@@ -22,8 +22,6 @@ import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
-import io.awspring.cloud.autoconfigure.ses.SesAutoConfiguration;
-import io.awspring.cloud.autoconfigure.ses.SesClientCustomizer;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -31,11 +29,11 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
-import software.amazon.awssdk.http.apache.ApacheHttpClient;
-import software.amazon.awssdk.services.ses.SesClient;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
+import software.amazon.awssdk.services.sesv2.SesV2Client;
 
 /**
- * Tests for {@link SesClientCustomizer}.
+ * Tests for {@link SesV2ClientCustomizer}.
  *
  * @author Maciej Walkowiak
  */
@@ -45,12 +43,12 @@ class SesV2ClientCustomizerTests {
 			.withPropertyValues("spring.cloud.aws.region.static:eu-west-1",
 					"spring.cloud.aws.credentials.access-key:noop", "spring.cloud.aws.credentials.secret-key:noop")
 			.withConfiguration(AutoConfigurations.of(AwsAutoConfiguration.class, RegionProviderAutoConfiguration.class,
-					CredentialsProviderAutoConfiguration.class, SesAutoConfiguration.class));
+					CredentialsProviderAutoConfiguration.class, SesV2AutoConfiguration.class));
 
 	@Test
 	void customClientCustomizer() {
 		contextRunner.withUserConfiguration(CustomizerConfig.class).run(context -> {
-			ConfiguredAwsClient client = new ConfiguredAwsClient(context.getBean(SesClient.class));
+			ConfiguredAwsClient client = new ConfiguredAwsClient(context.getBean(SesV2Client.class));
 			assertThat(client.getApiCallTimeout()).describedAs("sets property from first customizer")
 					.isEqualTo(Duration.ofMillis(2001));
 			assertThat(client.getApiCallAttemptTimeout()).describedAs("sets property from second customizer")
@@ -63,7 +61,7 @@ class SesV2ClientCustomizerTests {
 	@Test
 	void customClientCustomizerWithOrder() {
 		contextRunner.withUserConfiguration(CustomizerConfigWithOrder.class).run(context -> {
-			ConfiguredAwsClient client = new ConfiguredAwsClient(context.getBean(SesClient.class));
+			ConfiguredAwsClient client = new ConfiguredAwsClient(context.getBean(SesV2Client.class));
 			assertThat(client.getApiCallTimeout())
 					.describedAs("property from the customizer with higher order takes precedence")
 					.isEqualTo(Duration.ofMillis(2001));
@@ -74,7 +72,7 @@ class SesV2ClientCustomizerTests {
 	static class CustomizerConfig {
 
 		@Bean
-		SesClientCustomizer customizer() {
+		SesV2ClientCustomizer customizer() {
 			return builder -> {
 				builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
 					c.apiCallTimeout(Duration.ofMillis(2001));
@@ -83,7 +81,7 @@ class SesV2ClientCustomizerTests {
 		}
 
 		@Bean
-		SesClientCustomizer customizer2() {
+		SesV2ClientCustomizer customizer2() {
 			return builder -> {
 				builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
 					c.apiCallAttemptTimeout(Duration.ofMillis(2002));
@@ -94,7 +92,8 @@ class SesV2ClientCustomizerTests {
 		@Bean
 		AwsSyncClientCustomizer awsSyncClientCustomizer() {
 			return builder -> {
-				builder.httpClient(ApacheHttpClient.builder().connectionTimeout(Duration.ofMillis(1542)).build());
+				builder.httpClient(Apache5HttpClient.builder().connectionTimeout(Duration.ofMillis(1542))
+						.socketTimeout(Duration.ofSeconds(30)).build());
 			};
 		}
 	}
@@ -104,7 +103,7 @@ class SesV2ClientCustomizerTests {
 
 		@Bean
 		@Order(2)
-		SesClientCustomizer customizer() {
+		SesV2ClientCustomizer customizer() {
 			return builder -> {
 				builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
 					c.apiCallTimeout(Duration.ofMillis(2001));
@@ -114,7 +113,7 @@ class SesV2ClientCustomizerTests {
 
 		@Bean
 		@Order(1)
-		SesClientCustomizer customizer2() {
+		SesV2ClientCustomizer customizer2() {
 			return builder -> {
 				builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
 					c.apiCallTimeout(Duration.ofMillis(2000));

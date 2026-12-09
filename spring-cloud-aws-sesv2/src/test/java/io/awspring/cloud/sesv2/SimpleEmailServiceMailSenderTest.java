@@ -17,25 +17,17 @@ package io.awspring.cloud.sesv2;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-import jakarta.activation.FileTypeMap;
-import jakarta.mail.Message;
-import jakarta.mail.MessagingException;
-import jakarta.mail.Session;
-import jakarta.mail.internet.MimeMessage;
-import java.io.*;
 import java.util.Objects;
-import java.util.Properties;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
-import org.springframework.mail.MailParseException;
-import org.springframework.mail.MailPreparationException;
 import org.springframework.mail.MailSendException;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.mail.javamail.MimeMessagePreparator;
+import org.springframework.mail.SimpleMailMessage;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
 import software.amazon.awssdk.services.sesv2.model.SendEmailResponse;
@@ -51,298 +43,155 @@ import software.amazon.awssdk.services.sesv2.model.SesV2Exception;
 class SimpleEmailServiceMailSenderTest {
 
 	@Test
-	void createMimeMessage_withDefaultPropertiesAndNoEncodingAndFileTypeMap_returnsSessionWithEmptyProperties() {
-		// Arrange
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-
-		// Act
-		MimeMessage mimeMessage = mailSender.createMimeMessage();
-
-		// Assert
-		assertThat(mimeMessage).isNotNull();
-		assertThat(mimeMessage.getSession().getProperties()).isEmpty();
-	}
-
-	@Test
-	void createMimeMessage_withCustomProperties_sessionMaintainsCustomProperties() {
-		// Arrange
-		Properties mailProperties = new Properties();
-		mailProperties.setProperty("mail.from", "agim.emruli@maildomain.com");
-
-		SimpleEmailServiceJavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-		mailSender.setJavaMailProperties(mailProperties);
-
-		// Act
-		MimeMessage mimeMessage = mailSender.createMimeMessage();
-
-		// Assert
-		assertThat(mimeMessage).isNotNull();
-		assertThat(mimeMessage.getSession().getProperty("mail.from")).isEqualTo("agim.emruli@maildomain.com");
-	}
-
-	@Test
-	void createMimeMessage_withCustomSession_sessionUsedInMailIsCustomSession() {
-		// Arrange
-		Session customSession = Session.getInstance(new Properties());
-
-		SimpleEmailServiceJavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-		mailSender.setSession(customSession);
-
-		// Act
-		MimeMessage mimeMessage = mailSender.createMimeMessage();
-
-		// Assert
-		assertThat(mimeMessage.getSession()).isSameAs(customSession);
-	}
-
-	@Test
-	void createMimeMessage_withCustomEncoding_encodingIsDetectedInMimeMessageHelper() {
-		// Arrange
-		SimpleEmailServiceJavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-		mailSender.setDefaultEncoding("ISO-8859-1");
-
-		// Act
-		MimeMessage mimeMessage = mailSender.createMimeMessage();
-		MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-
-		// Assert
-		assertThat(mimeMessageHelper.getEncoding()).isEqualTo("ISO-8859-1");
-	}
-
-	@Test
-	void createMimeMessage_withCustomFileTypeMap_fileTypeMapIsAvailableInMailSender() {
-		// Arrange
-		SimpleEmailServiceJavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-		mailSender.setDefaultFileTypeMap(FileTypeMap.getDefaultFileTypeMap());
-
-		// Act
-		MimeMessage mimeMessage = mailSender.createMimeMessage();
-		MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-
-		// Assert
-		assertThat(mimeMessageHelper.getFileTypeMap()).as("ISO-8859-1").isNotNull();
-	}
-
-	@Test
-	void testCreateMimeMessageFromPreDefinedMessage() throws Exception {
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(null);
-
-		MimeMessage original = createMimeMessage();
-
-		MimeMessage mimeMessage = mailSender
-				.createMimeMessage(new ByteArrayInputStream(getMimeMessageAsByteArray(original)));
-		assertThat(mimeMessage).isNotNull();
-		assertThat(mimeMessage.getSubject()).isEqualTo(original.getSubject());
-		assertThat(mimeMessage.getContent()).isEqualTo(original.getContent());
-		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0])
-				.isEqualTo(original.getRecipients(Message.RecipientType.TO)[0]);
-	}
-
-	@Test
-	void testSendMimeMessage() throws MessagingException {
+	void testSendSimpleMailWithMinimalProperties() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService,
+				"arn:aws:ses:us-east-1:00000000:identity/domain.com");
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService,
-				"arn:aws:ses:us-east-1:00000001:identity/domain.com");
+		SimpleMailMessage simpleMailMessage = createSimpleMailMessage();
 
 		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
 		when(emailService.sendEmail(request.capture()))
 				.thenReturn(SendEmailResponse.builder().messageId("123").build());
 
-		MimeMessage mimeMessage = createMimeMessage();
-		mailSender.send(mimeMessage);
-		assertThat(mimeMessage.getMessageID()).isEqualTo("123");
-		assertThat(request.getValue().fromEmailAddressIdentityArn())
-				.isEqualTo("arn:aws:ses:us-east-1:00000001:identity/domain.com");
+		mailSender.send(simpleMailMessage);
+
+		SendEmailRequest sendEmailRequest = request.getValue();
+		assertThat(sendEmailRequest.fromEmailAddress()).isEqualTo(simpleMailMessage.getFrom());
+		assertThat(sendEmailRequest.destination().toAddresses().get(0))
+				.isEqualTo(Objects.requireNonNull(simpleMailMessage.getTo())[0]);
+		assertThat(sendEmailRequest.content().simple().subject().data()).isEqualTo(simpleMailMessage.getSubject());
+		assertThat(sendEmailRequest.content().simple().body().text().data()).isEqualTo(simpleMailMessage.getText());
+		assertThat(sendEmailRequest.destination().ccAddresses().size()).isEqualTo(0);
+		assertThat(sendEmailRequest.destination().bccAddresses().size()).isEqualTo(0);
+		assertThat(sendEmailRequest.fromEmailAddressIdentityArn())
+				.isEqualTo("arn:aws:ses:us-east-1:00000000:identity/domain.com");
 	}
 
 	@Test
-	void testSendMimeMessageWithConfigurationSetNameSet() throws MessagingException {
+	void testSendSimpleMailWithConfigurationSetNameSet() {
 		SesV2Client emailService = mock(SesV2Client.class);
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService, null, "Configuration Set");
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService, null,
+				"Configuration Set");
+		SimpleMailMessage simpleMailMessage = createSimpleMailMessage();
 		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
 		when(emailService.sendEmail(request.capture()))
 				.thenReturn(SendEmailResponse.builder().messageId("123").build());
-		MimeMessage mimeMessage = createMimeMessage();
 
-		mailSender.send(mimeMessage);
+		mailSender.send(simpleMailMessage);
 
-		assertThat(request.getValue().configurationSetName()).isEqualTo("Configuration Set");
+		SendEmailRequest sendEmailRequest = request.getValue();
+		assertThat(sendEmailRequest.configurationSetName()).isEqualTo("Configuration Set");
 	}
 
 	@Test
-	void testSendMultipleMimeMessages() throws Exception {
+	void testSendSimpleMailWithCCandBCC() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService);
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
-
-		when(emailService.sendEmail(ArgumentMatchers.isA(SendEmailRequest.class)))
-				.thenReturn(SendEmailResponse.builder().messageId("123").build());
-
-		mailSender.send(createMimeMessage(), createMimeMessage());
-		verify(emailService, times(2)).sendEmail(ArgumentMatchers.isA(SendEmailRequest.class));
-	}
-
-	@Test
-	void testSendMailWithMimeMessagePreparator() throws Exception {
-		SesV2Client emailService = mock(SesV2Client.class);
-
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
-
-		MimeMessagePreparator preparator = mimeMessage -> {
-			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-			mimeMessageHelper.setTo("to@domain.com");
-			mimeMessageHelper.setSubject("subject");
-			mimeMessageHelper.setText("body");
-		};
+		SimpleMailMessage simpleMailMessage = createSimpleMailMessage();
+		simpleMailMessage.setBcc("bcc@domain.com");
+		simpleMailMessage.setCc("cc@domain.com");
 
 		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
 		when(emailService.sendEmail(request.capture()))
 				.thenReturn(SendEmailResponse.builder().messageId("123").build());
 
-		mailSender.send(preparator);
+		mailSender.send(simpleMailMessage);
 
-		MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()),
-				new ByteArrayInputStream(request.getValue().content().raw().data().asByteArray()));
-		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0]).hasToString("to@domain.com");
-		assertThat(mimeMessage.getSubject()).isEqualTo("subject");
-		assertThat(mimeMessage.getContent()).isEqualTo("body");
+		SendEmailRequest sendEmailRequest = request.getValue();
+		assertThat(sendEmailRequest.fromEmailAddress()).isEqualTo(simpleMailMessage.getFrom());
+		assertThat(sendEmailRequest.destination().toAddresses().get(0))
+				.isEqualTo(Objects.requireNonNull(simpleMailMessage.getTo())[0]);
+		assertThat(sendEmailRequest.content().simple().subject().data()).isEqualTo(simpleMailMessage.getSubject());
+		assertThat(sendEmailRequest.content().simple().body().text().data()).isEqualTo(simpleMailMessage.getText());
+		assertThat(sendEmailRequest.destination().ccAddresses().get(0))
+				.isEqualTo(Objects.requireNonNull(simpleMailMessage.getCc())[0]);
+		assertThat(sendEmailRequest.destination().bccAddresses().get(0))
+				.isEqualTo(Objects.requireNonNull(simpleMailMessage.getBcc())[0]);
 	}
 
 	@Test
-	void testSendMailWithMultipleMimeMessagePreparators() throws Exception {
-
+	void testSendSimpleMailWithNoTo() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService);
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
+		// Not using createSimpleMailMessage as we don't want the to address set.
+		SimpleMailMessage simpleMailMessage = new SimpleMailMessage();
+		simpleMailMessage.setFrom("sender@domain.com");
+		simpleMailMessage.setSubject("message subject");
+		simpleMailMessage.setText("message body");
 
-		MimeMessagePreparator[] preparators = new MimeMessagePreparator[3];
-		preparators[0] = mimeMessage -> {
-			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-			mimeMessageHelper.setTo("to@domain.com");
-		};
-
-		preparators[1] = mimeMessage -> {
-			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-			mimeMessageHelper.setSubject("subject");
-		};
-
-		preparators[2] = mimeMessage -> {
-			MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(mimeMessage);
-			mimeMessageHelper.setText("body");
-		};
+		simpleMailMessage.setBcc("bcc@domain.com");
 
 		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
 		when(emailService.sendEmail(request.capture()))
 				.thenReturn(SendEmailResponse.builder().messageId("123").build());
 
-		mailSender.send(preparators);
+		mailSender.send(simpleMailMessage);
 
-		MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()),
-				new ByteArrayInputStream(request.getValue().content().raw().data().asByteArray()));
-		assertThat(mimeMessage.getRecipients(Message.RecipientType.TO)[0]).hasToString("to@domain.com");
-		assertThat(mimeMessage.getSubject()).isEqualTo("subject");
-		assertThat(mimeMessage.getContent()).isEqualTo("body");
-
+		SendEmailRequest sendEmailRequest = request.getValue();
+		assertThat(sendEmailRequest.content().simple().subject().data()).isEqualTo(simpleMailMessage.getSubject());
+		assertThat(sendEmailRequest.content().simple().body().text().data()).isEqualTo(simpleMailMessage.getText());
+		assertThat(sendEmailRequest.destination().bccAddresses().get(0))
+				.isEqualTo(Objects.requireNonNull(simpleMailMessage.getBcc())[0]);
 	}
 
 	@Test
-	void testCreateMimeMessageWithExceptionInInputStream() throws Exception {
-		InputStream inputStream = mock(InputStream.class);
-
+	void testSendMultipleMails() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService);
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
+		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
+		when(emailService.sendEmail(request.capture()))
+				.thenReturn(SendEmailResponse.builder().messageId("123").build());
 
-		IOException ioException = new IOException("error");
-		when(inputStream.read(ArgumentMatchers.any(byte[].class), ArgumentMatchers.anyInt(), ArgumentMatchers.anyInt()))
-				.thenThrow(ioException);
-
-		try {
-			mailSender.createMimeMessage(inputStream);
-			fail("MailPreparationException expected due to error while creating mail");
-		}
-		catch (MailParseException e) {
-			assertThat(Objects.requireNonNull(e.getMessage()).startsWith("Could not parse raw MIME content")).isTrue();
-			assertThat(e.getCause().getCause()).isSameAs(ioException);
-		}
+		mailSender.send(createSimpleMailMessage(), createSimpleMailMessage());
+		verify(emailService, times(2)).sendEmail(ArgumentMatchers.any(SendEmailRequest.class));
 	}
 
 	@Test
-	void testSendMultipleMailsWithException() throws Exception {
+	void testSendMultipleMailsWithExceptionWhileSending() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService);
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
+		SimpleMailMessage firstMessage = createSimpleMailMessage();
+		firstMessage.setBcc("bcc@domain.com");
 
-		MimeMessage failureMail = createMimeMessage();
-
+		SimpleMailMessage failureMail = createSimpleMailMessage();
 		when(emailService.sendEmail(ArgumentMatchers.isA(SendEmailRequest.class)))
 				.thenReturn(SendEmailResponse.builder().build())
 				.thenThrow(SesV2Exception.builder().message("error").build())
 				.thenReturn(SendEmailResponse.builder().build());
 
+		SimpleMailMessage thirdMessage = createSimpleMailMessage();
+
 		try {
-			mailSender.send(createMimeMessage(), failureMail, createMimeMessage());
+			mailSender.send(firstMessage, failureMail, thirdMessage);
 			fail("Exception expected due to error while sending mail");
 		}
 		catch (MailSendException e) {
-			assertThat(e.getFailedMessages()).hasSize(1);
-			assertThat(e.getFailedMessages()).containsKey(failureMail);
+			assertThat(e.getFailedMessages().size()).isEqualTo(1);
+			assertThat(e.getFailedMessages().containsKey(failureMail)).isTrue();
 		}
 	}
 
 	@Test
-	void testSendMailsWithExceptionWhilePreparing() {
+	void testShutDownOfResources() {
 		SesV2Client emailService = mock(SesV2Client.class);
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService);
 
-		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService);
-
-		MimeMessage mimeMessage = null;
-		try {
-			mimeMessage = new MimeMessage(Session.getInstance(new Properties()));
-			mailSender.send(new MimeMessage[] { mimeMessage });
-			fail("Exception expected due to error while sending mail");
-		}
-		catch (MailSendException e) {
-			// expected due to empty mail message
-			assertThat(e.getFailedMessages()).hasSize(1);
-			// noinspection ThrowableResultOfMethodCallIgnored
-			assertThat(e.getFailedMessages().get(mimeMessage)).isInstanceOf(MailPreparationException.class);
-		}
-
-		MimeMessage failureMessage = null;
-		try {
-			failureMessage = new MimeMessage(Session.getInstance(new Properties())) {
-
-				@Override
-				public void writeTo(OutputStream os) throws MessagingException {
-					throw new MessagingException("exception");
-				}
-			};
-			mailSender.send(new MimeMessage[] { failureMessage });
-			fail("Exception expected due to error while sending mail");
-		}
-		catch (MailSendException e) {
-			// expected due to exception writing message
-			assertThat(e.getFailedMessages()).hasSize(1);
-			// noinspection ThrowableResultOfMethodCallIgnored
-			assertThat(e.getFailedMessages().get(failureMessage)).isInstanceOf(MailParseException.class);
-		}
+		mailSender.destroy();
+		verify(emailService, times(1)).close();
 	}
 
-	private MimeMessage createMimeMessage() throws MessagingException {
-		MimeMessage message = new MimeMessage(Session.getInstance(new Properties()));
-		MimeMessageHelper mimeMessageHelper = new MimeMessageHelper(message);
-		mimeMessageHelper.addTo("to@domain.com");
-		mimeMessageHelper.setText("body text");
-		mimeMessageHelper.setSubject("subject");
-		mimeMessageHelper.getMimeMessage().saveChanges();
-		return message;
+	private SimpleMailMessage createSimpleMailMessage() {
+		SimpleMailMessage simpleMailMessage = new SimpleMailMessage();
+		simpleMailMessage.setFrom("sender@domain.com");
+		simpleMailMessage.setTo("receiver@domain.com");
+		simpleMailMessage.setSubject("message subject");
+		simpleMailMessage.setText("message body");
+		return simpleMailMessage;
 	}
 
-	private byte[] getMimeMessageAsByteArray(MimeMessage mimeMessage) throws IOException, MessagingException {
-		ByteArrayOutputStream os = new ByteArrayOutputStream();
-		mimeMessage.writeTo(os);
-		return os.toByteArray();
-	}
 }

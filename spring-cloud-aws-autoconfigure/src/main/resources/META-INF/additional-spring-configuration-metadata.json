@@ -15,7 +15,7 @@
 		{
 			"defaultValue": true,
 			"name": "spring.cloud.aws.sesv2.enabled",
-			"description": "Enables Simple Email Service integration.",
+			"description": "Enables Simple Email Service V2 integration.",
 			"type": "java.lang.Boolean"
 		},
 		{

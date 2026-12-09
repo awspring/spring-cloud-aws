@@ -27,10 +27,10 @@ import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
-import org.springframework.lang.Nullable;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailParseException;
 import org.springframework.mail.MailPreparationException;
@@ -38,11 +38,11 @@ import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.ConfigurableMimeFileTypeMap;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.mail.javamail.MimeMessagePreparator;
 import org.springframework.util.Assert;
 import org.springframework.util.ClassUtils;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
+import software.amazon.awssdk.services.sesv2.model.EmailContent;
 import software.amazon.awssdk.services.sesv2.model.RawMessage;
 import software.amazon.awssdk.services.sesv2.model.SendEmailRequest;
 import software.amazon.awssdk.services.sesv2.model.SendEmailResponse;
@@ -78,13 +78,13 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 		this(sesClient, null);
 	}
 
-	public SimpleEmailServiceJavaMailSender(SesV2Client sesClient, @Nullable String sourceArn) {
-		this(sesClient, sourceArn, null);
+	public SimpleEmailServiceJavaMailSender(SesV2Client sesClient, @Nullable String identityArn) {
+		this(sesClient, identityArn, null);
 	}
 
-	public SimpleEmailServiceJavaMailSender(SesV2Client sesClient, @Nullable String sourceArn,
+	public SimpleEmailServiceJavaMailSender(SesV2Client sesClient, @Nullable String identityArn,
 			@Nullable String configurationSetName) {
-		super(sesClient, sourceArn, configurationSetName);
+		super(sesClient, identityArn, configurationSetName);
 	}
 
 	/**
@@ -201,12 +201,6 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 		}
 	}
 
-	@Override
-	public void send(MimeMessage mimeMessage) throws MailException {
-		Assert.notNull(mimeMessage, "mimeMessage are required");
-		this.send(new MimeMessage[] { mimeMessage });
-	}
-
 	@SuppressWarnings("OverloadedVarargsMethod")
 	@Override
 	public void send(MimeMessage... mimeMessages) throws MailException {
@@ -215,9 +209,10 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 
 		for (MimeMessage mimeMessage : mimeMessages) {
 			try {
+				RawMessage rawMessage = createRawMessage(mimeMessage);
+				EmailContent content = EmailContent.builder().raw(rawMessage).build();
 				SendEmailRequest request = SendEmailRequest.builder().fromEmailAddressIdentityArn(getIdentityArn())
-						.configurationSetName(getConfigurationSetName())
-						.content(content -> content.raw(createRawMessage(mimeMessage))).build();
+						.configurationSetName(getConfigurationSetName()).content(content).build();
 
 				SendEmailResponse sendEmailResponse = getEmailService().sendEmail(request);
 
@@ -236,28 +231,6 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 		if (!failedMessages.isEmpty()) {
 			throw new MailSendException(failedMessages);
 		}
-	}
-
-	@Override
-	public void send(MimeMessagePreparator mimeMessagePreparator) throws MailException {
-		Assert.notNull(mimeMessagePreparator, "mimeMessagePreparator are required");
-		send(new MimeMessagePreparator[] { mimeMessagePreparator });
-	}
-
-	@SuppressWarnings("OverloadedVarargsMethod")
-	@Override
-	public void send(MimeMessagePreparator... mimeMessagePreparators) throws MailException {
-		Assert.notNull(mimeMessagePreparators, "mimeMessagePreparator are required");
-		MimeMessage mimeMessage = createMimeMessage();
-		for (MimeMessagePreparator mimeMessagePreparator : mimeMessagePreparators) {
-			try {
-				mimeMessagePreparator.prepare(mimeMessage);
-			}
-			catch (Exception e) {
-				throw new MailPreparationException(e);
-			}
-		}
-		send(mimeMessage);
 	}
 
 	private RawMessage createRawMessage(MimeMessage mimeMessage) {

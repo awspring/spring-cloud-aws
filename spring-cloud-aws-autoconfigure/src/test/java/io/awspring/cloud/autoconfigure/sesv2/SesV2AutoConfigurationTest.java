@@ -19,38 +19,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
-import io.awspring.cloud.autoconfigure.core.AwsClientCustomizer;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import java.net.URI;
-import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.mail.MailSender;
 import org.springframework.mail.javamail.JavaMailSender;
-import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.http.SdkHttpClient;
-import software.amazon.awssdk.http.apache.ApacheHttpClient;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
-import software.amazon.awssdk.services.sesv2.SesV2ClientBuilder;
 
 /**
- * Tests for class {@link io.awspring.cloud.autoconfigure.ses.SesAutoConfiguration}.
+ * Tests for class {@link SesV2AutoConfiguration}.
  *
  * @author Eddú Meléndez
  * @author Maciej Walkowiak
  * @author Arun Patra
  */
-class SesAutoConfigurationTest {
+class SesV2AutoConfigurationTest {
 
 	private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
 			.withPropertyValues("spring.cloud.aws.region.static:eu-west-1")
 			.withConfiguration(AutoConfigurations.of(AwsAutoConfiguration.class, RegionProviderAutoConfiguration.class,
-					CredentialsProviderAutoConfiguration.class, SesAutoConfiguration.class));
+					CredentialsProviderAutoConfiguration.class, SesV2AutoConfiguration.class));
 
 	@Test
 	void mailSenderWithJavaMail() {
@@ -111,37 +103,6 @@ class SesAutoConfigurationTest {
 					assertThat(client.getEndpoint()).isEqualTo(URI.create("http://localhost:9999"));
 					assertThat(client.isEndpointOverridden()).isTrue();
 				});
-	}
-
-	@Test
-	void customSesV2ClientConfigurer() {
-		this.contextRunner.withUserConfiguration(CustomAwsClientConfig.class).run(context -> {
-			ConfiguredAwsClient sesClient = new ConfiguredAwsClient(context.getBean(SesV2Client.class));
-			assertThat(sesClient.getApiCallTimeout()).isEqualTo(Duration.ofMillis(2000));
-			assertThat(sesClient.getSyncHttpClient()).isNotNull();
-		});
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	static class CustomAwsClientConfig {
-
-		@Bean
-		AwsClientCustomizer<SesV2ClientBuilder> snsClientBuilderAwsClientConfigurer() {
-			return new SesAwsClientConfigurer();
-		}
-
-		static class SesAwsClientConfigurer implements AwsClientCustomizer<SesV2ClientBuilder> {
-			@Override
-			public ClientOverrideConfiguration overrideConfiguration() {
-				return ClientOverrideConfiguration.builder().apiCallTimeout(Duration.ofMillis(2000)).build();
-			}
-
-			@Override
-			public SdkHttpClient httpClient() {
-				return ApacheHttpClient.builder().connectionTimeout(Duration.ofMillis(1542)).build();
-			}
-		}
-
 	}
 
 }

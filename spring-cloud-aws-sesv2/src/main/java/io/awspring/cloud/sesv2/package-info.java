@@ -17,6 +17,5 @@
 /**
  * Integration with AWS SES V2 (Simple Email Service).
  */
-@org.springframework.lang.NonNullApi
-@org.springframework.lang.NonNullFields
+@org.jspecify.annotations.NullMarked
 package io.awspring.cloud.sesv2;
