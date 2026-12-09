@@ -39,7 +39,7 @@
 	<logger name="io.awspring.cloud.sqs.listener.acknowledgement.SqsAcknowledgementExecutor" level="INFO"/>
 	<logger name="io.awspring.cloud.sqs.operations" level="INFO"/>
 
-	<logger name="io.awspring.cloud.sqs.integration.BaseSqsIntegrationTest" level="INFO"/>
+	<logger name="io.awspring.cloud.sqs.integration.BaseSqsIntegrationTests" level="INFO"/>
 	<logger name="io.awspring.cloud.sqs.integration.SqsIntegrationTests" level="INFO"/>
 	<logger name="io.awspring.cloud.sqs.integration.SqsFifoIntegrationTests" level="INFO"/>
 	<logger name="io.awspring.cloud.sqs.integration.SqsLoadIntegrationTests" level="INFO"/>

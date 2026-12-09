@@ -66,7 +66,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Tomaz Fernandes
  */
 @SpringBootTest
-class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTest {
+class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsPayloadTypeInferenceIntegrationTests.class);
 
@@ -852,7 +852,7 @@ class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTest {
 				ErrorHandlerPayloadTypeCollector errorHandlerPayloadTypeCollector,
 				AckCallbackPayloadTypeCollector ackCallbackPayloadTypeCollector) {
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 							.pollTimeout(Duration.ofSeconds(3)))
@@ -867,7 +867,7 @@ class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTest {
 				ErrorHandlerPayloadTypeCollector errorHandlerPayloadTypeCollector,
 				AckCallbackPayloadTypeCollector ackCallbackPayloadTypeCollector) {
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO)
 							.acknowledgementMode(AcknowledgementMode.MANUAL).maxDelayBetweenPolls(Duration.ofSeconds(1))
@@ -899,7 +899,7 @@ class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTest {
 			});
 
 			return SqsMessageListenerContainerFactory.builder()
-					.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+					.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 					.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 							.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 							.pollTimeout(Duration.ofSeconds(3)).messageConverter(customConverter))
@@ -1063,7 +1063,7 @@ class SqsPayloadTypeInferenceIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient())
 					.configureDefaultConverter(AbstractMessagingMessageConverter::doNotSendPayloadTypeHeader).build();
 		}
 

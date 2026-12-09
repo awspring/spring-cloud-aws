@@ -137,6 +137,13 @@ public class SqsProperties extends AwsClientProperties {
 		private Boolean autoStartup;
 
 		/**
+		 * Whether the auto-configured listener container factory uses virtual threads when
+		 * spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for SQS
+		 * listeners.
+		 */
+		private boolean virtualThreadsEnabled = true;
+
+		/**
 		 * Whether SQS listeners are started only after the application context is refreshed, rather than during it.
 		 */
 		private boolean startAfterContextRefresh = false;
@@ -184,6 +191,14 @@ public class SqsProperties extends AwsClientProperties {
 
 		public void setAutoStartup(Boolean autoStartup) {
 			this.autoStartup = autoStartup;
+		}
+
+		public boolean isVirtualThreadsEnabled() {
+			return this.virtualThreadsEnabled;
+		}
+
+		public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+			this.virtualThreadsEnabled = virtualThreadsEnabled;
 		}
 
 		public boolean isStartAfterContextRefresh() {

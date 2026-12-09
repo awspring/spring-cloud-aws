@@ -30,13 +30,13 @@ public class LocalStackAwareClassOrderer implements ClassOrderer {
 	@Override
 	public void orderClasses(ClassOrdererContext context) {
 		if (context.getClassDescriptors().stream().anyMatch(descriptor -> needsContainer(descriptor) == 1)) {
-			BaseSqsIntegrationTest.startAsync();
+			BaseSqsIntegrationTests.startAsync();
 		}
 		context.getClassDescriptors().sort(Comparator.comparingInt(LocalStackAwareClassOrderer::needsContainer));
 	}
 
 	private static int needsContainer(ClassDescriptor descriptor) {
-		return BaseSqsIntegrationTest.class.isAssignableFrom(descriptor.getTestClass()) ? 1 : 0;
+		return BaseSqsIntegrationTests.class.isAssignableFrom(descriptor.getTestClass()) ? 1 : 0;
 	}
 
 }
