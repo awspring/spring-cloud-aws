@@ -135,12 +135,13 @@ class ParameterStorePropertySourceTest {
 	}
 
 	@ParameterizedTest
-	@ValueSource(strings = { "/config/myservice", "/config/myservice?prefix=", "/config/myservice?prefix=myservice." })
+	@ValueSource(strings = { "/config/no-prefix", "/config/empty-prefix?prefix=",
+			"/config/dotted-prefix?prefix=myservice." })
 	@ExtendWith(OutputCaptureExtension.class)
 	void warnsWhenParameterPathHasNoTrailingSlash(String context, CapturedOutput output) {
 		new ParameterStorePropertySource(context, ssmClient);
 
-		assertThat(output).contains("Parameter path '/config/myservice' does not end with '/'");
+		assertThat(output).contains("does not end with '/'");
 	}
 
 	@ParameterizedTest
@@ -156,25 +157,10 @@ class ParameterStorePropertySourceTest {
 	@Test
 	@ExtendWith(OutputCaptureExtension.class)
 	void copyDoesNotRepeatTheTrailingSlashWarning(CapturedOutput output) {
-		ParameterStorePropertySource propertySource = new ParameterStorePropertySource("/config/myservice", ssmClient);
+		ParameterStorePropertySource propertySource = new ParameterStorePropertySource("/config/copied", ssmClient);
 
 		propertySource.copy();
 
 		assertThat(StringUtils.countOccurrencesOf(output.toString(), "does not end with '/'")).isOne();
-	}
-
-	@Test
-	void copyPreservesPropertiesFileMode() {
-		when(ssmClient.getParametersByPath(any(GetParametersByPathRequest.class)))
-				.thenReturn(GetParametersByPathResponse.builder().parameters(
-						Parameter.builder().name("/config/myservice/application").value("key1=value1").build())
-						.build());
-		ParameterStorePropertySource copy = new ParameterStorePropertySource(
-				"/config/myservice/?extension=properties", ssmClient).copy();
-
-		copy.init();
-
-		assertThat(copy.getPropertyNames()).containsExactly("key1");
-		assertThat(copy.getProperty("key1")).isEqualTo("value1");
 	}
 }

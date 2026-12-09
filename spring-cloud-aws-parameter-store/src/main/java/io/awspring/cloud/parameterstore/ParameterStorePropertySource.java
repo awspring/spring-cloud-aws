@@ -19,6 +19,7 @@ import io.awspring.cloud.core.config.AwsPropertySource;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
 import org.jspecify.annotations.Nullable;
@@ -67,6 +68,11 @@ public class ParameterStorePropertySource extends AwsPropertySource<ParameterSto
 
 	private static final Set<String> ALLOWED_TYPES = Set.of("properties", "json", "yaml");
 
+	/**
+	 * Parameter paths already warned about, so that the warning is logged once and not on every reload.
+	 */
+	private static final Set<String> WARNED_PARAMETER_PATHS = ConcurrentHashMap.newKeySet();
+
 	private final Map<String, Object> properties = new LinkedHashMap<>();
 
 	public ParameterStorePropertySource(String context, SsmClient ssmClient) {
@@ -77,15 +83,6 @@ public class ParameterStorePropertySource extends AwsPropertySource<ParameterSto
 		warnIfParameterPathHasNoTrailingSlash();
 	}
 
-	private ParameterStorePropertySource(ParameterStorePropertySource original) {
-		super(original.getName(), original.source);
-		this.context = original.context;
-		this.parameterPath = original.parameterPath;
-		this.prefix = original.prefix;
-		this.propertiesType = original.propertiesType;
-		this.prefixType = original.prefixType;
-	}
-
 	@Override
 	public void init() {
 		GetParametersByPathRequest paramsRequest = GetParametersByPathRequest.builder().path(parameterPath)
@@ -94,7 +91,8 @@ public class ParameterStorePropertySource extends AwsPropertySource<ParameterSto
 	}
 
 	private void warnIfParameterPathHasNoTrailingSlash() {
-		if (!this.propertiesType && !this.parameterPath.endsWith("/") && !leadingDotSeparatesPrefix()) {
+		if (!this.propertiesType && !this.parameterPath.endsWith("/") && !leadingDotSeparatesPrefix()
+				&& WARNED_PARAMETER_PATHS.add(this.parameterPath)) {
 			LOG.warn("Parameter path '" + this.parameterPath + "' does not end with '/', so the property names "
 					+ "loaded from it get a leading '.', such as '.name' for '" + this.parameterPath + "/name'. "
 					+ "Add a trailing '/' to the path: '" + this.parameterPath + "/'.");
@@ -111,8 +109,7 @@ public class ParameterStorePropertySource extends AwsPropertySource<ParameterSto
 
 	@Override
 	public ParameterStorePropertySource copy() {
-		// copies the resolved state, so that reload polling does not repeat the trailing '/' warning
-		return new ParameterStorePropertySource(this);
+		return new ParameterStorePropertySource(context, source);
 	}
 
 	@Override
