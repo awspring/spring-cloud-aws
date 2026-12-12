@@ -7,6 +7,7 @@ io.awspring.cloud.autoconfigure.ses.SesAutoConfiguration
 io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsAutoConfiguration
 io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsSecurityAutoConfiguration
 io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsMethodSecurityAutoConfiguration
+io.awspring.cloud.autoconfigure.sesv2.SesV2AutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3TransferManagerAutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3AutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3CrtAsyncClientAutoConfiguration

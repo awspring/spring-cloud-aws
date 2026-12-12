@@ -220,3 +220,51 @@ Sample IAM policy granting access to SES:
     ]
 }
 ----
+
+=== AWS SES API v2
+
+To use AWS SES API v2 instead of v1, use the following dependency instead:
+
+[source,xml]
+----
+<dependency>
+    <groupId>io.awspring.cloud</groupId>
+    <artifactId>spring-cloud-aws-starter-sesv2</artifactId>
+</dependency>
+----
+
+The associated configuration options are:
+
+[cols="3,3,1,1"]
+|===
+| Name | Description | Required | Default value
+| `spring.cloud.aws.sesv2.enabled` | Enables the SES integration. | No | `true`
+| `spring.cloud.aws.sesv2.endpoint` | Configures endpoint used by `SesV2Client`. | No |
+| `spring.cloud.aws.sesv2.region` | Configures region used by `SesV2Client`. | No |
+| `spring.cloud.aws.sesv2.identity-arn` | Configures identity ARN, used only for sending authorization. | No |
+| `spring.cloud.aws.sesv2.configuration-set-name` | The configuration set name used for every message | No |
+|===
+
+`identityArn` is the ARN of the identity that is associated with the sending authorization policy that permits you to use the email address specified as `from` when sending emails.
+For more information about sending authorization, see the https://docs.aws.amazon.com/ses/latest/dg/sending-authorization.html[Amazon SES Developer Guide].
+
+The `SesV2ClientCustomizer` can be used instead of the `SesClientCustomizer`.
+
+The SES API v2 integration registers its mail sender as a bean named `sesV2JavaMailSender`, or `sesV2SimpleMailSender` when the Java Mail API is not on the classpath.
+The SES API v1 integration uses the bean names `javaMailSender` and `simpleMailSender`.
+When both `spring-cloud-aws-starter-ses` and `spring-cloud-aws-starter-sesv2` are on the classpath, two `JavaMailSender` beans exist, so select the one you need with `@Qualifier`:
+
+[source,java,indent=0]
+----
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.mail.javamail.JavaMailSender;
+
+class MailSendingService {
+
+	private final JavaMailSender mailSender;
+
+	public MailSendingService(@Qualifier("sesV2JavaMailSender") JavaMailSender mailSender) {
+		this.mailSender = mailSender;
+	}
+}
+----
