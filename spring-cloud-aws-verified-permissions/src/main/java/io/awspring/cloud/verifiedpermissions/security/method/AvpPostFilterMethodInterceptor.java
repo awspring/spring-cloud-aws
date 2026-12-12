@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
+import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
@@ -43,7 +44,6 @@ import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.Pointcut;
 import org.springframework.core.CollectionFactory;
-import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
@@ -108,7 +108,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		}
 		Authentication authentication = authentication();
 		if (!authentication.isAuthenticated() || authentication instanceof AnonymousAuthenticationToken) {
-			throw new AuthorizationDeniedException("no authenticated principal", new AuthorizationDecision(false));
+			throw unauthenticated(authentication, invocation, attributes);
 		}
 		Object result = invocation.proceed();
 		if (result == null) {
@@ -190,6 +190,34 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		return authentication;
 	}
 
+	private AuthorizationDeniedException unauthenticated(Authentication authentication, MethodInvocation invocation,
+			AvpExpressionEvaluator.Attributes attributes) {
+		String action = attributes.action() != null ? attributes.action() : "Unknown";
+		AvpAuthorizationResult decision = AvpAuthorizationResult.unauthenticated(action,
+				EntityRef.of("Unknown", "post-filter"));
+		AuthorizationDeniedException denied = new AuthorizationDeniedException("no authenticated principal", decision);
+		AuthorizationObservationContext<MethodInvocation> observationContext = new AuthorizationObservationContext<>(
+				invocation);
+		observationContext.setAuthentication(authentication);
+		observationContext.setAuthorizationResult(decision);
+		Observation observation = Observation.createNotStarted(new AuthorizationObservationConvention(),
+				() -> observationContext, this.observationRegistry).start();
+		Observation.Scope scope = observation.openScope();
+		try {
+			this.authorizationEventPublisher.publishAuthorizationEvent(() -> authentication, invocation, decision);
+			observation.error(denied);
+		}
+		catch (RuntimeException | Error ex) {
+			observation.error(ex);
+			throw ex;
+		}
+		finally {
+			scope.close();
+			observation.stop();
+		}
+		return denied;
+	}
+
 	private List<Object> filterQueries(List<Object> elements, Function<Object, AuthorizationQuery> query,
 			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation,
 			TokenModeOverride tokenMode) {
@@ -200,6 +228,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		observationContext.setAuthentication(authentication);
 		Observation observation = Observation.createNotStarted(new AuthorizationObservationConvention(),
 				() -> observationContext, this.observationRegistry).start();
+		Observation.Scope scope = observation.openScope();
 		try {
 			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries, invocation,
 					tokenMode);
@@ -221,9 +250,6 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			}
 			AuthorizationDecision decision = new AuthorizationDecision(granted);
 			observationContext.setAuthorizationResult(decision);
-			if (!granted) {
-				observation.error(new AccessDeniedException("Access Denied"));
-			}
 			return allowed;
 		}
 		catch (Throwable ex) {
@@ -231,6 +257,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			throw ex;
 		}
 		finally {
+			scope.close();
 			observation.stop();
 		}
 	}

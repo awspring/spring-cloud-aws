@@ -16,6 +16,7 @@
 package io.awspring.cloud.verifiedpermissions.mapping;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
@@ -53,6 +54,19 @@ class DefaultEntityGraphResolverTests {
 
 		assertThat(graph.entities()).containsKeys(photo.ref(), EntityRef.of("Album", "a1"));
 		assertThat(graph.unresolvedReferences()).contains(EntityRef.of("User", "alice"));
+	}
+
+	@Test
+	void rejectsConflictingDefinitionsOfTheSameEntity() {
+		EntityRef photoRef = EntityRef.of("Photo", "1");
+		Entity first = new Entity(photoRef, Map.of("owner", "alice"), Set.of());
+		Entity second = new Entity(photoRef, Map.of("owner", "bob"), Set.of());
+		DefaultEntityGraphResolver resolver = new DefaultEntityGraphResolver(java.util.List.of(), 0);
+
+		assertThatThrownBy(
+				() -> resolver.resolve(java.util.List.of(first, second), new EntityLoadContext(target, call)))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Conflicting definitions for entity Photo::\"1\": attribute owner has different values");
 	}
 
 	@Test

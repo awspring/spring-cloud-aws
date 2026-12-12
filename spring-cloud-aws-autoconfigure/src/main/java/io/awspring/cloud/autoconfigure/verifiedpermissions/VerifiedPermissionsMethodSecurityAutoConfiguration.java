@@ -15,17 +15,6 @@
  */
 package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
-import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
-import io.awspring.cloud.verifiedpermissions.security.ContextProvider;
-import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
-import io.awspring.cloud.verifiedpermissions.security.PolicyStoreResolver;
-import io.awspring.cloud.verifiedpermissions.security.PrincipalEntityContributor;
-import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPostAuthorizeAuthorizationManager;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPostFilterMethodInterceptor;
@@ -36,10 +25,8 @@ import org.aopalliance.intercept.MethodInvocation;
 import org.springframework.aop.Advisor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
-import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.ApplicationContext;
@@ -75,45 +62,6 @@ import org.springframework.util.function.SingletonSupplier;
 @ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
 		+ ".method-security", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class VerifiedPermissionsMethodSecurityAutoConfiguration {
-
-	@Bean
-	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-	static BeanFactoryPostProcessor verifiedPermissionsAuthorizerAlias() {
-		return beanFactory -> {
-			if (!beanFactory.containsBean("avp")) {
-				String[] authorizerNames = beanFactory.getBeanNamesForType(VerifiedPermissionsAuthorizer.class, true,
-						false);
-				if (authorizerNames.length == 1) {
-					beanFactory.registerAlias(authorizerNames[0], "avp");
-				}
-			}
-		};
-	}
-
-	@Bean
-	@ConditionalOnMissingBean
-	PrincipalResolver verifiedPermissionsPrincipalResolver(VerifiedPermissionsProperties properties) {
-		return new DefaultPrincipalResolver(properties.getTokenMode(), properties.getPrincipalEntityType(),
-				properties.getGroupEntityType(), properties.getRolePrefix());
-	}
-
-	@Bean(name = "avp")
-	@ConditionalOnMissingBean
-	VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
-			ObjectProvider<EntityResolver> entityResolvers, ObjectProvider<EntityLoader> entityLoaders,
-			EntityGraphResolver graphResolver, ObjectProvider<PrincipalEntityContributor> principalContributors,
-			ObjectProvider<ContextProvider> contextProviders, PolicyStoreResolver policyStoreResolver,
-			TokenModeResolver tokenModeResolver, DecisionCache decisionCache,
-			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
-			VerifiedPermissionsProperties properties) {
-		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, principalResolver,
-				entityResolvers.orderedStream().toList(), entityLoaders.orderedStream().toList(), graphResolver,
-				principalContributors.orderedStream().toList(), contextProviders.orderedStream().toList(),
-				policyStoreResolver, tokenModeResolver, decisionCache, properties.getCache().getTtl(),
-				properties.getCache().getTokenExpirySkew(), properties.getRequestDeduplication().isEnabled());
-		securityContextHolderStrategy.ifAvailable(authorizer::setSecurityContextHolderStrategy);
-		return authorizer;
-	}
 
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
@@ -192,7 +140,7 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		static Object verifiedPermissionsReactiveApplicationCheck() {
 			throw new IllegalStateException("Verified Permissions method security does not support reactive web"
 					+ " applications. Set " + VerifiedPermissionsProperties.PREFIX
-					+ ".method-security.enabled=false to use only VerifiedPermissionsTemplate.");
+					+ ".method-security.enabled=false to disable AVP method-security advisors.");
 		}
 	}
 }

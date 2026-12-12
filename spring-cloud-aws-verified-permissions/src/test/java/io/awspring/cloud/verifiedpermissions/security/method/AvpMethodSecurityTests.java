@@ -75,6 +75,8 @@ class AvpMethodSecurityTests {
 
 	private static final List<Observation.Context> observations = new CopyOnWriteArrayList<>();
 
+	private static final List<Observation.Context> observationScopes = new CopyOnWriteArrayList<>();
+
 	private AnnotationConfigApplicationContext context;
 
 	private PhotoService service;
@@ -83,6 +85,7 @@ class AvpMethodSecurityTests {
 	void setUp() {
 		authorizationEvents.clear();
 		observations.clear();
+		observationScopes.clear();
 		context = new AnnotationConfigApplicationContext();
 		context.registerBean(PolicyStub.class, () -> policies);
 		context.register(Config.class);
@@ -243,6 +246,8 @@ class AvpMethodSecurityTests {
 		assertThat(authorizationEvents).hasSize(2);
 		assertThat(authorizationEvents).extracting(AuthorizationResult::isGranted).containsExactly(true, false);
 		assertThat(observations).hasSize(1);
+		assertThat(observationScopes).containsExactlyElementsOf(observations);
+		assertThat(observations.get(0).getError()).isNull();
 	}
 
 	@Test
@@ -271,9 +276,17 @@ class AvpMethodSecurityTests {
 			}
 		});
 
-		assertThatThrownBy(() -> service.album(List.of())).isInstanceOf(AuthorizationDeniedException.class);
+		assertThatThrownBy(() -> service.album(List.of())).isInstanceOfSatisfying(AuthorizationDeniedException.class,
+				denied -> assertThat(denied.getAuthorizationResult()).isInstanceOf(AvpAuthorizationResult.class));
 		assertThatThrownBy(() -> service.album(List.of(new Photo("1", "alice"))))
 				.isInstanceOf(AuthorizationDeniedException.class);
+		assertThat(authorizationEvents).hasSize(2).allSatisfy(event -> {
+			assertThat(event).isInstanceOf(AvpAuthorizationResult.class);
+			assertThat(event.isGranted()).isFalse();
+		});
+		assertThat(observations).hasSize(2).allSatisfy(
+				observation -> assertThat(observation.getError()).isInstanceOf(AuthorizationDeniedException.class));
+		assertThat(observationScopes).containsExactlyElementsOf(observations);
 	}
 
 	@Test
@@ -356,6 +369,11 @@ class AvpMethodSecurityTests {
 				@Override
 				public boolean supportsContext(Observation.Context context) {
 					return true;
+				}
+
+				@Override
+				public void onScopeOpened(Observation.Context context) {
+					observationScopes.add(context);
 				}
 
 				@Override

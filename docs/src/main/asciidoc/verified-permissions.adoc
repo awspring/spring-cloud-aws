@@ -345,7 +345,7 @@ To change principal mapping completely, declare a `PrincipalResolver` bean.
 | `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type for token mode `entity`.
 | `spring.cloud.aws.verified-permissions.group-entity-type` | `Role` | Group type for token mode `entity`.
 | `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups.
-| `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the `avp` bean and the annotation interceptors.
+| `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the AVP annotation interceptors.
 | `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a null post-authorization resource; when `false` it is not checked.
 | `spring.cloud.aws.verified-permissions.entity-loading.max-depth` | `2` | Maximum related-entity traversal depth.
 | `spring.cloud.aws.verified-permissions.request-deduplication.enabled` | `true` | Enables request-local entity and decision deduplication.
