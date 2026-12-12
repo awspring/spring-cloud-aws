@@ -24,8 +24,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 
 /**
@@ -138,9 +140,15 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 	}
 
 	private static Entity mergeEntity(Entity first, Entity second) {
-		Map<String, Object> attributes = new LinkedHashMap<>();
-		second.attributes().forEach(attributes::put);
-		first.attributes().forEach(attributes::put);
+		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(first.attributes());
+		for (Map.Entry<String, @Nullable Object> entry : second.attributes().entrySet()) {
+			if (attributes.containsKey(entry.getKey())
+					&& !Objects.deepEquals(attributes.get(entry.getKey()), entry.getValue())) {
+				throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref() + ": attribute "
+						+ entry.getKey() + " has different values");
+			}
+			attributes.putIfAbsent(entry.getKey(), entry.getValue());
+		}
 		Set<EntityRef> parents = new LinkedHashSet<>(first.parents());
 		parents.addAll(second.parents());
 		return new Entity(first.ref(), attributes, parents);

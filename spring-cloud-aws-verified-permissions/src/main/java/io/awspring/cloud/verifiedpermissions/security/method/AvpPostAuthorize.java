@@ -45,9 +45,8 @@ public @interface AvpPostAuthorize {
 
 	/**
 	 * SpEL expression for a complete authorization query. The expression must evaluate to an
-	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery} or an
-	 * {@link io.awspring.cloud.verifiedpermissions.AuthorizationRequest}. Mutually exclusive with {@link #action()},
-	 * {@link #resource()}, {@link #resourceType()}, {@link #resourceId()} and {@link #context()}.
+	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery}. Mutually exclusive with
+	 * {@link #action()}, {@link #resource()}, {@link #resourceType()}, {@link #resourceId()} and {@link #context()}.
 	 */
 	String query() default "";
 

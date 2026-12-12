@@ -156,14 +156,17 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void methodSecurityCanBeDisabled() {
+	void methodSecurityCanBeDisabledWithoutDisablingAuthorizer() {
 		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.method-security.enabled:false")
 				.run(context -> {
 					assertThat(context).hasSingleBean(VerifiedPermissionsTemplate.class);
-					assertThat(context).doesNotHaveBean("avp");
-					assertThat(context).doesNotHaveBean(PrincipalResolver.class);
+					assertThat(context).getBean("avp").isInstanceOf(VerifiedPermissionsAuthorizer.class);
+					assertThat(context).hasSingleBean(PrincipalResolver.class);
 					assertThat(context).hasSingleBean(PolicyStoreResolver.class);
 					assertThat(context).hasSingleBean(TokenModeResolver.class);
+					assertThat(context).doesNotHaveBean("avpPreAuthorizeAdvisor");
+					assertThat(context).doesNotHaveBean("avpPostAuthorizeAdvisor");
+					assertThat(context).doesNotHaveBean("avpPostFilterAdvisor");
 				});
 	}
 
@@ -346,9 +349,12 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void reactiveApplicationStartsWhenMethodSecurityIsDisabled() {
+	void reactiveApplicationStartsWithAuthorizerWhenMethodSecurityIsDisabled() {
 		reactiveContextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.method-security.enabled:false")
-				.run(context -> assertThat(context).hasNotFailed());
+				.run(context -> {
+					assertThat(context).hasNotFailed();
+					assertThat(context).getBean("avp").isInstanceOf(VerifiedPermissionsAuthorizer.class);
+				});
 	}
 
 	@Test

@@ -124,12 +124,11 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Authorizes one advanced query. A query-supplied principal is used as-is; otherwise the principal is resolved from
-	 * the authentication.
+	 * Authorizes one advanced query. The principal is always resolved from the supplied authentication.
 	 * @param authentication the current authentication, if any
-	 * @param query the complete authorization query
+	 * @param query the action, resource, context and additional entities to authorize
 	 * @param invocation the method invocation the query belongs to, if any
-	 * @param override token mode override used when the query does not supply a principal
+	 * @param override token mode override for resolving the authenticated principal
 	 * @return the authorization result
 	 */
 	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, AuthorizationQuery query,

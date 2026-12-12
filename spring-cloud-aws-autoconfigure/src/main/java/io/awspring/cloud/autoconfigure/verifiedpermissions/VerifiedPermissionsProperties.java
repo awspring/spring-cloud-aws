@@ -168,7 +168,7 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	}
 
 	public static class MethodSecurity {
-		/** Whether AVP method-security infrastructure is registered. */
+		/** Whether AVP method-security advisors are registered. */
 		private boolean enabled = true;
 		/** Whether a null post-authorization resource is denied instead of skipped. */
 		private boolean denyNullPostResource = true;

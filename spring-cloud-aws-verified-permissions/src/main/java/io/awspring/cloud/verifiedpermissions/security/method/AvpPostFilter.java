@@ -24,9 +24,10 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Removes the returned elements the current user may not perform the action on. Elements are checked with
- * {@code BatchIsAuthorized}, 30 per call, so a list of N elements costs about N / 30 calls. Order is preserved and a
- * new collection is returned.
+ * Removes the returned elements the current user may not perform the action on. Elements with identical effective
+ * entity graphs are checked with {@code BatchIsAuthorized}, up to 30 per call. Elements with different graphs are
+ * evaluated separately so that one element's entities cannot influence another element's decision. Order is preserved
+ * and a new collection is returned.
  * <p>
  * Supported return types: {@link java.util.Collection}, arrays, {@link java.util.Map}, {@link java.util.Optional} and
  * {@link java.util.stream.Stream}. For a map, the entry value is used as the resource when {@link #action()} is set and
@@ -49,8 +50,7 @@ public @interface AvpPostFilter {
 
 	/**
 	 * SpEL expression for a complete per-element authorization query. The expression must evaluate to an
-	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery} or an
-	 * {@link io.awspring.cloud.verifiedpermissions.AuthorizationRequest}. The current element is available as
+	 * {@link io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery}. The current element is available as
 	 * {@code filterObject}. Mutually exclusive with {@link #action()} and {@link #context()}.
 	 */
 	String query() default "";
