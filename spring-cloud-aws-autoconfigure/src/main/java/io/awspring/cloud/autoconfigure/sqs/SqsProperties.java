@@ -143,6 +143,11 @@ public class SqsProperties extends AwsClientProperties {
 		 */
 		private boolean virtualThreadsEnabled = true;
 
+		/**
+		 * Whether SQS listeners are started only after the application context is refreshed, rather than during it.
+		 */
+		private boolean startAfterContextRefresh = false;
+
 		@Nullable
 		public Integer getMaxConcurrentMessages() {
 			return this.maxConcurrentMessages;
@@ -194,6 +199,14 @@ public class SqsProperties extends AwsClientProperties {
 
 		public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
 			this.virtualThreadsEnabled = virtualThreadsEnabled;
+		}
+
+		public boolean isStartAfterContextRefresh() {
+			return this.startAfterContextRefresh;
+		}
+
+		public void setStartAfterContextRefresh(boolean startAfterContextRefresh) {
+			this.startAfterContextRefresh = startAfterContextRefresh;
 		}
 	}
 
