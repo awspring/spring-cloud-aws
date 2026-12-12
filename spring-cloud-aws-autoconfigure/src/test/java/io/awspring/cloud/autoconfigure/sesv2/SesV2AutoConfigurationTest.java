@@ -21,13 +21,16 @@ import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
+import io.awspring.cloud.autoconfigure.ses.SesAutoConfiguration;
 import java.net.URI;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.mail.MailSender;
 import org.springframework.mail.javamail.JavaMailSender;
+import software.amazon.awssdk.services.ses.SesClient;
 import software.amazon.awssdk.services.sesv2.SesV2Client;
 
 /**
@@ -54,6 +57,39 @@ class SesV2AutoConfigurationTest {
 	}
 
 	@Test
+	void coexistsWithSesV1AutoConfiguration() {
+		this.contextRunner.withConfiguration(AutoConfigurations.of(SesAutoConfiguration.class)).run(context -> {
+			assertThat(context).hasNotFailed();
+			assertThat(context).hasSingleBean(SesClient.class);
+			assertThat(context).hasSingleBean(SesV2Client.class);
+			assertThat(context).getBean("javaMailSender")
+					.isInstanceOf(io.awspring.cloud.ses.SimpleEmailServiceJavaMailSender.class);
+			assertThat(context).getBean("sesV2JavaMailSender")
+					.isInstanceOf(io.awspring.cloud.sesv2.SimpleEmailServiceJavaMailSender.class);
+		});
+	}
+
+	@Test
+	void qualifierSelectsSesV2MailSenderWhenSesV1IsPresent() {
+		this.contextRunner.withConfiguration(AutoConfigurations.of(SesAutoConfiguration.class))
+				.withUserConfiguration(QualifiedMailSenderConsumer.class).run(context -> {
+					assertThat(context).hasNotFailed();
+					assertThat(context.getBean(QualifiedMailSenderConsumer.class).mailSender)
+							.isInstanceOf(io.awspring.cloud.sesv2.SimpleEmailServiceJavaMailSender.class);
+				});
+	}
+
+	static class QualifiedMailSenderConsumer {
+
+		private final JavaMailSender mailSender;
+
+		QualifiedMailSenderConsumer(@Qualifier("sesV2JavaMailSender") JavaMailSender mailSender) {
+			this.mailSender = mailSender;
+		}
+
+	}
+
+	@Test
 	void mailSenderWithoutSesV2ClientInTheClasspath() {
 		this.contextRunner.withClassLoader(new FilteredClassLoader(SesV2Client.class)).run(context -> {
 			assertThat(context).doesNotHaveBean(MailSender.class);
@@ -65,7 +101,8 @@ class SesV2AutoConfigurationTest {
 	void mailSenderWithSimpleEmail() {
 		this.contextRunner.withClassLoader(new FilteredClassLoader(jakarta.mail.Session.class)).run(context -> {
 			assertThat(context).hasSingleBean(MailSender.class);
-			assertThat(context).getBean("simpleMailSender").isNotNull().isSameAs(context.getBean(MailSender.class));
+			assertThat(context).getBean("sesV2SimpleMailSender").isNotNull()
+					.isSameAs(context.getBean(MailSender.class));
 		});
 	}
 

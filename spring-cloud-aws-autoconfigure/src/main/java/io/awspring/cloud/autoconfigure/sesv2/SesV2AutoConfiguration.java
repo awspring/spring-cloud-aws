@@ -66,14 +66,14 @@ public class SesV2AutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingClass("jakarta.mail.Session")
-	public MailSender simpleMailSender(SesV2Client sesClient, SesProperties properties) {
+	public MailSender sesV2SimpleMailSender(SesV2Client sesClient, SesProperties properties) {
 		return new SimpleEmailServiceMailSender(sesClient, properties.getIdentityArn(),
 				properties.getConfigurationSetName());
 	}
 
 	@Bean
 	@ConditionalOnClass(name = "jakarta.mail.Session")
-	public JavaMailSender javaMailSender(SesV2Client sesClient, SesProperties properties) {
+	public JavaMailSender sesV2JavaMailSender(SesV2Client sesClient, SesProperties properties) {
 		return new SimpleEmailServiceJavaMailSender(sesClient, properties.getIdentityArn(),
 				properties.getConfigurationSetName());
 	}

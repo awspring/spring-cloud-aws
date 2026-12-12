@@ -16,6 +16,7 @@
 package io.awspring.cloud.samples.sesv2;
 
 import java.io.File;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -58,7 +59,8 @@ public class MailSendingApplication {
 	}
 
 	@Bean
-	ApplicationRunner applicationRunner(MailSender mailSender, SesV2Client sesClient) {
+	ApplicationRunner applicationRunner(@Qualifier("sesV2JavaMailSender") MailSender mailSender,
+			SesV2Client sesClient) {
 		return args -> {
 			sendAnEmail(mailSender, sesClient);
 			sendAnEmailWithAttachment(mailSender, sesClient);

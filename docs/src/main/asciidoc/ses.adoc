@@ -249,3 +249,22 @@ The associated configuration options are:
 For more information about sending authorization, see the https://docs.aws.amazon.com/ses/latest/dg/sending-authorization.html[Amazon SES Developer Guide].
 
 The `SesV2ClientCustomizer` can be used instead of the `SesClientCustomizer`.
+
+The SES API v2 integration registers its mail sender as a bean named `sesV2JavaMailSender`, or `sesV2SimpleMailSender` when the Java Mail API is not on the classpath.
+The SES API v1 integration uses the bean names `javaMailSender` and `simpleMailSender`.
+When both `spring-cloud-aws-starter-ses` and `spring-cloud-aws-starter-sesv2` are on the classpath, two `JavaMailSender` beans exist, so select the one you need with `@Qualifier`:
+
+[source,java,indent=0]
+----
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.mail.javamail.JavaMailSender;
+
+class MailSendingService {
+
+	private final JavaMailSender mailSender;
+
+	public MailSendingService(@Qualifier("sesV2JavaMailSender") JavaMailSender mailSender) {
+		this.mailSender = mailSender;
+	}
+}
+----
