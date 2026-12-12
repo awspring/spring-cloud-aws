@@ -46,7 +46,7 @@ import software.amazon.awssdk.services.sqs.SqsAsyncClient;
  * @author Matej Nedic
  */
 @SpringBootTest
-class SqsExtendedClientIntegrationTests extends BaseSqsIntegrationTest {
+class SqsExtendedClientIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsExtendedClientIntegrationTests.class);
 

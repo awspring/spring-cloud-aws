@@ -156,7 +156,7 @@
 |spring.cloud.aws.verified-permissions.entity-loading.max-depth | `+++2+++` | Maximum related-entity traversal depth; must not be negative.
 |spring.cloud.aws.verified-permissions.group-entity-type | `+++Role+++` | Parent type used for mapped authorities.
 |spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource | `+++true+++` | Whether a null post-authorization resource is denied instead of skipped.
-|spring.cloud.aws.verified-permissions.method-security.enabled | `+++true+++` | Whether AVP method-security infrastructure is registered.
+|spring.cloud.aws.verified-permissions.method-security.enabled | `+++true+++` | Whether AVP method-security advisors are registered.
 |spring.cloud.aws.verified-permissions.namespace |  | Cedar namespace added to unqualified types.
 |spring.cloud.aws.verified-permissions.policy-store-id |  | Policy store id or alias.
 |spring.cloud.aws.verified-permissions.principal-entity-type | `+++User+++` | Entity type used for entity principals.

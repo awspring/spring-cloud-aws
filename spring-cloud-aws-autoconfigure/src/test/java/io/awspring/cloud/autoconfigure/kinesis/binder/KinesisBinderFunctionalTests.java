@@ -61,6 +61,7 @@ import software.amazon.awssdk.services.kinesis.model.PutRecordsRequestEntry;
  * @since 4.0
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {
+		"spring.cloud.aws.verified-permissions.enabled=false",
 		"spring.cloud.stream.bindings.eventConsumerBatchProcessingWithHeaders-in-0.consumer.multiplex = true",
 		"spring.cloud.stream.bindings.eventConsumerBatchProcessingWithHeaders-in-0.destination = some_other_stream,"
 				+ KinesisBinderFunctionalTests.KINESIS_STREAM,
