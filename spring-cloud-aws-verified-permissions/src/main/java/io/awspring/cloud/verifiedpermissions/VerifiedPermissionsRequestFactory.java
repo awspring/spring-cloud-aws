@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -41,11 +42,9 @@ import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedInputItem;
-import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedOutputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedResponse;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenInputItem;
-import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenOutputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenResponse;
 import software.amazon.awssdk.services.verifiedpermissions.model.ContextDefinition;
@@ -69,6 +68,7 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 public class VerifiedPermissionsRequestFactory {
 
 	public static final int MAX_BATCH_SIZE = 30;
+
 	private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
 			.withZone(ZoneOffset.UTC);
 
@@ -155,13 +155,13 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	public List<AuthorizationOutcome> outcomes(BatchIsAuthorizedRequest request, BatchIsAuthorizedResponse response) {
-		return inRequestOrder(request.requests(), response.results(), BatchIsAuthorizedOutputItem::request,
+		return inRequestOrder(request.requests().size(), response.results(),
 				item -> outcome(item.decision(), item.determiningPolicies(), item.errors()));
 	}
 
 	public List<AuthorizationOutcome> outcomes(BatchIsAuthorizedWithTokenRequest request,
 			BatchIsAuthorizedWithTokenResponse response) {
-		return inRequestOrder(request.requests(), response.results(), BatchIsAuthorizedWithTokenOutputItem::request,
+		return inRequestOrder(request.requests().size(), response.results(),
 				item -> outcome(item.decision(), item.determiningPolicies(), item.errors()));
 	}
 
@@ -228,20 +228,13 @@ public class VerifiedPermissionsRequestFactory {
 		return chunks;
 	}
 
-	private static <I, O> List<AuthorizationOutcome> inRequestOrder(List<I> requested, List<O> results,
-			Function<O, I> echoedRequest, Function<O, AuthorizationOutcome> outcome) {
-		if (results.size() != requested.size()) {
-			throw new IllegalStateException("Verified Permissions returned " + results.size() + " results for "
-					+ requested.size() + " requests");
+	private static <O> List<AuthorizationOutcome> inRequestOrder(int requestCount, List<O> results,
+			Function<O, AuthorizationOutcome> outcome) {
+		if (results.size() != requestCount) {
+			throw new IllegalStateException(
+					"Verified Permissions returned " + results.size() + " results for " + requestCount + " requests");
 		}
-		List<AuthorizationOutcome> outcomes = new ArrayList<>(requested.size());
-		for (int i = 0; i < requested.size(); i++) {
-			if (!requested.get(i).equals(echoedRequest.apply(results.get(i)))) {
-				throw new IllegalStateException("Verified Permissions returned a mismatched result at index " + i);
-			}
-			outcomes.add(outcome.apply(results.get(i)));
-		}
-		return outcomes;
+		return results.stream().map(outcome).toList();
 	}
 
 	private static AuthorizationOutcome outcome(@Nullable Decision decision, List<DeterminingPolicyItem> policies,
@@ -253,8 +246,8 @@ public class VerifiedPermissionsRequestFactory {
 
 	private EntitiesDefinition entities(PolicyStoreTarget target, Collection<Entity> source) {
 		Map<EntityRef, Entity> unique = new LinkedHashMap<>();
-		source.forEach(
-				entity -> unique.merge(target.qualify(entity.ref()), entity, VerifiedPermissionsRequestFactory::merge));
+		source.forEach(entity -> unique.merge(target.qualify(entity.ref()), entity,
+				(first, second) -> merge(target, first, second)));
 		List<EntityItem> items = unique.values().stream()
 				.map(entity -> EntityItem.builder().identifier(identifier(target, entity.ref()))
 						.attributes(attributes(target, entity.attributes(), "entity " + entity.ref()))
@@ -263,9 +256,21 @@ public class VerifiedPermissionsRequestFactory {
 		return EntitiesDefinition.builder().entityList(items).build();
 	}
 
-	private static Entity merge(Entity first, Entity second) {
+	private Entity merge(PolicyStoreTarget target, Entity first, Entity second) {
 		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(second.attributes());
-		attributes.putAll(first.attributes());
+		for (Map.Entry<String, @Nullable Object> entry : first.attributes().entrySet()) {
+			if (second.attributes().containsKey(entry.getKey())) {
+				AttributeValue firstValue = attributeValue(target, entry.getValue(),
+						"entity " + first.ref() + "." + entry.getKey());
+				AttributeValue secondValue = attributeValue(target, second.attributes().get(entry.getKey()),
+						"entity " + first.ref() + "." + entry.getKey());
+				if (!Objects.equals(firstValue, secondValue)) {
+					throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref()
+							+ ": attribute " + entry.getKey() + " has different values");
+				}
+			}
+			attributes.put(entry.getKey(), entry.getValue());
+		}
 		Set<EntityRef> parents = new LinkedHashSet<>(first.parents());
 		parents.addAll(second.parents());
 		return new Entity(first.ref(), attributes, parents);

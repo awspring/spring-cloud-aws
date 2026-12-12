@@ -127,11 +127,12 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void preAuthorizeQuerySuppliesPrincipalActionResourceContextAndEntities() {
+	void preAuthorizeQueryUsesAuthenticatedPrincipalActionResourceContextAndEntities() {
 		assertThat(service.viewWithQuery("1")).isEqualTo("viewed 1");
 
 		AuthorizationRequest request = policies.requests.get(0);
-		assertThat(request.principal()).isEqualTo(PrincipalSource.entity(EntityRef.of("User", "bob")));
+		assertThat(request.principal()).isEqualTo(PrincipalSource
+				.entity(new Entity(EntityRef.of("User", "alice"), Map.of(), Set.of(EntityRef.of("Role", "USER")))));
 		assertThat(request.action()).isEqualTo("ViewPhoto");
 		assertThat(request.resource()).isEqualTo(EntityRef.of("Photo", "1"));
 		assertThat(request.context()).containsEntry("source", "query");
@@ -139,9 +140,9 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void preAuthorizeQueryAcceptsAuthorizationRequest() {
-		assertThat(service.viewWithRequestQuery("1")).isEqualTo("viewed 1");
-		assertThat(policies.requests.get(0).principal()).isEqualTo(PrincipalSource.entity(EntityRef.of("User", "bob")));
+	void queryRejectsAuthorizationRequestWithExplicitPrincipal() {
+		assertThatThrownBy(() -> service.viewWithRequestQuery("1")).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("AuthorizationRequest");
 	}
 
 	@Test
@@ -199,7 +200,7 @@ class AvpMethodSecurityTests {
 		assertThat(service.album(photos)).extracting(Photo::id).containsExactly("1", "3");
 		assertThat(service.albumArray(photos.toArray(Photo[]::new))).extracting(Photo::id).containsExactly("1", "3");
 		assertThat(service.albumSet(Set.copyOf(photos))).extracting(Photo::id).containsExactlyInAnyOrder("1", "3");
-		assertThat(policies.batchCalls).hasValue(3);
+		assertThat(policies.batchCalls).hasValue(120);
 	}
 
 	@Test
@@ -207,9 +208,11 @@ class AvpMethodSecurityTests {
 		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
 
 		assertThat(service.albumWithQuery(photos)).extracting(Photo::id).containsExactly("1");
-		assertThat(policies.batchRequests).hasSize(1);
-		assertThat(policies.batchRequests.get(0).items()).extracting(item -> item.entities()).allSatisfy(
-				entities -> assertThat(entities).extracting(Entity::ref).contains(EntityRef.of("Album", "a1")));
+		assertThat(policies.batchRequests).hasSize(2);
+		assertThat(policies.batchRequests).allSatisfy(request -> {
+			assertThat(request.items()).hasSize(1);
+			assertThat(request.items().get(0).entities()).extracting(Entity::ref).contains(EntityRef.of("Album", "a1"));
+		});
 	}
 
 	@Test
@@ -274,7 +277,7 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void postFilterOnStreamPullsOneBatchAtATimeAndClosesTheSource() {
+	void postFilterOnStreamAuthorizesElementsIndependentlyAndClosesTheSource() {
 		AtomicBoolean closed = new AtomicBoolean();
 		Stream<Photo> unbounded = Stream.iterate(1, i -> i + 1).map(i -> new Photo(String.valueOf(i), "bob"))
 				.onClose(() -> closed.set(true));
@@ -283,7 +286,7 @@ class AvpMethodSecurityTests {
 			assertThat(filtered.limit(2)).extracting(Photo::id).containsExactly("1", "3");
 		}
 
-		assertThat(policies.batchCalls).hasValue(1);
+		assertThat(policies.batchCalls).hasValue(30);
 		assertThat(closed).isTrue();
 	}
 
@@ -380,9 +383,9 @@ class AvpMethodSecurityTests {
 	public static class PhotoAuthorization {
 
 		public AuthorizationQuery viewQuery(String id) {
-			return new AuthorizationQuery(PrincipalSource.entity(EntityRef.of("User", "bob")), "ViewPhoto",
-					EntityRef.of("Photo", id), Map.of("source", "query"), List.of(new Entity(EntityRef.of("Photo", id),
-							Map.of("owner", EntityRef.of("User", "bob")), Set.of())));
+			return new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", id), Map.of("source", "query"), null, List
+					.of(new Entity(EntityRef.of("Photo", id), Map.of("owner", EntityRef.of("User", "bob")), Set.of())),
+					null);
 		}
 
 		public AuthorizationRequest viewRequest(String id) {
@@ -391,8 +394,8 @@ class AvpMethodSecurityTests {
 		}
 
 		public AuthorizationQuery shareQuery(String id) {
-			return new AuthorizationQuery(null, "SharePhoto", "Custom::Action", EntityRef.of("Photo", id), Map.of(),
-					List.of());
+			return new AuthorizationQuery("SharePhoto", EntityRef.of("Photo", id), Map.of(), null, List.of(),
+					"Custom::Action");
 		}
 
 		public AuthorizationQuery returnedPhotoQuery(Photo photo) {
@@ -400,8 +403,8 @@ class AvpMethodSecurityTests {
 		}
 
 		public AuthorizationQuery filterQuery(Photo photo) {
-			return new AuthorizationQuery(null, "ViewPhoto", photo, Map.of(),
-					List.of(Entity.of(EntityRef.of("Album", "a1"))));
+			return new AuthorizationQuery("ViewPhoto", photo, Map.of(), null,
+					List.of(Entity.of(EntityRef.of("Album", "a1"))), null);
 		}
 
 		public AuthorizationQuery commonResourceQuery() {

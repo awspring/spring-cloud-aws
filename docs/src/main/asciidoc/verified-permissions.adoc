@@ -63,14 +63,16 @@ class PhotoService {
 - Pass caller input as a type and id (or an `EntityRef`) so that an `EntityLoader` reads the authoritative entity. An `Entity` or `@AvpEntity` object passed as `resource` is trusted exactly as given, so never authorize an object bound from a request body: the caller would control its attributes and parents.
 - When `action` is left out, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`).
 - `@AvpPostAuthorize` uses `returnObject` as the resource by default. A `null` resource is denied by default.
-- `@AvpPostFilter` sends the returned elements to `BatchIsAuthorized` in groups of 30 and returns a new collection with the allowed elements, in their original order. A returned `Stream` is filtered lazily, 30 elements at a time, and closing the result closes the source.
+- `@AvpPostFilter` authorizes returned elements in batches of up to 30 when their effective entity graphs are identical. Elements with different graphs are evaluated separately to preserve per-element authorization semantics. A returned `Stream` is filtered lazily and closing the result closes the source.
 - `@AvpPostFilter` supports `Collection`, array, `Map`, `Optional` and `Stream` return types. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`. A return type that is clearly unsupported is rejected before the method runs.
 - Post-filter publishes authorization events for element decisions and observations for filtering calls. A missing authentication fails before the method runs. An unauthenticated principal is denied with `AuthorizationDeniedException`, consistently with the other AVP annotations.
 - Pre-authorization runs after Spring Security's own pre-check. Post-authorization and post-filter ordering lets Spring Security's built-in post advice complete before the AVP advice during interceptor unwinding.
 
 A denial throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. Its `getAuthorizationResult()` is an `AvpAuthorizationResult`, which carries the action, the resource, the ids of the policies that decided, and any evaluation errors.
 
-Callers that are not authenticated are denied without calling Verified Permissions.
+All calls through the Spring Security `avp` bean and method-security annotations require an authenticated, non-anonymous `Authentication`.
+The principal always comes from that authentication and cannot be overridden by a query.
+The low-level `VerifiedPermissionsOperations` API is the exception: it is intended for trusted backend and non-web callers, which supply the principal themselves and are responsible for establishing it.
 When a call to Verified Permissions fails, for example through throttling, networking or IAM, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
 
 - `query` is an alternative to `action`, `resource`, `resourceType`, `resourceId` and `context` for complete control over one authorization request.
@@ -78,7 +80,7 @@ When a call to Verified Permissions fails, for example through throttling, netwo
 
 === Advanced authorization queries
 
-Use the `query` attribute when the convenience attributes are not enough. It is a SpEL expression that must evaluate to an `io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery` or an `io.awspring.cloud.verifiedpermissions.AuthorizationRequest` and it can carry the principal, action, action type, resource, context, and additional entities:
+Use the `query` attribute when the convenience attributes are not enough. It is a SpEL expression that must evaluate to an `io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery`. The principal always comes from the current `Authentication`; the query supplies the action, action type, resource, context, and additional entities:
 
 [source,java]
 ----
@@ -89,13 +91,13 @@ class PhotoAuthorization {
         Entity photo = new Entity(EntityRef.of("Photo", id),
                 Map.of("owner", EntityRef.of("User", "alice")),
                 Set.of(EntityRef.of("Album", "a1")));
-        return new AuthorizationQuery(null, "ViewPhoto", photo.ref(),
-                Map.of("source", "web"), List.of(photo));
+        return new AuthorizationQuery("ViewPhoto", photo.ref(),
+                Map.of("source", "web"), null, List.of(photo), null);
     }
 
     AuthorizationQuery filterQuery(Photo photo) {
-        return new AuthorizationQuery(null, "ViewPhoto", photo, Map.of(),
-                List.of(Entity.of(EntityRef.of("Album", "a1"))));
+        return new AuthorizationQuery("ViewPhoto", photo, Map.of(), null,
+                List.of(Entity.of(EntityRef.of("Album", "a1"))), null);
     }
 }
 ----
@@ -109,9 +111,9 @@ Photo view(String id) { ... }
 List<Photo> album(String albumId) { ... }
 ----
 
-A `null` principal resolves the current authentication. An explicit `PrincipalSource` is used as-is, including token principals, and skips the default principal resolver and `PrincipalEntityContributor` beans. The action type is optional and defaults to the configured namespace's `Action` type. It must be `Action` or `<namespace>::Action`; Verified Permissions validates it and the framework does not check it locally. Additional entities are sent with the request and are still subject to token-mode validation.
+The principal is resolved from the current authentication for every query. An `AuthorizationRequest` cannot be used as a query because it carries an explicit principal. The action type is optional and defaults to the configured namespace's `Action` type. It must be `Action` or `<namespace>::Action`; Verified Permissions validates it and the framework does not check it locally. Additional entities are sent with the request and are still subject to token-mode validation.
 
-`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`. `tokenMode` may still be set when the query leaves the principal to the current authentication; an explicit principal determines its own mode. `ContextProvider` values are still merged, and protected context keys cannot be overridden. `PolicyStoreResolver` remains responsible for policy store and namespace selection; `AuthorizationCall.actionType()` exposes the query's action type to resolvers and entity loaders.
+`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`. `tokenMode` may still be set to override the configured token mode for the current authentication. `ContextProvider` values are still merged, and protected context keys cannot be overridden. `PolicyStoreResolver` remains responsible for policy store and namespace selection; `AuthorizationCall.actionType()` exposes the query's action type to resolvers and entity loaders.
 
 For post-filtering, the query expression is evaluated once per element. It may return a different resource for each element or a common resource for all elements. The element is available as `filterObject` (and `#filterObject`) in the query expression. For a `Map`, the element is a `Map.Entry`, so a query can use `filterObject.key` or `filterObject.value`.
 
@@ -165,7 +167,38 @@ Set<String> actions(@PathVariable String id) {
 - `allowedActions` asks for several actions on one resource in one batch call, for example to decide which buttons to show.
 - `filterAllowed(resources, action)` returns the resources the user may act on.
 
-For full control over the request, use `VerifiedPermissionsOperations` with `AuthorizationRequest` and `BatchAuthorizationRequest`.
+Use the Spring Security `avp` bean and method-security annotations for authenticated web and application calls.
+For trusted backend or non-web code, inject `VerifiedPermissionsOperations` to ask resource and relationship questions directly:
+
+[source,java]
+----
+AuthorizationRequest request = AuthorizationRequest.of(
+        PrincipalSource.entity(EntityRef.of("User", "alice")),
+        "ViewPhoto",
+        EntityRef.of("Photo", "42"));
+AuthorizationOutcome outcome = operations.authorize(
+        new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
+----
+
+For a relationship check, include the resource attributes or parents that a policy evaluates.
+`AuthorizationRequest.builder(...)` and the batch request builders make the optional context, entities, and action type explicit:
+
+[source,java]
+----
+Entity photo = new Entity(EntityRef.of("Photo", "42"),
+        Map.of("owner", EntityRef.of("User", "alice")),
+        Set.of(EntityRef.of("Album", "a1")));
+AuthorizationRequest request = AuthorizationRequest
+        .builder(PrincipalSource.entity(EntityRef.of("User", "alice")),
+                "ViewPhoto", photo.ref())
+        .entities(photo)
+        .build();
+AuthorizationOutcome outcome = operations.authorize(
+        new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
+----
+
+A policy can then evaluate `resource.owner == principal` or `resource in Album::"a1"`.
+The standalone operations API does not authenticate the principal. Use it only with a trusted server-side identity, never with a principal taken directly from caller-controlled input.
 
 === Mapping resources
 
@@ -189,6 +222,8 @@ public record Photo(@AvpEntityId String id,
 The entity is sent with its annotated attributes. Only annotated fields are sent.
 `@AvpAttribute(entityType = ...)` turns an id into an entity reference, so a policy can use `resource.owner == principal`.
 `@AvpParent` lets a policy use `resource in Album::"a1"`.
+
+If an entity graph contains the same entity identifier more than once with different values for the same attribute, authorization fails locally instead of silently choosing one of the conflicting definitions.
 
 Supported attribute types:
 
@@ -220,7 +255,7 @@ A loader must therefore return the same entity whatever the action or resource o
 Loaded resources, principal entities, parents, and entity-valued attributes are expanded into one graph, following references up to `entity-loading.max-depth` levels (default 2).
 Cycles are ignored after the first visit, and a reference with or without the configured namespace prefix counts as the same entity.
 Related identifiers that no loader returns remain usable for membership policies. An application that needs a complete graph can throw from its `EntityLoader` when an entity is missing.
-Each batch item carries only its own graph, so every 30-item AWS request contains the union for that chunk rather than the entities for the full input collection.
+`@AvpPostFilter` preserves Spring Security's per-element authorization semantics. Items are batched only when they have identical effective entity graphs; items with different graphs are evaluated in separate requests so one element's entities cannot influence another element's decision.
 
 The library does not enforce Verified Permissions quotas such as request size or entity count; requests that exceed them fail with the error returned by the service.
 
@@ -260,6 +295,7 @@ The `concurrent` strategy is a small, dependency-free cache for tests and small 
 It removes an expired entry when that key is read. At `max-size`, it sweeps out expired entries at most once per second; if none have expired, the new decision is left uncached. It does no LRU or size-based eviction.
 A custom `DecisionCache` bean replaces the built-in strategy.
 Cache keys include the cache partition, policy store, namespace, token mode, a digest of the principal or token, action, resource, context, and entity graph.
+For batched calls, the key includes the entity graph shared by the batch.
 Raw tokens are never retained as keys.
 Results with evaluation errors and failed calls are not cached.
 Token decisions are not cached when trusted expiry is unavailable, and otherwise expire no later than token expiry minus the configured skew.

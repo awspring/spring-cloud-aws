@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.verifiedpermissions;
 
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,7 +52,79 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 		this(principal, action, resource, context, entities, null);
 	}
 
-	public static AuthorizationRequest of(PrincipalSource principal, String action, EntityRef resource) {
-		return new AuthorizationRequest(principal, action, resource, Map.of(), List.of(), null);
+	/**
+	 * Creates a builder with the required request fields.
+	 * @param principal where the principal comes from
+		 * @param action the action id without namespace
+		 * @param resource the resource
+		 * @return a new builder
+	 */
+	public static Builder builder(PrincipalSource principal, String action, EntityRef resource) {
+		return new Builder(principal, action, resource);
 	}
-}
+
+	/**
+	 * Creates a request with no context, additional entities, or explicit action type.
+	 * @param principal where the principal comes from
+		 * @param action the action id without namespace
+		 * @param resource the resource
+		 * @return the request
+	 */
+	public static AuthorizationRequest of(PrincipalSource principal, String action, EntityRef resource) {
+		return builder(principal, action, resource).build();
+	}
+
+	/**
+	 * Builder for {@link AuthorizationRequest}.
+	 *
+	 * @author Matej Nedic
+	 * @since 4.3.0
+	 */
+	public static final class Builder {
+
+		private final PrincipalSource principal;
+
+		private final String action;
+
+		private final EntityRef resource;
+
+		private Map<String, @Nullable Object> context = new LinkedHashMap<>();
+
+		private List<Entity> entities = List.of();
+
+		@Nullable
+		private String actionType;
+
+		private Builder(PrincipalSource principal, String action, EntityRef resource) {
+			this.principal = principal;
+			this.action = action;
+			this.resource = resource;
+		}
+
+		public Builder context(Map<String, ?> context) {
+			Assert.notNull(context, "context must not be null");
+			this.context = new LinkedHashMap<>(context);
+			return this;
+		}
+
+		public Builder entities(Collection<Entity> entities) {
+			Assert.notNull(entities, "entities must not be null");
+			this.entities = List.copyOf(entities);
+			return this;
+		}
+
+		public Builder entities(Entity... entities) {
+			Assert.notNull(entities, "entities must not be null");
+			return entities(List.of(entities));
+		}
+
+		public Builder actionType(@Nullable String actionType) {
+			this.actionType = actionType;
+			return this;
+		}
+
+		public AuthorizationRequest build() {
+			return new AuthorizationRequest(this.principal, this.action, this.resource, this.context, this.entities,
+					this.actionType);
+		}
+	}}

@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 
@@ -118,16 +119,51 @@ public final class DecisionCacheKey {
 
 	private static Collection<Entity> effectiveEntities(PolicyStoreTarget target, Collection<Entity> entities) {
 		Map<EntityRef, Entity> unique = new LinkedHashMap<>();
-		entities.forEach(entity -> unique.merge(target.qualify(entity.ref()), entity, DecisionCacheKey::merge));
+		entities.forEach(entity -> unique.merge(target.qualify(entity.ref()), entity,
+				(first, second) -> merge(target, first, second)));
 		return unique.values();
 	}
 
-	private static Entity merge(Entity first, Entity second) {
+	private static Entity merge(PolicyStoreTarget target, Entity first, Entity second) {
 		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(second.attributes());
-		attributes.putAll(first.attributes());
+		for (Map.Entry<String, @Nullable Object> entry : first.attributes().entrySet()) {
+			if (second.attributes().containsKey(entry.getKey())
+					&& !sameValue(target, entry.getValue(), second.attributes().get(entry.getKey()))) {
+				throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref() + ": attribute "
+						+ entry.getKey() + " has different values");
+			}
+			attributes.put(entry.getKey(), entry.getValue());
+		}
 		LinkedHashSet<EntityRef> parents = new LinkedHashSet<>(first.parents());
 		parents.addAll(second.parents());
 		return new Entity(first.ref(), attributes, parents);
+	}
+
+	private static boolean sameValue(PolicyStoreTarget target, @Nullable Object first, @Nullable Object second) {
+		return canonical(normalizeReferences(target, first)).equals(canonical(normalizeReferences(target, second)));
+	}
+
+	@Nullable
+	private static Object normalizeReferences(PolicyStoreTarget target, @Nullable Object value) {
+		if (value instanceof EntityRef ref) {
+			return target.qualify(ref);
+		}
+		if (value instanceof Entity entity) {
+			Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
+			entity.attributes().forEach((key, element) -> attributes.put(key, normalizeReferences(target, element)));
+			Set<EntityRef> parents = new LinkedHashSet<>();
+			entity.parents().forEach(parent -> parents.add(target.qualify(parent)));
+			return new Entity(target.qualify(entity.ref()), attributes, parents);
+		}
+		if (value instanceof Map<?, ?> map) {
+			Map<Object, @Nullable Object> normalized = new LinkedHashMap<>();
+			map.forEach((key, element) -> normalized.put(key, normalizeReferences(target, element)));
+			return normalized;
+		}
+		if (value instanceof Collection<?> collection) {
+			return collection.stream().map(element -> normalizeReferences(target, element)).toList();
+		}
+		return value;
 	}
 
 	/**

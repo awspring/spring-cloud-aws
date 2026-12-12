@@ -48,6 +48,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
@@ -153,16 +154,6 @@ public class VerifiedPermissionsAuthorizer {
 		return AvpAuthorizationResult.of(query.action(), prepared.resource().ref(), outcome);
 	}
 
-	private static TokenMode tokenModeOf(PrincipalSource principal) {
-		if (principal instanceof PrincipalSource.IdentityToken) {
-			return TokenMode.IDENTITY_TOKEN;
-		}
-		if (principal instanceof PrincipalSource.AccessToken) {
-			return TokenMode.ACCESS_TOKEN;
-		}
-		return TokenMode.ENTITY;
-	}
-
 	public boolean isAuthorized(String action, Object resource) {
 		return authorize(action, resource).isGranted();
 	}
@@ -231,6 +222,11 @@ public class VerifiedPermissionsAuthorizer {
 					: new RequestAuthorizationState();
 			List<Pending> pending = queries.stream().map(query -> pending(authentication, query, invocation, override))
 					.toList();
+			if (isUnauthenticated(authentication)) {
+				return pending.stream().map(
+						item -> AvpAuthorizationResult.unauthenticated(item.query().action(), item.call().resource()))
+						.toList();
+			}
 			assembler.preload(pending.stream()
 					.map(item -> new RequestAssembler.Root(item.resource(), item.target(), item.call())).toList(),
 					state);
@@ -242,7 +238,8 @@ public class VerifiedPermissionsAuthorizer {
 			Map<GroupKey, List<Prepared>> groups = new LinkedHashMap<>();
 			for (Prepared item : prepared) {
 				if (item.localResult() == null) {
-					groups.computeIfAbsent(new GroupKey(item.target(), item.tokenMode(), item.principal()),
+					groups.computeIfAbsent(
+							new GroupKey(item.target(), item.tokenMode(), item.principal(), item.resource().entities()),
 							ignored -> new ArrayList<>()).add(item);
 				}
 			}
@@ -299,8 +296,7 @@ public class VerifiedPermissionsAuthorizer {
 		AuthorizationCall unresolved = new AuthorizationCall(authentication, query.action(),
 				RequestAssembler.refOf(seeded), invocation, query.returnObject(), override, query.actionType());
 		PolicyStoreTarget target = policyStoreResolver.resolve(unresolved);
-		TokenMode tokenMode = query.principal() != null ? tokenModeOf(query.principal())
-				: override.apply(tokenModeResolver.resolve(unresolved));
+		TokenMode tokenMode = override.apply(tokenModeResolver.resolve(unresolved));
 		return new Pending(query, seeded, unresolved, target, tokenMode);
 	}
 
@@ -310,6 +306,12 @@ public class VerifiedPermissionsAuthorizer {
 		AuthorizationQuery query = pending.query();
 		PolicyStoreTarget target = pending.target();
 		TokenMode tokenMode = pending.tokenMode();
+		if (isUnauthenticated(authentication)) {
+			EntityRef ref = RequestAssembler.refOf(pending.resource());
+			RequestAssembler.Resource resource = new RequestAssembler.Resource(ref, List.of(), true);
+			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "anonymous")),
+					resource, Map.of(), null, AvpAuthorizationResult.unauthenticated(query.action(), ref));
+		}
 		RequestAssembler.Resource resource = assembler.resource(pending.resource(), target, pending.call(), state);
 		if (!resource.found()) {
 			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "missing")),
@@ -318,16 +320,10 @@ public class VerifiedPermissionsAuthorizer {
 		}
 		AuthorizationCall call = new AuthorizationCall(authentication, query.action(), resource.ref(), invocation,
 				query.returnObject(), override, query.actionType());
-		PrincipalSource principal;
-		if (query.principal() != null) {
-			principal = query.principal();
-		}
-		else {
-			principal = principals
-					.computeIfAbsent(new PrincipalKey(target, tokenMode),
-							key -> Optional.ofNullable(assembler.principal(authentication, tokenMode, target, call)))
-					.orElse(null);
-		}
+		PrincipalSource principal = principals
+				.computeIfAbsent(new PrincipalKey(target, tokenMode),
+						key -> Optional.ofNullable(assembler.principal(authentication, tokenMode, target, call)))
+				.orElse(null);
 		if (principal == null) {
 			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "anonymous")),
 					resource, Map.of(), null, AvpAuthorizationResult.unauthenticated(query.action(), resource.ref()));
@@ -405,7 +401,11 @@ public class VerifiedPermissionsAuthorizer {
 	private record PrincipalKey(PolicyStoreTarget target, TokenMode tokenMode) {
 	}
 
-	private record GroupKey(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal) {
+	private record GroupKey(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal,
+			List<Entity> entityScope) {
+		GroupKey {
+			entityScope = List.copyOf(entityScope);
+		}
 	}
 
 	private record Prepared(AuthorizationQuery query, PolicyStoreTarget target, TokenMode tokenMode,
@@ -416,5 +416,10 @@ public class VerifiedPermissionsAuthorizer {
 	@Nullable
 	private Authentication currentAuthentication() {
 		return securityContextHolderStrategy.getContext().getAuthentication();
+	}
+
+	private static boolean isUnauthenticated(@Nullable Authentication authentication) {
+		return authentication == null || !authentication.isAuthenticated()
+				|| authentication instanceof AnonymousAuthenticationToken;
 	}
 }

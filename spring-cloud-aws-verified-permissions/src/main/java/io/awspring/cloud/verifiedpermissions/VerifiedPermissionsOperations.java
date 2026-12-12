@@ -19,6 +19,10 @@ import java.util.List;
 
 /**
  * Blocking operations against an Amazon Verified Permissions policy store.
+ * <p>
+ * This low-level API supports trusted backend and non-web authorization checks. It does not authenticate the supplied
+ * principal; callers are responsible for establishing it. For authenticated web and application calls, use the Spring
+ * Security authorizer instead.
  *
  * @author Matej Nedic
  * @since 4.3.0

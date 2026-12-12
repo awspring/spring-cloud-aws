@@ -16,7 +16,6 @@
 package io.awspring.cloud.verifiedpermissions.security;
 
 import io.awspring.cloud.verifiedpermissions.Entity;
-import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,25 +24,24 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 
 /**
- * One authorization query: an optional principal, an action, a resource, context, and additional entities.
+ * One authorization query for the current authenticated principal: an action, a resource, context, and additional
+ * entities. The principal always comes from the Spring Security {@code Authentication}; it cannot be overridden by a
+ * query.
  * <p>
- * A {@code null} principal means that the principal is resolved from the current authentication. The action type is
- * optional and defaults to the configured namespace's {@code Action} type.
+ * The action type is optional and defaults to the configured namespace's {@code Action} type.
  *
  * @param action Cedar action id
  * @param resource an {@code EntityRef}, an {@code Entity}, or an object an entity resolver can map
  * @param context annotation or caller context for this query
  * @param returnObject the method return value the query belongs to, if any
- * @param principal the principal for this query, or {@code null} to use the current authentication
  * @param entities additional entities the policies need
  * @param actionType Cedar action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
-	 * configured namespace's {@code Action} type. Verified Permissions validates this value.
+ * configured namespace's {@code Action} type. Verified Permissions validates this value.
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record AuthorizationQuery(String action, Object resource, Map<String, ?> context,
-		@Nullable Object returnObject, @Nullable PrincipalSource principal, List<Entity> entities,
-		@Nullable String actionType) {
+		@Nullable Object returnObject, List<Entity> entities, @Nullable String actionType) {
 
 	public AuthorizationQuery {
 		Assert.hasText(action, "action must not be empty");
@@ -54,17 +52,7 @@ public record AuthorizationQuery(String action, Object resource, Map<String, ?> 
 
 	public AuthorizationQuery(String action, Object resource, Map<String, ?> context,
 			@Nullable Object returnObject) {
-		this(action, resource, context, returnObject, null, List.of(), null);
-	}
-
-	public AuthorizationQuery(@Nullable PrincipalSource principal, String action, Object resource,
-			Map<String, ?> context, List<Entity> entities) {
-		this(action, resource, context, null, principal, entities, null);
-	}
-
-	public AuthorizationQuery(@Nullable PrincipalSource principal, String action, @Nullable String actionType,
-			Object resource, Map<String, ?> context, List<Entity> entities) {
-		this(action, resource, context, null, principal, entities, actionType);
+		this(action, resource, context, returnObject, List.of(), null);
 	}
 
 	/**
@@ -73,7 +61,7 @@ public record AuthorizationQuery(String action, Object resource, Map<String, ?> 
 	 * @return the copy
 	 */
 	public AuthorizationQuery withReturnObject(@Nullable Object returnObject) {
-		return new AuthorizationQuery(this.action, this.resource, this.context, returnObject, this.principal,
-				this.entities, this.actionType);
+		return new AuthorizationQuery(this.action, this.resource, this.context, returnObject, this.entities,
+				this.actionType);
 	}
 }

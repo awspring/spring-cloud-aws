@@ -22,7 +22,6 @@ import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,9 +29,11 @@ import java.util.Set;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedInputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedOutputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedResponse;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.Decision;
 import software.amazon.awssdk.services.verifiedpermissions.model.DeterminingPolicyItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.EntityIdentifier;
@@ -192,20 +193,78 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void rejectsBatchResultsThatDoNotMatchRequestOrder() {
+	void batchCombinesItemAndSharedEntitiesForChunk() {
+		Entity shared = Entity.of(new EntityRef("Album", "shared"));
+		Entity firstAlbum = Entity.of(new EntityRef("Album", "a1"));
+		Entity secondAlbum = Entity.of(new EntityRef("Album", "a2"));
+		List<BatchAuthorizationRequest.Item> items = List.of(
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"), Map.of(),
+						List.of(firstAlbum)),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "2"), Map.of(),
+						List.of(firstAlbum)),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "3"), Map.of(),
+						List.of(secondAlbum)));
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, items, List.of(shared)));
+
+		assertThat(requests).hasSize(1);
+		assertThat(requests.get(0).requests()).hasSize(3);
+		assertThat(requests.get(0).entities().entityList()).extracting(EntityItem::identifier).containsExactly(
+				id("PhotoFlash::User", "alice"), id("PhotoFlash::Album", "shared"), id("PhotoFlash::Album", "a1"),
+				id("PhotoFlash::Album", "a2"));
+	}
+
+	@Test
+	void tokenBatchesIncludeItemEntitiesForChunk() {
+		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash",
+				Set.of("User", "Role"), "photos");
+		List<BatchAuthorizationRequest.Item> items = List.of(
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"), Map.of(),
+						List.of(Entity.of(new EntityRef("Album", "a1")))),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "2"), Map.of(),
+						List.of(Entity.of(new EntityRef("Album", "a2")))));
+
+		List<BatchIsAuthorizedWithTokenRequest> requests = factory.batchIsAuthorizedWithToken(tokenTarget,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"), items, List.of()));
+
+		assertThat(requests).hasSize(1);
+		assertThat(requests.get(0).requests()).hasSize(2);
+		assertThat(requests.get(0).entities().entityList()).extracting(EntityItem::identifier)
+				.containsExactly(id("PhotoFlash::Album", "a1"), id("PhotoFlash::Album", "a2"));
+	}
+
+	@Test
+	void rejectsConflictingEntityDefinitions() {
+		Entity alicePhoto = new Entity(new EntityRef("Photo", "42"), Map.of("owner", "alice"), Set.of());
+		Entity bobPhoto = new Entity(new EntityRef("Photo", "42"), Map.of("owner", "bob"), Set.of());
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", alicePhoto.ref(), Map.of(),
+				List.of(alicePhoto, bobPhoto));
+
+		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Conflicting definitions");
+	}
+
+	@Test
+	void mapsBatchResultsByPositionAndValidatesResultCount() {
 		BatchIsAuthorizedRequest request = factory.batchIsAuthorized(target, new BatchAuthorizationRequest(alice,
 				List.of(BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "1")),
 						BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "2"))),
 				List.of())).get(0);
-		List<BatchIsAuthorizedOutputItem> results = new ArrayList<>();
-		results.add(BatchIsAuthorizedOutputItem.builder().request(request.requests().get(1)).decision(Decision.DENY)
-				.build());
-		results.add(BatchIsAuthorizedOutputItem.builder().request(request.requests().get(0)).decision(Decision.ALLOW)
-				.determiningPolicies(DeterminingPolicyItem.builder().policyId("p-1").build()).build());
+		BatchIsAuthorizedInputItem normalizedFirst = request.requests().get(0).toBuilder()
+				.principal(id("PhotoFlash::User", "ALICE")).build();
+		BatchIsAuthorizedOutputItem first = BatchIsAuthorizedOutputItem.builder().request(normalizedFirst)
+				.decision(Decision.ALLOW).determiningPolicies(DeterminingPolicyItem.builder().policyId("p-1").build())
+				.build();
+		BatchIsAuthorizedOutputItem second = BatchIsAuthorizedOutputItem.builder().request(request.requests().get(1))
+				.decision(Decision.DENY).build();
+		List<AuthorizationOutcome> outcomes = factory.outcomes(request,
+				BatchIsAuthorizedResponse.builder().results(first, second).build());
+		assertThat(outcomes).extracting(AuthorizationOutcome::allowed).containsExactly(true, false);
+		assertThat(outcomes.get(0).determiningPolicies()).containsExactly("p-1");
 
-		assertThatThrownBy(
-				() -> factory.outcomes(request, BatchIsAuthorizedResponse.builder().results(results).build()))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("index 0");
+		assertThatThrownBy(() -> factory.outcomes(request, BatchIsAuthorizedResponse.builder().results(first).build()))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("1 results for 2 requests");
 	}
 
 	@Test
@@ -227,7 +286,10 @@ class VerifiedPermissionsRequestFactoryTests {
 		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
 				new BatchAuthorizationRequest(alice, items, List.of()));
 
+		assertThat(requests).extracting(request -> request.requests().size()).containsExactly(30, 30, 5);
 		assertThat(requests).extracting(request -> request.entities().entityList().size()).containsExactly(31, 31, 6);
+		assertThat(requests.get(2).entities().entityList()).extracting(EntityItem::identifier)
+				.contains(id("PhotoFlash::Photo", "p64")).doesNotContain(id("PhotoFlash::Photo", "p0"));
 	}
 
 	@Test

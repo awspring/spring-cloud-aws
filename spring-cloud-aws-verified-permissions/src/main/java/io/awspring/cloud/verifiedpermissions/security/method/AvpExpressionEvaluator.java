@@ -161,12 +161,13 @@ final class AvpExpressionEvaluator {
 		if (value instanceof AuthorizationQuery query) {
 			return query;
 		}
-		if (value instanceof AuthorizationRequest request) {
-			return new AuthorizationQuery(request.principal(), request.action(), request.actionType(),
-					request.resource(), request.context(), request.entities());
+		if (value instanceof AuthorizationRequest) {
+			throw new IllegalArgumentException("query expression '" + expression.getExpressionString()
+					+ "' must evaluate to an AuthorizationQuery; an AuthorizationRequest carries an explicit principal"
+					+ " and cannot override the authenticated principal");
 		}
-		throw new IllegalArgumentException("query expression '" + expression.getExpressionString()
-				+ "' must evaluate to an AuthorizationQuery or AuthorizationRequest");
+		throw new IllegalArgumentException(
+				"query expression '" + expression.getExpressionString() + "' must evaluate to an AuthorizationQuery");
 	}
 
 	@Nullable

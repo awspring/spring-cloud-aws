@@ -28,11 +28,13 @@ import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
+import io.awspring.cloud.verifiedpermissions.AuthorizationOutcome;
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
 import io.awspring.cloud.verifiedpermissions.cache.ConcurrentDecisionCache;
@@ -42,11 +44,13 @@ import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.PolicyStoreResolver;
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
+import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorize;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -78,7 +82,9 @@ class VerifiedPermissionsAutoConfigurationTest {
 
 	private static final AutoConfigurations CONFIGURATIONS = AutoConfigurations.of(AopAutoConfiguration.class,
 			AwsAutoConfiguration.class, RegionProviderAutoConfiguration.class,
-			CredentialsProviderAutoConfiguration.class, VerifiedPermissionsAutoConfiguration.class);
+			CredentialsProviderAutoConfiguration.class, VerifiedPermissionsAutoConfiguration.class,
+			VerifiedPermissionsSecurityAutoConfiguration.class,
+			VerifiedPermissionsMethodSecurityAutoConfiguration.class);
 
 	private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
 			.withPropertyValues("spring.cloud.aws.region.static:eu-west-1",
@@ -109,6 +115,30 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
+	void directOperationsWorkWithoutSpringSecurity() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		contextRunner
+				.withClassLoader(new FilteredClassLoader(
+						(Predicate<String>) name -> name.startsWith("org.springframework.security.")))
+				.withBean(VerifiedPermissionsClient.class, () -> client).run(context -> {
+					assertThat(context).hasNotFailed();
+					assertThat(context).hasSingleBean(VerifiedPermissionsOperations.class);
+					assertThat(context).doesNotHaveBean("avp");
+
+					VerifiedPermissionsOperations operations = context.getBean(VerifiedPermissionsOperations.class);
+					AuthorizationRequest request = AuthorizationRequest.of(
+							PrincipalSource.entity(EntityRef.of("User", "alice")), "ViewPhoto",
+							EntityRef.of("Photo", "1"));
+					AuthorizationOutcome outcome = operations
+							.authorize(new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
+
+					assertThat(outcome.allowed()).isTrue();
+				});
+	}
+
+	@Test
 	void failsWithoutPolicyStore() {
 		new ApplicationContextRunner().withPropertyValues("spring.cloud.aws.region.static:eu-west-1")
 				.withConfiguration(CONFIGURATIONS).run(context -> {
@@ -132,6 +162,8 @@ class VerifiedPermissionsAutoConfigurationTest {
 					assertThat(context).hasSingleBean(VerifiedPermissionsTemplate.class);
 					assertThat(context).doesNotHaveBean("avp");
 					assertThat(context).doesNotHaveBean(PrincipalResolver.class);
+					assertThat(context).hasSingleBean(PolicyStoreResolver.class);
+					assertThat(context).hasSingleBean(TokenModeResolver.class);
 				});
 	}
 
