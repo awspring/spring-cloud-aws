@@ -1,0 +1,309 @@
+/*
+ * Copyright 2013-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.awspring.cloud.verifiedpermissions.security.method;
+
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
+import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
+import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
+import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
+import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
+import java.lang.reflect.Array;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.Spliterator;
+import java.util.Spliterators;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
+import org.aopalliance.aop.Advice;
+import org.aopalliance.intercept.MethodInvocation;
+import org.jspecify.annotations.Nullable;
+import org.springframework.aop.Pointcut;
+import org.springframework.core.CollectionFactory;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.security.authorization.AuthorizationEventPublisher;
+import org.springframework.security.authorization.AuthorizationObservationContext;
+import org.springframework.security.authorization.AuthorizationObservationConvention;
+import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.method.AuthorizationAdvisor;
+import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
+import org.springframework.security.authorization.method.MethodInvocationResult;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.context.SecurityContextHolderStrategy;
+import org.springframework.util.Assert;
+
+/**
+ * Applies {@link AvpPostFilter} to blocking methods. Runs right after Spring Security's own {@code @PostFilter}.
+ *
+ * @author Matej Nedic
+ * @since 4.3.0
+ */
+public final class AvpPostFilterMethodInterceptor implements AuthorizationAdvisor {
+
+	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
+
+	private final AvpExpressionEvaluator evaluator;
+
+	private final Pointcut pointcut = AvpMethodSecurityAdvisors.pointcut(AvpPostFilter.class);
+
+	private int order = AuthorizationInterceptorsOrder.POST_FILTER.getOrder() - 1;
+
+	private SecurityContextHolderStrategy securityContextHolderStrategy = SecurityContextHolder
+			.getContextHolderStrategy();
+
+	private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+	private AuthorizationEventPublisher authorizationEventPublisher = new AuthorizationEventPublisher() {
+		@Override
+		public <T> void publishAuthorizationEvent(Supplier<Authentication> authentication, T object,
+				@Nullable AuthorizationResult result) {
+		}
+	};
+
+	public AvpPostFilterMethodInterceptor(Supplier<VerifiedPermissionsAuthorizer> authorizer,
+			Supplier<MethodSecurityExpressionHandler> expressionHandler) {
+		Assert.notNull(authorizer, "authorizer must not be null");
+		this.authorizer = authorizer;
+		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
+	}
+
+	@Override
+	@Nullable
+	public Object invoke(MethodInvocation invocation) throws Throwable {
+		AvpExpressionEvaluator.Attributes attributes = evaluator.attributes(invocation, AvpPostFilter.class);
+		if (attributes == null) {
+			return invocation.proceed();
+		}
+		if (!isSupported(invocation.getMethod().getReturnType())) {
+			throw unsupported(invocation.getMethod().getReturnType());
+		}
+		Authentication authentication = authentication();
+		if (!authentication.isAuthenticated() || authentication instanceof AnonymousAuthenticationToken) {
+			throw new AuthorizationDeniedException("no authenticated principal", new AuthorizationDecision(false));
+		}
+		Object result = invocation.proceed();
+		if (result == null) {
+			return null;
+		}
+		return filter(result, attributes, authentication, invocation);
+	}
+
+	private Object filter(Object result, AvpExpressionEvaluator.Attributes attributes, Authentication authentication,
+			MethodInvocation invocation) {
+		VerifiedPermissionsAuthorizer authorizer = this.authorizer.get();
+		Function<Object, Object> resource = result instanceof Map ? element -> ((Map.Entry<?, ?>) element).getValue()
+				: Function.identity();
+		Function<Object, AuthorizationQuery> query = attributes.query() != null
+				? element -> evaluator.evaluateFilterQuery(attributes, () -> authentication, invocation, element)
+				: element -> new AuthorizationQuery(attributes.action(), resource.apply(element),
+						evaluator.evaluateFilterContext(attributes, () -> authentication, invocation, element),
+						element);
+		Function<List<Object>, List<Object>> filter = elements -> filterQueries(elements, query, authorizer,
+				authentication, invocation, attributes.tokenMode());
+		if (result instanceof Collection<?> collection) {
+			List<Object> allowed = filter.apply(new ArrayList<>(collection));
+			Collection<Object> filtered = CollectionFactory.createApproximateCollection(collection, allowed.size());
+			filtered.addAll(allowed);
+			return filtered;
+		}
+		if (result instanceof Map<?, ?> map) {
+			List<Object> allowed = filter.apply(new ArrayList<>(map.entrySet()));
+			Map<Object, Object> filtered = CollectionFactory.createApproximateMap(map, allowed.size());
+			for (Object element : allowed) {
+				Map.Entry<?, ?> entry = (Map.Entry<?, ?>) element;
+				filtered.put(entry.getKey(), entry.getValue());
+			}
+			return filtered;
+		}
+		if (result.getClass().isArray()) {
+			List<Object> elements = new ArrayList<>(Array.getLength(result));
+			for (int i = 0; i < Array.getLength(result); i++) {
+				elements.add(Array.get(result, i));
+			}
+			List<Object> allowed = filter.apply(elements);
+			Object filtered = Array.newInstance(result.getClass().getComponentType(), allowed.size());
+			for (int i = 0; i < allowed.size(); i++) {
+				Array.set(filtered, i, allowed.get(i));
+			}
+			return filtered;
+		}
+		if (result instanceof Optional<?> optional) {
+			if (optional.isEmpty()) {
+				return Optional.empty();
+			}
+			List<Object> allowed = filter.apply(List.of(optional.get()));
+			return allowed.isEmpty() ? Optional.empty() : Optional.of(allowed.get(0));
+		}
+		if (result instanceof Stream<?> stream) {
+			return lazilyFiltered(stream, filter);
+		}
+		throw unsupported(result.getClass());
+	}
+
+	private static boolean isSupported(Class<?> type) {
+		return type == Object.class || type.isArray() || Collection.class.isAssignableFrom(type)
+				|| Map.class.isAssignableFrom(type) || Optional.class.isAssignableFrom(type)
+				|| Stream.class.isAssignableFrom(type);
+	}
+
+	private static IllegalStateException unsupported(Class<?> type) {
+		return new IllegalStateException("@AvpPostFilter supports Collection, array, Map, Optional and Stream return"
+				+ " values, got " + type.getName() + ". Supported: "
+				+ Arrays.asList("Collection", "array", "Map", "Optional", "Stream"));
+	}
+
+	private Authentication authentication() {
+		Authentication authentication = this.securityContextHolderStrategy.getContext().getAuthentication();
+		if (authentication == null) {
+			throw new AuthenticationCredentialsNotFoundException(
+					"An Authentication object was not found in the SecurityContext");
+		}
+		return authentication;
+	}
+
+	private List<Object> filterQueries(List<Object> elements, Function<Object, AuthorizationQuery> query,
+			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation,
+			TokenModeOverride tokenMode) {
+		List<AuthorizationQuery> queries = elements.stream().map(query).toList();
+		MethodInvocationResult observationObject = new MethodInvocationResult(invocation, elements);
+		AuthorizationObservationContext<MethodInvocationResult> observationContext = new AuthorizationObservationContext<>(
+				observationObject);
+		observationContext.setAuthentication(authentication);
+		Observation observation = Observation.createNotStarted(new AuthorizationObservationConvention(),
+				() -> observationContext, this.observationRegistry).start();
+		try {
+			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries, invocation,
+					tokenMode);
+			List<Object> allowed = new ArrayList<>();
+			boolean granted = true;
+			for (int i = 0; i < elements.size(); i++) {
+				AvpAuthorizationResult result = results.get(i);
+				this.authorizationEventPublisher.publishAuthorizationEvent(() -> authentication,
+						new MethodInvocationResult(invocation, elements.get(i)), result);
+				if (result.isUnauthenticated()) {
+					throw new AuthorizationDeniedException(String.valueOf(result.getReason()), result);
+				}
+				if (result.isGranted()) {
+					allowed.add(elements.get(i));
+				}
+				else {
+					granted = false;
+				}
+			}
+			AuthorizationDecision decision = new AuthorizationDecision(granted);
+			observationContext.setAuthorizationResult(decision);
+			if (!granted) {
+				observation.error(new AccessDeniedException("Access Denied"));
+			}
+			return allowed;
+		}
+		catch (Throwable ex) {
+			observation.error(ex);
+			throw ex;
+		}
+		finally {
+			observation.stop();
+		}
+	}
+
+	/**
+	 * Filters a stream lazily, pulling and authorizing at most one batch of {@code MAX_BATCH_SIZE} elements at a time,
+	 * so large or unbounded streams are never buffered whole. Closing the result closes the source.
+	 */
+	private static Stream<Object> lazilyFiltered(Stream<?> source, Function<List<Object>, List<Object>> filter) {
+		Iterator<?> iterator = source.iterator();
+		Iterator<Object> filtered = new Iterator<>() {
+			private Iterator<Object> current = Collections.emptyIterator();
+
+			@Override
+			public boolean hasNext() {
+				while (!current.hasNext() && iterator.hasNext()) {
+					List<Object> chunk = new ArrayList<>(VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE);
+					while (iterator.hasNext() && chunk.size() < VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE) {
+						chunk.add(iterator.next());
+					}
+					current = filter.apply(chunk).iterator();
+				}
+				return current.hasNext();
+			}
+
+			@Override
+			public Object next() {
+				if (!hasNext()) {
+					throw new NoSuchElementException();
+				}
+				return current.next();
+			}
+		};
+		return StreamSupport.stream(Spliterators.spliteratorUnknownSize(filtered, Spliterator.ORDERED), false)
+				.onClose(source::close);
+	}
+
+	public void setSecurityContextHolderStrategy(SecurityContextHolderStrategy securityContextHolderStrategy) {
+		Assert.notNull(securityContextHolderStrategy, "securityContextHolderStrategy must not be null");
+		this.securityContextHolderStrategy = securityContextHolderStrategy;
+	}
+
+	public void setObservationRegistry(ObservationRegistry observationRegistry) {
+		Assert.notNull(observationRegistry, "observationRegistry must not be null");
+		this.observationRegistry = observationRegistry;
+	}
+
+	public void setAuthorizationEventPublisher(AuthorizationEventPublisher authorizationEventPublisher) {
+		Assert.notNull(authorizationEventPublisher, "authorizationEventPublisher must not be null");
+		this.authorizationEventPublisher = authorizationEventPublisher;
+	}
+
+	public void setOrder(int order) {
+		this.order = order;
+	}
+
+	@Override
+	public int getOrder() {
+		return order;
+	}
+
+	@Override
+	public Pointcut getPointcut() {
+		return pointcut;
+	}
+
+	@Override
+	public Advice getAdvice() {
+		return this;
+	}
+
+	@Override
+	public boolean isPerInstance() {
+		return true;
+	}
+}
