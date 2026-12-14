@@ -33,7 +33,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -50,6 +52,7 @@ import software.amazon.kinesis.common.InitialPositionInStreamExtended;
 import software.amazon.kinesis.common.StreamIdentifier;
 import software.amazon.kinesis.coordinator.CoordinatorConfig;
 import software.amazon.kinesis.coordinator.Scheduler;
+import software.amazon.kinesis.coordinator.SchedulerCoordinatorFactory;
 import software.amazon.kinesis.leases.Lease;
 import software.amazon.kinesis.leases.LeaseManagementConfig;
 import software.amazon.kinesis.leases.ShardInfo;
@@ -119,6 +122,8 @@ public class KclMessageListenerContainer implements MessageListenerContainer {
 
 	@Nullable
 	private ScheduledExecutorService releaseScheduler;
+
+	private final AtomicInteger shardProcessorThreadCount = new AtomicInteger();
 
 	public KclMessageListenerContainer(KinesisAsyncClient kinesisClient, DynamoDbAsyncClient dynamoDbClient,
 			CloudWatchAsyncClient cloudWatchClient, String streamName, String applicationName,
@@ -302,19 +307,12 @@ public class KclMessageListenerContainer implements MessageListenerContainer {
 			normalizeCheckpointMode();
 			this.haltedShards.clear();
 			if (this.options.getHaltedShardReleaseDelay() != null) {
-				this.releaseScheduler = Executors.newSingleThreadScheduledExecutor(runnable -> {
-					Thread thread = new Thread(runnable, "kcl-release-" + getId());
-					thread.setDaemon(true);
-					return thread;
-				});
+				this.releaseScheduler = Executors
+						.newSingleThreadScheduledExecutor(runnable -> newThread(runnable, "kcl-release-" + getId()));
 			}
 			Scheduler currentScheduler = createScheduler();
 			this.scheduler = currentScheduler;
-			this.executorService = Executors.newSingleThreadExecutor(runnable -> {
-				Thread thread = new Thread(runnable, "kcl-" + getId());
-				thread.setDaemon(true);
-				return thread;
-			});
+			this.executorService = Executors.newSingleThreadExecutor(runnable -> newThread(runnable, "kcl-" + getId()));
 			this.executorService.submit(() -> runScheduler(currentScheduler));
 			this.running = true;
 			logger.info("Started KCL container '{}' for streams {} (application '{}')", getId(), this.streamNames,
@@ -463,6 +461,9 @@ public class KclMessageListenerContainer implements MessageListenerContainer {
 		}
 		if (this.checkpointMode == KclCheckpointMode.PERIODIC) {
 			processorConfig.callProcessRecordsEvenForEmptyRecordList(true);
+		}
+		if (this.options.getThreadFactory() != null) {
+			coordinatorConfig.coordinatorFactory(new ThreadFactoryCoordinatorFactory(this::newShardProcessorThread));
 		}
 
 		applyCustomizer(this.options.getCheckpointConfigCustomizer(), checkpointConfig);
@@ -632,6 +633,28 @@ public class KclMessageListenerContainer implements MessageListenerContainer {
 		return InitialPositionInStreamExtended.newInitialPosition(this.options.getInitialPositionInStream());
 	}
 
+	/**
+	 * Creates a container thread from the configured {@link KclContainerOptions#getThreadFactory()}, or a daemon
+	 * platform thread when none is set.
+	 */
+	private Thread newThread(Runnable runnable, String name) {
+		ThreadFactory threadFactory = this.options.getThreadFactory();
+		Thread thread;
+		if (threadFactory != null) {
+			thread = threadFactory.newThread(runnable);
+		}
+		else {
+			thread = new Thread(runnable);
+			thread.setDaemon(true);
+		}
+		thread.setName(name);
+		return thread;
+	}
+
+	private Thread newShardProcessorThread(Runnable runnable) {
+		return newThread(runnable, "kcl-" + getId() + "-processor-" + this.shardProcessorThreadCount.incrementAndGet());
+	}
+
 	private static <T> void applyCustomizer(@Nullable Consumer<T> customizer, T config) {
 		if (customizer != null) {
 			customizer.accept(config);
@@ -643,6 +666,26 @@ public class KclMessageListenerContainer implements MessageListenerContainer {
 		case POLLING -> new PollingRetrievalConfigurer();
 		case ENHANCED_FAN_OUT -> new FanOutRetrievalConfigurer();
 		};
+	}
+
+	/**
+	 * A {@link SchedulerCoordinatorFactory} whose shard record processor executor, on which the listener is invoked,
+	 * creates its threads from the given {@link ThreadFactory}. Like the KCL default, it is an unbounded cached pool,
+	 * since KCL runs one task per shard it holds.
+	 */
+	private static final class ThreadFactoryCoordinatorFactory extends SchedulerCoordinatorFactory {
+
+		private final ThreadFactory threadFactory;
+
+		private ThreadFactoryCoordinatorFactory(ThreadFactory threadFactory) {
+			this.threadFactory = threadFactory;
+		}
+
+		@Override
+		public ExecutorService createExecutorService() {
+			return Executors.newCachedThreadPool(this.threadFactory);
+		}
+
 	}
 
 }

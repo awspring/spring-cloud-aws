@@ -145,6 +145,13 @@ public class KinesisProperties extends AwsClientProperties {
 		@Nullable
 		private String contentType;
 
+		/**
+		 * Whether the auto-configured listener container factory uses virtual threads when
+		 * spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for
+		 * {@code @KclListener} listeners.
+		 */
+		private boolean virtualThreadsEnabled = true;
+
 		@Nullable
 		public Integer getMaxRecords() {
 			return this.maxRecords;
@@ -302,6 +309,14 @@ public class KinesisProperties extends AwsClientProperties {
 
 		public void setContentType(String contentType) {
 			this.contentType = contentType;
+		}
+
+		public boolean isVirtualThreadsEnabled() {
+			return this.virtualThreadsEnabled;
+		}
+
+		public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+			this.virtualThreadsEnabled = virtualThreadsEnabled;
 		}
 
 	}

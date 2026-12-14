@@ -39,9 +39,12 @@ import io.awspring.cloud.kinesis.support.observation.KinesisTemplateObservation;
 import io.micrometer.observation.ObservationRegistry;
 import java.net.URI;
 import java.time.Duration;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledForJreRange;
+import org.junit.jupiter.api.condition.JRE;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -199,6 +202,54 @@ class KinesisAutoConfigurationTest {
 			KclMessageListenerContainerFactory factory = context.getBean(KclMessageListenerContainerFactory.class);
 			assertThat(containerOptions(factory).getFormerStreamsLeaseDeletionDelay()).isEqualTo(Duration.ofHours(1));
 		});
+	}
+
+	@Test
+	void listenerKeepsPlatformThreadsByDefault() {
+		this.contextRunner.run(context -> {
+			KclMessageListenerContainerFactory factory = context.getBean(KclMessageListenerContainerFactory.class);
+			assertThat(containerOptions(factory).getThreadFactory()).isNull();
+		});
+	}
+
+	@Test
+	@EnabledForJreRange(min = JRE.JAVA_21)
+	void listenerUsesVirtualThreadsWhenVirtualThreadsAreEnabled() {
+		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled:true").run(context -> {
+			KclMessageListenerContainerFactory factory = context.getBean(KclMessageListenerContainerFactory.class);
+			ThreadFactory threadFactory = containerOptions(factory).getThreadFactory();
+			assertThat(threadFactory).isNotNull();
+			assertThat(isVirtualThread(threadFactory.newThread(() -> {
+			}))).isTrue();
+		});
+	}
+
+	@Test
+	@EnabledForJreRange(max = JRE.JAVA_20)
+	void listenerKeepsPlatformThreadsWhenVirtualThreadsAreEnabledOnUnsupportedJavaVersion() {
+		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled:true").run(context -> {
+			KclMessageListenerContainerFactory factory = context.getBean(KclMessageListenerContainerFactory.class);
+			assertThat(containerOptions(factory).getThreadFactory()).isNull();
+		});
+	}
+
+	@Test
+	void listenerKeepsPlatformThreadsWhenListenerVirtualThreadsAreDisabled() {
+		this.contextRunner.withPropertyValues("spring.threads.virtual.enabled:true",
+				"spring.cloud.aws.kinesis.listener.virtual-threads-enabled:false").run(context -> {
+					KclMessageListenerContainerFactory factory = context
+							.getBean(KclMessageListenerContainerFactory.class);
+					assertThat(containerOptions(factory).getThreadFactory()).isNull();
+				});
+	}
+
+	private static boolean isVirtualThread(Thread thread) {
+		try {
+			return (boolean) Thread.class.getMethod("isVirtual").invoke(thread);
+		}
+		catch (ReflectiveOperationException ex) {
+			return false;
+		}
 	}
 
 	@Test

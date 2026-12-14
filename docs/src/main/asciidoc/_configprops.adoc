@@ -68,6 +68,7 @@
 |spring.cloud.aws.kinesis.listener.metrics-namespace |  | 
 |spring.cloud.aws.kinesis.listener.phase |  | 
 |spring.cloud.aws.kinesis.listener.retrieval-mode |  | 
+|spring.cloud.aws.kinesis.listener.virtual-threads-enabled | `+++true+++` | Whether the auto-configured listener container factory uses virtual threads when spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for {@code @KclListener} listeners.
 |spring.cloud.aws.kinesis.observation-enabled | `+++false+++` | Whether {@code KinesisTemplate} send operations are recorded as Micrometer observations.
 |spring.cloud.aws.kinesis.region |  | Overrides the default region.
 |spring.cloud.aws.parameterstore.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
