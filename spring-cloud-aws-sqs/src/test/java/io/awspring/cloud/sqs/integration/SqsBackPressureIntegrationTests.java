@@ -62,7 +62,7 @@ import org.springframework.messaging.support.MessageBuilder;
  * @author Tomaz Fernandes
  */
 @SpringBootTest
-class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
+class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsBackPressureIntegrationTests.class);
 
@@ -130,8 +130,8 @@ class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
 		});
 		logger.debug("Sent 100 messages to queue {}", queueName);
 		var latch = new CountDownLatch(100);
-		var container = SqsMessageListenerContainer.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
-				.queueNames(queueName)
+		var container = SqsMessageListenerContainer.builder()
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).queueNames(queueName)
 				.configure(options -> options.maxMessagesPerPoll(5).maxConcurrentMessages(5)
 						.backPressureMode(BackPressureMode.AUTO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 						.pollTimeout(Duration.ofSeconds(1)).maxDelayBetweenPolls(Duration.ofMillis(50))
@@ -165,8 +165,8 @@ class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
 		});
 		logger.debug("Sent 100 messages to queue {}", queueName);
 		var latch = new CountDownLatch(100);
-		var container = SqsMessageListenerContainer.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
-				.queueNames(queueName)
+		var container = SqsMessageListenerContainer.builder()
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).queueNames(queueName)
 				.configure(options -> options.maxMessagesPerPoll(5).maxConcurrentMessages(5)
 						.backPressureMode(BackPressureMode.AUTO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 						.pollTimeout(Duration.ofSeconds(1)).maxDelayBetweenPolls(Duration.ofMillis(50L))
@@ -206,8 +206,8 @@ class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
 		var advanceSemaphore = new Semaphore(0);
 		var processingFailed = new AtomicBoolean(false);
 		var isDraining = new AtomicBoolean(false);
-		var container = SqsMessageListenerContainer.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
-				.queueNames(queueName)
+		var container = SqsMessageListenerContainer.builder()
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).queueNames(queueName)
 				.configure(options -> options.maxMessagesPerPoll(5).maxConcurrentMessages(5)
 						.backPressureMode(BackPressureMode.AUTO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 						.pollTimeout(Duration.ofSeconds(1)).maxDelayBetweenPolls(Duration.ofMillis(50))
@@ -429,8 +429,8 @@ class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
 		logger.debug("Sent {} messages to queue {}", nbMessages, queueName);
 		var latch = new CountDownLatch(nbMessages);
 		EventsCsvWriter eventsCsvWriter = new EventsCsvWriter();
-		var container = SqsMessageListenerContainer.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
-				.queueNames(queueName)
+		var container = SqsMessageListenerContainer.builder()
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).queueNames(queueName)
 				.configure(
 						options -> options.maxMessagesPerPoll(10).maxConcurrentMessages(10)
 								.backPressureMode(BackPressureMode.AUTO).maxDelayBetweenPolls(Duration.ofSeconds(1))
@@ -518,7 +518,7 @@ class SqsBackPressureIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 	}
 }

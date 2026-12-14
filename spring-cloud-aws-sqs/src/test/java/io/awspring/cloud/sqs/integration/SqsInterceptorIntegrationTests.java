@@ -64,7 +64,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Mikhail Strokov
  */
 @SpringBootTest
-class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
+class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsInterceptorIntegrationTests.class);
 
@@ -263,7 +263,7 @@ class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
 				.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 				.acknowledgementMode(AcknowledgementMode.ALWAYS)
 				.pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.addMessageInterceptor(getMessageInterceptor());
 			factory.setErrorHandler(getErrorHandler());
 			factory.setContainerComponentFactories(Collections.singletonList(getContainerComponentFactory()));
@@ -277,7 +277,7 @@ class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
 			factory.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 					.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 					.acknowledgementMode(AcknowledgementMode.ALWAYS).pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.addMessageInterceptor(new AsyncMessageInterceptor<String>() {
 				@Override
 				public CompletableFuture<Message<String>> intercept(Message<String> message) {
@@ -308,7 +308,7 @@ class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
 			factory.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 					.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 					.acknowledgementMode(AcknowledgementMode.ALWAYS).pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.addMessageInterceptor(new AsyncMessageInterceptor<String>() {
 				@Override
 				public CompletableFuture<Collection<Message<String>>> intercept(Collection<Message<String>> messages) {
@@ -339,7 +339,7 @@ class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
 			factory.configure(options -> options.listenerShutdownTimeout(Duration.ZERO)
 					.acknowledgementShutdownTimeout(Duration.ZERO).maxDelayBetweenPolls(Duration.ofSeconds(1))
 					.acknowledgementMode(AcknowledgementMode.ON_SUCCESS).pollTimeout(Duration.ofSeconds(3)));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient);
 			factory.addMessageInterceptor(new AsyncMessageInterceptor<String>() {
 				@Override
 				public CompletableFuture<Message<String>> intercept(Message<String> message) {
@@ -403,7 +403,7 @@ class SqsInterceptorIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 
 		private AsyncMessageInterceptor<String> getMessageInterceptor() {

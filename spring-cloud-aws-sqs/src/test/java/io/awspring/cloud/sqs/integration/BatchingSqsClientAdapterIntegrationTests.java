@@ -37,7 +37,7 @@ import software.amazon.awssdk.services.sqs.model.*;
  * @author Heechul Kang
  */
 @SpringBootTest
-public class BatchingSqsClientAdapterIntegrationTests extends BaseSqsIntegrationTest {
+public class BatchingSqsClientAdapterIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final String BASE_QUEUE_NAME = "batching-test-queue";
 

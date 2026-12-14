@@ -68,7 +68,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Mikhail Strokov
  */
 @SpringBootTest
-class SqsLoadIntegrationTests extends BaseSqsIntegrationTest {
+class SqsLoadIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsLoadIntegrationTests.class);
 
@@ -335,7 +335,7 @@ class SqsLoadIntegrationTests extends BaseSqsIntegrationTest {
 					.backPressureMode(BackPressureMode.FIXED_HIGH_THROUGHPUT)
 					.listenerShutdownTimeout(Duration.ZERO)
 					.acknowledgementShutdownTimeout(Duration.ZERO));
-			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTest::createHighThroughputAsyncClient);
+			factory.setSqsAsyncClientSupplier(BaseSqsIntegrationTests::createHighThroughputAsyncClient);
 			factory.setContainerComponentFactories(Collections.singletonList(getTestAckHandlerComponentFactory()));
 			return factory;
 		}
@@ -387,7 +387,7 @@ class SqsLoadIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createHighThroughputAsyncClient())
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createHighThroughputAsyncClient())
 					.build();
 		}
 

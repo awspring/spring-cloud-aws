@@ -37,7 +37,7 @@ import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
  *
  * @author Bill Kim
  */
-class SqsQueueNotFoundStrategyIntegrationTests extends BaseSqsIntegrationTest {
+class SqsQueueNotFoundStrategyIntegrationTests extends BaseSqsIntegrationTests {
 
 	@Test
 	void shouldStartAndStopWithoutPollingWhenIgnoredQueueIsMissing() throws Exception {

@@ -62,7 +62,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  */
 
 @SpringBootTest
-public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
+public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsErrorHandlerIntegrationTests.class);
 
@@ -602,7 +602,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 					.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 					.maxDelayBetweenPolls(Duration.ofSeconds(10)))
 				.errorHandler(new ImmediateRetryAsyncErrorHandler<>())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 		// @formatter:on
@@ -622,7 +622,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 					.initialVisibilityTimeoutSeconds(ExponentialBackOffErrorHandlerListener.initialValueSeconds)
 					.multiplier(ExponentialBackOffErrorHandlerListener.multiplier)
 					.build())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 		// @formatter:on
@@ -644,7 +644,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 					.randomSupplier(() -> new MockedRandomNextInt(getRandomFunction()))
 					.jitter(Jitter.FULL)
 					.build())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 		// @formatter:on
@@ -666,7 +666,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 					.randomSupplier(() -> new MockedRandomNextInt(getRandomFunction()))
 					.jitter(Jitter.HALF)
 					.build())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 		// @formatter:on
@@ -686,7 +686,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 					.initialVisibilityTimeoutSeconds(LinearBackOffErrorHandlerListener.initialValueSeconds)
 					.increment(LinearBackOffErrorHandlerListener.increment)
 					.build())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 		// @formatter:on
@@ -750,7 +750,7 @@ public class SqsErrorHandlerIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		SqsTemplate sqsTemplate() {
-			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+			return SqsTemplate.builder().sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 	}
 

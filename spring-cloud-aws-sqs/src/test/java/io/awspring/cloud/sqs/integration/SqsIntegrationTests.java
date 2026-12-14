@@ -111,7 +111,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 @TestPropertySource(properties = { "property.one=1", "property.five.seconds=5s",
 		"receives.message.queue.name=" + SqsIntegrationTests.RECEIVES_MESSAGE_QUEUE_NAME,
 		"low.resource.factory.name=" + SqsIntegrationTests.LOW_RESOURCE_FACTORY })
-class SqsIntegrationTests extends BaseSqsIntegrationTest {
+class SqsIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final Logger logger = LoggerFactory.getLogger(SqsIntegrationTests.class);
 
@@ -483,7 +483,8 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		});
 		logger.debug("Sent 10 messages to queue {}", CONSUMES_ONE_MESSAGE_AT_A_TIME_QUEUE_NAME);
 		var latch = new CountDownLatch(100);
-		var container = SqsMessageListenerContainer.builder().sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient())
+		var container = SqsMessageListenerContainer.builder()
+				.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient())
 				.queueNames(CONSUMES_ONE_MESSAGE_AT_A_TIME_QUEUE_NAME).configure(options -> options
 						.pollTimeout(Duration.ofSeconds(1)).maxConcurrentMessages(1).maxMessagesPerPoll(1))
 				.messageListener(msg -> latch.countDown()).build();
@@ -760,7 +761,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory(ObservationRegistry observationRegistry) {
 			return SqsMessageListenerContainerFactory
 				.builder()
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.acknowledgementResultCallback(getAcknowledgementResultCallback())
 				.configure(options -> options
 					.maxDelayBetweenPolls(Duration.ofSeconds(5))
@@ -782,7 +783,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 				.messageInterceptor(testInterceptor())
 				.messageInterceptor(testInterceptor())
 				.errorHandler(testErrorHandler())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 
@@ -800,7 +801,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 				.containerComponentFactories(getExceptionThrowingAckExecutor())
 				.acknowledgementResultCallback(getAcknowledgementResultCallback())
 				.errorHandler(testErrorHandler())
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.build();
 		}
 
@@ -842,7 +843,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 					.maxMessagesPerPoll(1)
 					.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 					.maxDelayBetweenPolls(Duration.ofSeconds(1)))
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.acknowledgementResultCallback(new AcknowledgementResultCallback<Object>() {
 					@Override
 					public void onSuccess(Collection<Message<Object>> messages) {
@@ -866,7 +867,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 					.maxMessagesPerPoll(10)
 					.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 					.maxDelayBetweenPolls(Duration.ofSeconds(10)))
-				.sqsAsyncClientSupplier(BaseSqsIntegrationTest::createAsyncClient)
+				.sqsAsyncClientSupplier(BaseSqsIntegrationTests::createAsyncClient)
 				.acknowledgementResultCallback(new AcknowledgementResultCallback<Object>() {
 					@Override
 					public void onSuccess(Collection<Message<Object>> messages) {
@@ -881,7 +882,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean
 		public MessageListenerContainer<Object> manuallyCreatedContainer() throws Exception {
-			SqsAsyncClient client = BaseSqsIntegrationTest.createAsyncClient();
+			SqsAsyncClient client = BaseSqsIntegrationTests.createAsyncClient();
 			String queueUrl = client.getQueueUrl(req -> req.queueName(MANUALLY_CREATE_CONTAINER_QUEUE_NAME)).get()
 					.queueUrl();
 			return SqsMessageListenerContainer
@@ -897,7 +898,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 
 		@Bean("inactiveContainer")
 		public MessageListenerContainer<Object> manuallyCreatedInactiveContainer() throws Exception {
-			SqsAsyncClient client = BaseSqsIntegrationTest.createAsyncClient();
+			SqsAsyncClient client = BaseSqsIntegrationTests.createAsyncClient();
 			String queueUrl = client.getQueueUrl(req -> req.queueName(MANUALLY_CREATE_INACTIVE_CONTAINER_QUEUE_NAME)).get()
 				.queueUrl();
 			return SqsMessageListenerContainer
@@ -933,7 +934,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 					return super.createMessageSink(options);
 				}
 			}));
-			factory.setSqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient());
+			factory.setSqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient());
 			factory.setMessageListener(msg -> latchContainer.manuallyCreatedFactoryLatch.countDown());
 			return factory.createContainer(MANUALLY_CREATE_FACTORY_QUEUE_NAME);
 		}
@@ -1027,7 +1028,7 @@ class SqsIntegrationTests extends BaseSqsIntegrationTest {
 		@Bean
 		SqsTemplate sqsTemplate(ObservationRegistry observationRegistry) {
 			return SqsTemplate.builder().configure(options -> options.observationRegistry(observationRegistry))
-					.sqsAsyncClient(BaseSqsIntegrationTest.createAsyncClient()).build();
+					.sqsAsyncClient(BaseSqsIntegrationTests.createAsyncClient()).build();
 		}
 
 		@Bean
