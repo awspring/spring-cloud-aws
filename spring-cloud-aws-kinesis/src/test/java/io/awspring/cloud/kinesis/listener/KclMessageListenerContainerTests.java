@@ -29,14 +29,20 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchAsyncClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbAsyncClient;
 import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
 import software.amazon.kinesis.coordinator.Scheduler;
+import software.amazon.kinesis.coordinator.SchedulerCoordinatorFactory;
 import software.amazon.kinesis.leases.Lease;
 import software.amazon.kinesis.leases.LeaseCoordinator;
 import software.amazon.kinesis.lifecycle.events.InitializationInput;
@@ -266,9 +272,113 @@ class KclMessageListenerContainerTests {
 		assertThat(container.isRunning()).isFalse();
 	}
 
+	@Test
+	void shardRecordProcessorsRunOnTheConfiguredThreadFactory() throws Exception {
+		List<Thread> created = new CopyOnWriteArrayList<>();
+		ThreadFactory threadFactory = runnable -> {
+			Thread thread = new Thread(runnable);
+			created.add(thread);
+			return thread;
+		};
+		KclMessageListenerContainer container = schedulerContainer(
+				KclContainerOptions.builder().threadFactory(threadFactory).build());
+
+		Thread processorThread = processorThread(createScheduler(container));
+
+		assertThat(created).containsExactly(processorThread);
+		assertThat(processorThread.getName()).isEqualTo("kcl-stream-processor-1");
+	}
+
+	@Test
+	void shardRecordProcessorsKeepTheKclDefaultExecutorWithoutThreadFactory() throws Exception {
+		Thread processorThread = processorThread(
+				createScheduler(schedulerContainer(KclContainerOptions.builder().build())));
+
+		assertThat(processorThread.getName()).startsWith("ShardRecordProcessor-");
+	}
+
+	@Test
+	void coordinatorConfigCustomizerOverridesTheThreadFactoryForShardRecordProcessors() throws Exception {
+		List<Thread> created = new CopyOnWriteArrayList<>();
+		ThreadFactory threadFactory = runnable -> {
+			Thread thread = new Thread(runnable);
+			created.add(thread);
+			return thread;
+		};
+		KclMessageListenerContainer container = schedulerContainer(KclContainerOptions.builder()
+				.threadFactory(threadFactory)
+				.coordinatorConfigCustomizer(config -> config.coordinatorFactory(new SchedulerCoordinatorFactory()))
+				.build());
+
+		Thread processorThread = processorThread(createScheduler(container));
+
+		assertThat(created).isEmpty();
+		assertThat(processorThread.getName()).startsWith("ShardRecordProcessor-");
+	}
+
+	@Test
+	void containerThreadsUseTheConfiguredThreadFactoryAndContainerNames() {
+		List<Thread> created = new CopyOnWriteArrayList<>();
+		ThreadFactory threadFactory = runnable -> {
+			Thread thread = new Thread(runnable);
+			created.add(thread);
+			return thread;
+		};
+		KclMessageListenerContainer container = container(
+				KclContainerOptions.builder().threadFactory(threadFactory).build());
+
+		Thread thread = ReflectionTestUtils.invokeMethod(container, "newThread", (Runnable) () -> {
+		}, "kcl-stream");
+
+		assertThat(created).containsExactly(thread);
+		assertThat(thread.getName()).isEqualTo("kcl-stream");
+	}
+
+	@Test
+	void containerThreadsAreDaemonPlatformThreadsWithoutThreadFactory() {
+		Thread thread = ReflectionTestUtils.invokeMethod(container(), "newThread", (Runnable) () -> {
+		}, "kcl-stream");
+
+		assertThat(thread.isDaemon()).isTrue();
+		assertThat(thread.getName()).isEqualTo("kcl-stream");
+	}
+
+	private static Scheduler createScheduler(KclMessageListenerContainer container) {
+		return ReflectionTestUtils.invokeMethod(container, "createScheduler");
+	}
+
+	private static Thread processorThread(Scheduler scheduler) throws Exception {
+		ExecutorService executor = scheduler.executorService();
+		try {
+			return executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+		}
+		finally {
+			executor.shutdownNow();
+		}
+	}
+
 	private KclMessageListenerContainer container() {
+		return container(KclContainerOptions.builder().build());
+	}
+
+	/**
+	 * A container whose clients carry a region, as the KCL {@link Scheduler} constructor requires. Building the
+	 * scheduler does not call AWS.
+	 */
+	private static KclMessageListenerContainer schedulerContainer(KclContainerOptions options) {
+		return new KclMessageListenerContainer(
+				KinesisAsyncClient.builder().region(Region.US_EAST_1)
+						.credentialsProvider(AnonymousCredentialsProvider.create()).build(),
+				DynamoDbAsyncClient.builder().region(Region.US_EAST_1)
+						.credentialsProvider(AnonymousCredentialsProvider.create()).build(),
+				CloudWatchAsyncClient.builder().region(Region.US_EAST_1)
+						.credentialsProvider(AnonymousCredentialsProvider.create()).build(),
+				"stream", "application", options);
+	}
+
+	private KclMessageListenerContainer container(KclContainerOptions options) {
 		return new KclMessageListenerContainer(mock(KinesisAsyncClient.class), mock(DynamoDbAsyncClient.class),
-				mock(CloudWatchAsyncClient.class), "stream", "application", KclContainerOptions.builder().build());
+				mock(CloudWatchAsyncClient.class), "stream", "application", options);
 	}
 
 }
