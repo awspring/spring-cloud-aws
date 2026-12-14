@@ -946,8 +946,8 @@ public void listen(S3EventNotification notification) {
 }
 ----
 
-S3 sends an `s3:TestEvent` message when you configure the notification.
-That message has no records, so the listener receives an `S3EventNotification` with an empty record list.
+When the SDK parses a message without a `Records` field, the listener receives an `S3EventNotification` with an empty record list.
+This includes the `s3:TestEvent` message that S3 sends when you configure the notification.
 
 ===== Specifying a MessageListenerContainerFactory
 A `MessageListenerContainerFactory` can be specified through the `factory` property.

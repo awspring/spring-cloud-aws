@@ -15,9 +15,11 @@
  */
 package io.awspring.cloud.sqs.support.resolver;
 
+import io.awspring.cloud.sqs.annotation.SnsNotificationMessage;
 import java.util.List;
 import org.springframework.core.MethodParameter;
 import org.springframework.messaging.Message;
+import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.handler.invocation.HandlerMethodArgumentResolver;
 import software.amazon.awssdk.eventnotifications.s3.model.S3EventNotification;
 
@@ -39,12 +41,16 @@ public class S3EventNotificationArgumentResolver implements HandlerMethodArgumen
 
 	@Override
 	public boolean supportsParameter(MethodParameter parameter) {
-		return S3EventNotification.class.isAssignableFrom(parameter.getParameterType());
+		return parameter.getParameterType() == S3EventNotification.class
+				&& !parameter.hasParameterAnnotation(Header.class)
+				&& !parameter.hasParameterAnnotation(SnsNotificationMessage.class);
 	}
 
 	@Override
 	public Object resolveArgument(MethodParameter parameter, Message<?> message) {
-		S3EventNotification notification = S3EventNotification.fromJson(message.getPayload().toString());
+		Object payload = message.getPayload();
+		S3EventNotification notification = payload instanceof S3EventNotification converted ? converted
+				: S3EventNotification.fromJson(payload.toString());
 		return notification.getRecords() != null ? notification : new S3EventNotification(List.of());
 	}
 

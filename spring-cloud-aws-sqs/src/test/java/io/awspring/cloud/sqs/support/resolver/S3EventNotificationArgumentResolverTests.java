@@ -17,9 +17,14 @@ package io.awspring.cloud.sqs.support.resolver;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.awspring.cloud.sqs.annotation.SnsNotificationMessage;
 import java.lang.reflect.Method;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.MethodParameter;
+import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.util.ReflectionUtils;
 import software.amazon.awssdk.eventnotifications.s3.model.S3EventNotification;
@@ -52,6 +57,21 @@ class S3EventNotificationArgumentResolverTests {
 	@Test
 	void shouldNotSupportOtherParameters() {
 		assertThat(resolver.supportsParameter(parameter("listenToString", String.class))).isFalse();
+		assertThat(resolver.supportsParameter(parameter("listenToSubtype", CustomNotification.class))).isFalse();
+	}
+
+	@Test
+	void shouldLeaveAnnotatedArgumentsToTheirResolvers() {
+		assertThat(resolver.supportsParameter(parameter("listenToHeader", S3EventNotification.class))).isFalse();
+		assertThat(resolver.supportsParameter(parameter("listenToSns", S3EventNotification.class))).isFalse();
+	}
+
+	@Test
+	void shouldReuseConvertedNotification() {
+		S3EventNotification notification = S3EventNotification.fromJson(OBJECT_CREATED_EVENT);
+		Object resolved = resolver.resolveArgument(parameter("listen", S3EventNotification.class),
+				MessageBuilder.withPayload(notification).build());
+		assertThat(resolved).isSameAs(notification);
 	}
 
 	@Test
@@ -68,10 +88,11 @@ class S3EventNotificationArgumentResolverTests {
 		});
 	}
 
-	@Test
-	void shouldResolveTestEventToEmptyRecords() {
+	@ParameterizedTest
+	@ValueSource(strings = { TEST_EVENT, "{}" })
+	void shouldResolveMissingRecordsToEmptyList(String body) {
 		Object resolved = resolver.resolveArgument(parameter("listen", S3EventNotification.class),
-				MessageBuilder.withPayload(TEST_EVENT).build());
+				MessageBuilder.withPayload(body).build());
 
 		assertThat(resolved).isInstanceOfSatisfying(S3EventNotification.class,
 				notification -> assertThat(notification.getRecords()).isEmpty());
@@ -83,6 +104,14 @@ class S3EventNotificationArgumentResolverTests {
 		return new MethodParameter(method, 0);
 	}
 
+	static class CustomNotification extends S3EventNotification {
+
+		CustomNotification() {
+			super(List.of());
+		}
+
+	}
+
 	@SuppressWarnings("unused")
 	static class Listener {
 
@@ -90,6 +119,15 @@ class S3EventNotificationArgumentResolverTests {
 		}
 
 		void listenToString(String message) {
+		}
+
+		void listenToSubtype(CustomNotification notification) {
+		}
+
+		void listenToHeader(@Header("notification") S3EventNotification notification) {
+		}
+
+		void listenToSns(@SnsNotificationMessage S3EventNotification notification) {
 		}
 
 	}
