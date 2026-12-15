@@ -184,6 +184,16 @@ The default batch messaging implementation provided by Spring Cloud AWS handles 
 
 The `BatchExecutionStrategy` interface controls how batches are executed and results are aggregated. You might want to provide a custom implementation when you need parallel processing of multiple batches to improve throughput, for example.
 
+`SizeAwareBatchExecutionStrategy` is an alternative that also splits by payload size. SNS rejects a batch request when the combined size of its messages, including message attributes, is above the `MaximumMessageSize` of the topic (256 KiB by default), so ten messages of 30 KiB each fail as one batch. This strategy starts a new request when the next message would pass the limit. When a request fails with an AWS SDK exception, the messages of that request are returned in `BatchResult.errors()` and the remaining requests are still sent, so check `BatchResult.hasErrors()`. To use it, declare it as a bean; pass the limit as the second constructor argument when the topic has a different `MaximumMessageSize`:
+
+[source,java]
+----
+@Bean
+BatchExecutionStrategy batchExecutionStrategy(SnsClient snsClient) {
+	return new SizeAwareBatchExecutionStrategy(snsClient);
+}
+----
+
 The `SnsMessageConverter` interface controls how Spring messages are converted to SNS batch request entries. Custom implementations are useful when you need custom serialization formats.
 
 
