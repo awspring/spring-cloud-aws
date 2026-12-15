@@ -20,6 +20,7 @@ import io.awspring.cloud.sqs.listener.acknowledgement.handler.AcknowledgementMod
 import io.awspring.cloud.sqs.listener.backpressure.BackPressureHandler;
 import io.awspring.cloud.sqs.listener.backpressure.BackPressureHandlerFactory;
 import io.awspring.cloud.sqs.support.converter.MessagingMessageConverter;
+import io.awspring.cloud.sqs.support.filter.MessageFilter;
 import io.micrometer.observation.ObservationConvention;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
@@ -188,6 +189,12 @@ public interface ContainerOptions<O extends ContainerOptions<O, B>, B extends Co
 	 * @return the observation convention.
 	 */
 	ObservationConvention<?> getObservationConvention();
+
+	/**
+	 * Return the {@link MessageFilter} for this container.
+	 * @return the message filter.
+	 */
+	MessageFilter<?> getMessageFilter();
 
 	/**
 	 * Configure a {@link ConfigurableContainerComponent} with this options. Internal use mostly.
