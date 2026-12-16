@@ -29,6 +29,7 @@ import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
  * @param <T> the {@link Message} payload type.
  *
  * @author Tomaz Fernandes
+ * @author kubistar
  * @since 3.0
  */
 @SuppressWarnings("unchecked")
@@ -37,6 +38,16 @@ public class AsyncMessagingMessageListenerAdapter<T> extends AbstractMethodInvok
 
 	public AsyncMessagingMessageListenerAdapter(InvocableHandlerMethod handlerMethod) {
 		super(handlerMethod);
+	}
+
+	/**
+	 * Create an instance that delegates to the provided {@link CompositeInvocableHandler}. All handlers of the
+	 * composite are expected to return a {@link CompletableFuture}.
+	 * @param compositeInvocableHandler the composite of invocable handlers.
+	 * @since 4.3
+	 */
+	public AsyncMessagingMessageListenerAdapter(CompositeInvocableHandler compositeInvocableHandler) {
+		super(compositeInvocableHandler);
 	}
 
 	@Override
