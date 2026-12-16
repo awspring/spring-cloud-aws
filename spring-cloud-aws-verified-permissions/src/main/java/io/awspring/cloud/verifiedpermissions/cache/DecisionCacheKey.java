@@ -162,8 +162,6 @@ public final class DecisionCacheKey {
 			out.append('n');
 		}
 		else if (value instanceof SdkAutoConstructList<?> || value instanceof SdkAutoConstructMap<?, ?>) {
-			// the SDK fills unset list and map members with these placeholders; an unset member must not encode
-			// like an explicitly empty one, or an empty Cedar set and an empty Cedar record would share a key
 			out.append('n');
 		}
 		else if (value instanceof SdkPojo pojo) {

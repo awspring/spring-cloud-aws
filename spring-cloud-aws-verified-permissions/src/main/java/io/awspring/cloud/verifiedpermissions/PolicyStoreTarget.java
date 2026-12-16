@@ -15,7 +15,6 @@
  */
 package io.awspring.cloud.verifiedpermissions;
 
-import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
@@ -25,23 +24,20 @@ import org.springframework.util.StringUtils;
  *
  * @param policyStoreId policy store id or alias
  * @param namespace Cedar namespace, if any
- * @param tokenManagedEntityTypes entity types supplied by the selected identity source
  * @param cachePartition application-controlled cache partition or policy epoch
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace, Set<String> tokenManagedEntityTypes,
-		String cachePartition) {
+public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace, String cachePartition) {
 
 	public PolicyStoreTarget {
 		Assert.hasText(policyStoreId, "policyStoreId must not be empty");
 		namespace = StringUtils.hasText(namespace) ? namespace : null;
-		tokenManagedEntityTypes = Set.copyOf(tokenManagedEntityTypes);
 		Assert.hasText(cachePartition, "cachePartition must not be empty");
 	}
 
 	public PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
-		this(policyStoreId, namespace, Set.of(), policyStoreId);
+		this(policyStoreId, namespace, policyStoreId);
 	}
 
 	/**

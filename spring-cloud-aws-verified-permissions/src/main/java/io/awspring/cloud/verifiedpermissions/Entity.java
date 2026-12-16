@@ -57,7 +57,6 @@ public record Entity(EntityRef ref, Map<String, @Nullable Object> attributes, Se
 
 	@Override
 	public String toString() {
-		// attribute values are deliberately left out: they may contain personal data
 		return "Entity[" + ref + ", attributes=" + attributes.keySet() + ", parents=" + parents + "]";
 	}
 }

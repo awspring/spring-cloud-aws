@@ -211,8 +211,6 @@ final class RequestAssembler {
 			owned.forEach((key, ref) -> futures.get(key).complete(Optional.ofNullable(loaded.get(ref))));
 		}
 		catch (Throwable ex) {
-			// Throwable, not RuntimeException: an undeclared checked exception from a loader must not leave pending
-			// futures that later callers in the same request would wait on forever
 			owned.forEach((key, ref) -> {
 				CompletableFuture<Optional<Entity>> future = futures.get(key);
 				future.completeExceptionally(ex);
@@ -272,7 +270,6 @@ final class RequestAssembler {
 		for (ContextProvider provider : contextProviders) {
 			ContextContribution contribution = provider.context(source);
 			for (Map.Entry<String, @Nullable Object> entry : contribution.values().entrySet()) {
-				validateKey(entry.getKey());
 				if (!protectedKeys.contains(entry.getKey())) {
 					putOrRemove(result, entry.getKey(), entry.getValue());
 				}
@@ -280,7 +277,6 @@ final class RequestAssembler {
 			protectedKeys.addAll(contribution.protectedKeys());
 		}
 		for (Map.Entry<String, ?> entry : annotationContext.entrySet()) {
-			validateKey(entry.getKey());
 			if (protectedKeys.contains(entry.getKey())) {
 				throw new IllegalArgumentException("Authorization context key '" + entry.getKey() + "' is protected");
 			}
@@ -292,12 +288,6 @@ final class RequestAssembler {
 	public AuthorizationRequest request(PrincipalSource principal, String action, @Nullable String actionType,
 			Resource resource, Map<String, @Nullable Object> context) {
 		return new AuthorizationRequest(principal, action, resource.ref(), context, resource.entities(), actionType);
-	}
-
-	private static void validateKey(String key) {
-		if (key == null || key.isBlank()) {
-			throw new IllegalArgumentException("Authorization context keys must be nonblank Strings");
-		}
 	}
 
 	private static void putOrRemove(Map<String, @Nullable Object> target, String key, @Nullable Object value) {

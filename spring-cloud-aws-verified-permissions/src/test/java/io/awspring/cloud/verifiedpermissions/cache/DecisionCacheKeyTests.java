@@ -152,9 +152,9 @@ class DecisionCacheKeyTests {
 		AuthorizationRequest request = AuthorizationRequest.of(PRINCIPAL, "View", PHOTO);
 		DecisionCacheKey base = DecisionCacheKey.of(TARGET, request, FACTORY);
 
-		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", null, Set.of(), "other"), request, FACTORY))
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", null, "other"), request, FACTORY))
 				.isNotEqualTo(base);
-		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("other", null, Set.of(), "store"), request, FACTORY))
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("other", null, "store"), request, FACTORY))
 				.isNotEqualTo(base);
 		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", "App"), request, FACTORY)).isNotEqualTo(base);
 	}

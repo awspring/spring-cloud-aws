@@ -27,12 +27,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
-import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 
 /**
  * Batch-first {@link EntityGraphResolver} that follows related entities up to a maximum depth. The depth of a call
@@ -48,12 +46,26 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 
 	private final int maxDepth;
 
-	private final VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
+	private final VerifiedPermissionsRequestFactory requestFactory;
 
 	public DefaultEntityGraphResolver(List<EntityLoader> loaders, int maxDepth) {
+		this(loaders, maxDepth, new VerifiedPermissionsRequestFactory());
+	}
+
+	/**
+	 * Creates a resolver that detects conflicting entity definitions with the given request factory, so attribute
+	 * values are compared the same way they are sent.
+	 * @param loaders the entity loaders, in order
+	 * @param maxDepth the default traversal depth
+	 * @param requestFactory the request factory that converts attribute values
+	 */
+	public DefaultEntityGraphResolver(List<EntityLoader> loaders, int maxDepth,
+			VerifiedPermissionsRequestFactory requestFactory) {
+		Assert.notNull(requestFactory, "requestFactory must not be null");
 		this.loaders = List.copyOf(loaders);
 		Assert.isTrue(maxDepth >= 0, "maxDepth must not be negative");
 		this.maxDepth = maxDepth;
+		this.requestFactory = requestFactory;
 	}
 
 	@Override
@@ -103,7 +115,7 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 					throw new IllegalStateException("EntityLoader returned unexpected entity " + ref);
 				}
 				loaded.merge(context.target().qualify(ref), entity,
-						(first, second) -> mergeEntity(context.target(), first, second));
+						(first, second) -> requestFactory.mergeEntities(context.target(), first, second));
 			});
 			for (EntityRef ref : supported) {
 				if (!result.containsKey(ref)) {
@@ -185,15 +197,6 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 		refs.putIfAbsent(target.qualify(ref), ref);
 	}
 
-	private static EntityRef canonicalLoaderRef(PolicyStoreTarget target, EntityRef ref) {
-		String namespace = target.namespace();
-		String prefix = namespace == null ? null : namespace + "::";
-		if (prefix != null && ref.type().startsWith(prefix)) {
-			return new EntityRef(ref.type().substring(prefix.length()), ref.id());
-		}
-		return ref;
-	}
-
 	private static void enter(Object container, String path, IdentityHashMap<Object, String> active) {
 		String firstPath = active.get(container);
 		if (firstPath != null) {
@@ -204,54 +207,10 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 	}
 
 	private void merge(Map<EntityRef, Entity> entities, PolicyStoreTarget target, Entity entity) {
-		entities.merge(target.qualify(entity.ref()), entity, (first, second) -> mergeEntity(target, first, second));
-	}
-
-	private Entity mergeEntity(PolicyStoreTarget target, Entity first, Entity second) {
-		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(first.attributes());
-		for (Map.Entry<String, @Nullable Object> entry : second.attributes().entrySet()) {
-			String path = "entity " + first.ref() + "." + entry.getKey();
-			if (attributes.containsKey(entry.getKey())
-					&& !equivalent(target, attributes.get(entry.getKey()), entry.getValue(), path)) {
-				throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref() + ": attribute "
-						+ entry.getKey() + " has different values");
-			}
-			attributes.putIfAbsent(entry.getKey(), entry.getValue());
-		}
-		Map<EntityRef, EntityRef> parents = new LinkedHashMap<>();
-		first.parents().forEach(parent -> parents.putIfAbsent(target.qualify(parent), parent));
-		second.parents().forEach(parent -> parents.putIfAbsent(target.qualify(parent), parent));
-		return new Entity(first.ref(), attributes, new LinkedHashSet<>(parents.values()));
-	}
-
-	private boolean equivalent(PolicyStoreTarget target, @Nullable Object first, @Nullable Object second, String path) {
-		return Objects.equals(canonical(requestFactory.attributeValue(target, first, path)),
-				canonical(requestFactory.attributeValue(target, second, path)));
-	}
-
-	@Nullable
-	private static CanonicalValue canonical(@Nullable AttributeValue value) {
-		if (value == null) {
-			return null;
-		}
-		Object canonical = switch (value.type()) {
-		case ENTITY_IDENTIFIER ->
-			new EntityRef(value.entityIdentifier().entityType(), value.entityIdentifier().entityId());
-		case SET -> value.set().stream().map(DefaultEntityGraphResolver::canonical)
-				.collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
-		case RECORD -> {
-			Map<String, CanonicalValue> record = new LinkedHashMap<>();
-			value.record().forEach((key, element) -> record.put(key, canonical(element)));
-			yield record;
-		}
-		default -> value;
-		};
-		return new CanonicalValue(value.type().toString(), canonical);
+		entities.merge(target.qualify(entity.ref()), entity,
+				(first, second) -> requestFactory.mergeEntities(target, first, second));
 	}
 
 	private record LoaderSelection(EntityLoader loader, EntityRef ref) {
-	}
-
-	private record CanonicalValue(String type, Object value) {
 	}
 }

@@ -110,18 +110,8 @@ final class AvpExpressionEvaluator {
 		Map<String, @Nullable Object> cedarContext = new LinkedHashMap<>();
 		if (attributes.context() != null) {
 			Object value = attributes.context().getValue(context);
-			if (value instanceof Map<?, ?> map) {
-				map.forEach((key, element) -> {
-					if (!(key instanceof String text) || text.isBlank()) {
-						throw new IllegalArgumentException(
-								"context expression keys must be nonblank Strings, got " + key);
-					}
-					cedarContext.put(text, element);
-				});
-			}
-			else if (value != null) {
-				throw new IllegalArgumentException("context expression '" + attributes.context().getExpressionString()
-						+ "' must evaluate to a Map, got " + value.getClass().getName());
+			if (value != null) {
+				cedarContext = toContext(attributes.context(), value);
 			}
 		}
 		return new Target(attributes.action(), resource, cedarContext, attributes.tokenMode(), null);
@@ -152,14 +142,26 @@ final class AvpExpressionEvaluator {
 		}
 		EvaluationContext context = filterContext(authentication, invocation, filterObject);
 		Object value = attributes.context().getValue(context);
-		if (!(value instanceof Map<?, ?> map)) {
+		if (value == null) {
 			throw new IllegalArgumentException(
 					"context expression '" + attributes.context().getExpressionString() + "' must evaluate to a Map");
 		}
+		return toContext(attributes.context(), value);
+	}
+
+	/**
+	 * Copies the value of a {@code context} expression into a Cedar context, checking that it is a Map with String
+	 * keys.
+	 */
+	private static Map<String, @Nullable Object> toContext(Expression expression, Object value) {
+		if (!(value instanceof Map<?, ?> map)) {
+			throw new IllegalArgumentException("context expression '" + expression.getExpressionString()
+					+ "' must evaluate to a Map, got " + value.getClass().getName());
+		}
 		Map<String, @Nullable Object> result = new LinkedHashMap<>();
 		map.forEach((key, element) -> {
-			if (!(key instanceof String text) || text.isBlank()) {
-				throw new IllegalArgumentException("context expression keys must be nonblank Strings, got " + key);
+			if (!(key instanceof String text)) {
+				throw new IllegalArgumentException("context expression keys must be Strings, got " + key);
 			}
 			result.put(text, element);
 		});

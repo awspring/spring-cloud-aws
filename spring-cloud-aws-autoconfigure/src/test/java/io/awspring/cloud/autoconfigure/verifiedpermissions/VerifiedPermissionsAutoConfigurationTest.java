@@ -224,16 +224,6 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void identicalPrincipalAndGroupTypesAreDeduplicated() {
-		contextRunner
-				.withPropertyValues("spring.cloud.aws.verified-permissions.principal-entity-type:Identity",
-						"spring.cloud.aws.verified-permissions.group-entity-type:Identity")
-				.run(context -> assertThat(
-						context.getBean(PolicyStoreResolver.class).resolve(null).tokenManagedEntityTypes())
-						.containsExactly("Identity"));
-	}
-
-	@Test
 	void usesCustomEndpoint() {
 		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.endpoint:http://localhost:8090")
 				.run(context -> {
@@ -253,21 +243,6 @@ class VerifiedPermissionsAutoConfigurationTest {
 					ConfiguredAwsClient client = new ConfiguredAwsClient(
 							context.getBean(VerifiedPermissionsClient.class));
 					assertThat(client.getEndpoint()).isEqualTo(URI.create("http://customized:4566"));
-				});
-	}
-
-	@Test
-	void tokenModeRejectsPrincipalEntities() {
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.token-mode:access-token")
-				.run(context -> {
-					VerifiedPermissionsRequestFactory factory = context
-							.getBean(VerifiedPermissionsRequestFactory.class);
-					AuthorizationRequest request = new AuthorizationRequest(PrincipalSource.accessToken("jwt"),
-							"ViewPhoto", new EntityRef("Photo", "1"), Map.of(),
-							List.of(Entity.of(new EntityRef("User", "bob"))));
-					PolicyStoreTarget target = context.getBean(PolicyStoreResolver.class).resolve(null);
-					assertThatThrownBy(() -> factory.isAuthorizedWithToken(target, request))
-							.isInstanceOf(IllegalStateException.class);
 				});
 	}
 

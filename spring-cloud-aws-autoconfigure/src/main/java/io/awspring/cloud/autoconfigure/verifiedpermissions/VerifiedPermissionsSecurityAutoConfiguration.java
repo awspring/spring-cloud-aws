@@ -29,8 +29,6 @@ import io.awspring.cloud.verifiedpermissions.security.PrincipalEntityContributor
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
-import java.util.LinkedHashSet;
-import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -107,9 +105,7 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 					VerifiedPermissionsProperties.PREFIX + ".policy-store-id", policyStoreId,
 					"A policy store id must be provided, or a PolicyStoreResolver bean declared");
 		}
-		return call -> new PolicyStoreTarget(policyStoreId, properties.getNamespace(),
-				new LinkedHashSet<>(List.of(properties.getPrincipalEntityType(), properties.getGroupEntityType())),
-				policyStoreId);
+		return call -> new PolicyStoreTarget(policyStoreId, properties.getNamespace());
 	}
 
 	@Bean

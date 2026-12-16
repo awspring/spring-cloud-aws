@@ -95,6 +95,33 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void unqualifyRemovesOnlyTheTargetNamespace() {
+		assertThat(target.unqualify(new EntityRef("PhotoFlash::Photo", "1"))).isEqualTo(new EntityRef("Photo", "1"));
+		assertThat(target.unqualify(new EntityRef("Other::Photo", "1"))).isEqualTo(new EntityRef("Other::Photo", "1"));
+		assertThat(target.unqualify(new EntityRef("Photo", "1"))).isEqualTo(new EntityRef("Photo", "1"));
+		assertThat(new PolicyStoreTarget("ps", null).unqualify(new EntityRef("PhotoFlash::Photo", "1")))
+				.isEqualTo(new EntityRef("PhotoFlash::Photo", "1"));
+	}
+
+	@Test
+	void mergesTwoDefinitionsOfTheSameEntity() {
+		Entity first = new Entity(new EntityRef("Photo", "42"), Map.of("owner", "alice", "size", 7),
+				Set.of(EntityRef.of("Album", "a1")));
+		Entity second = new Entity(new EntityRef("PhotoFlash::Photo", "42"), Map.of("size", 7L, "tag", "cat"),
+				Set.of(EntityRef.of("PhotoFlash::Album", "a1"), EntityRef.of("Album", "a2")));
+
+		Entity merged = factory.mergeEntities(target, first, second);
+
+		assertThat(merged.ref()).isEqualTo(first.ref());
+		assertThat(merged.attributes()).containsOnly(Map.entry("owner", "alice"), Map.entry("size", 7),
+				Map.entry("tag", "cat"));
+		assertThat(merged.parents()).containsExactly(EntityRef.of("Album", "a1"), EntityRef.of("Album", "a2"));
+		assertThatThrownBy(() -> factory.mergeEntities(target, first, Entity.of(first.ref(), Map.of("owner", "bob"))))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Conflicting definitions for entity Photo::\"42\": attribute owner has different values");
+	}
+
+	@Test
 	void convertsJavaValuesToCedarValues() {
 		Map<String, Object> nested = new LinkedHashMap<>();
 		nested.put("level", 3);
@@ -179,14 +206,12 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void rejectsPrincipalEntitiesInTokenRequests() {
-		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash",
-				Set.of("User", "Role"), "photos");
+	void sendsEntitiesOfIdentitySourceTypesInTokenRequestsAsGiven() {
 		AuthorizationRequest request = new AuthorizationRequest(PrincipalSource.identityToken("jwt"), "ViewPhoto",
 				new EntityRef("Photo", "42"), Map.of(), List.of(Entity.of(new EntityRef("User", "bob"))));
 
-		assertThatThrownBy(() -> factory.isAuthorizedWithToken(tokenTarget, request))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("User::\"bob\"");
+		assertThat(factory.isAuthorizedWithToken(target, request).entities().entityList())
+				.extracting(EntityItem::identifier).containsExactly(id("PhotoFlash::User", "bob"));
 	}
 
 	@Test
@@ -300,8 +325,7 @@ class VerifiedPermissionsRequestFactoryTests {
 
 	@Test
 	void tokenBatchesIncludeItemEntitiesForChunk() {
-		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash",
-				Set.of("User", "Role"), "photos");
+		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash", "photos");
 		List<BatchAuthorizationRequest.Item> items = List.of(
 				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"), Map.of(),
 						List.of(Entity.of(new EntityRef("Album", "a1")))),
@@ -392,11 +416,17 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void rejectsUnsafeRecordKeysAndDecimals() {
+	void rejectsValuesThatCannotBeConverted() {
 		assertThatThrownBy(() -> attributeValue(Map.of(1, "number"))).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("nonblank Strings");
+				.hasMessage("attribute keys must be Strings, got 1");
 		assertThatThrownBy(() -> attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("finite");
+	}
+
+	@Test
+	void sendsBlankRecordKeysAsGiven() {
+		assertThat(attributeValue(Map.of(" ", "blank")))
+				.isEqualTo(AttributeValue.fromRecord(Map.of(" ", AttributeValue.fromString("blank"))));
 	}
 
 	@Test
@@ -413,33 +443,20 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void rejectsDecimalsCedarCannotRepresent() {
-		assertThatThrownBy(() -> attributeValue(new BigDecimal("1.23456"))).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("at most 4 fraction digits");
-		assertThatThrownBy(() -> attributeValue(new BigDecimal("922337203685477.5808")))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the Cedar decimal range");
-		assertThatThrownBy(() -> attributeValue(1e20)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("outside the Cedar decimal range");
+	void leavesDecimalLimitsToVerifiedPermissions() {
+		assertThat(attributeValue(new BigDecimal("1.23456"))).isEqualTo(AttributeValue.fromDecimal("1.23456"));
+		assertThat(attributeValue(new BigDecimal("922337203685477.5808")))
+				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5808"));
+		assertThat(attributeValue(1e20)).isEqualTo(AttributeValue.fromDecimal("100000000000000000000.0"));
 	}
 
 	@Test
-	void rejectsTokenContextKeyNextToAnAccessToken() {
+	void sendsTokenContextKeyAsGiven() {
 		AuthorizationRequest request = new AuthorizationRequest(PrincipalSource.accessToken("header.payload.sig"),
-				"ViewPhoto", new EntityRef("Photo", "1"), Map.of("token", Map.of("scope", "admin")), List.of());
+				"ViewPhoto", new EntityRef("Photo", "1"), Map.of("token", "own value"), List.of());
 
-		assertThatThrownBy(() -> factory.isAuthorizedWithToken(target, request))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("'token' is reserved");
-		assertThatThrownBy(() -> factory.batchIsAuthorizedWithToken(target,
-				new BatchAuthorizationRequest(PrincipalSource.accessToken("header.payload.sig"),
-						List.of(new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"),
-								Map.of("token", "forged"), List.of())),
-						List.of())))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("'token' is reserved");
-		assertThat(factory
-				.isAuthorizedWithToken(target,
-						new AuthorizationRequest(PrincipalSource.identityToken("header.payload.sig"), "ViewPhoto",
-								new EntityRef("Photo", "1"), Map.of("token", "allowed with an ID token"), List.of()))
-				.context().contextMap()).containsKey("token");
+		assertThat(factory.isAuthorizedWithToken(target, request).context().contextMap()).containsEntry("token",
+				AttributeValue.fromString("own value"));
 	}
 
 	private AttributeValue attributeValue(Object value) {

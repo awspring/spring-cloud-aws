@@ -217,6 +217,29 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void contextExpressionsMustEvaluateToAMapWithStringKeys() {
+		service.viewWithContext("1", null);
+		assertThat(policies.requests.get(0).context()).isEmpty();
+		assertThatThrownBy(() -> service.viewWithContext("1", "tenant")).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("context expression '#context' must evaluate to a Map, got java.lang.String");
+		assertThatThrownBy(() -> service.viewWithContext("1", Map.of(1, "number")))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("context expression keys must be Strings, got 1");
+
+		List<Photo> photos = List.of(new Photo("1", "alice"));
+		assertThat(service.albumWithContext(photos, Map.of("tenant", "a"))).containsExactly(photos.get(0));
+		assertThat(policies.batchRequests.get(0).items().get(0).context()).containsEntry("tenant", "a");
+		assertThatThrownBy(() -> service.albumWithContext(photos, null)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("context expression '#context' must evaluate to a Map");
+		assertThatThrownBy(() -> service.albumWithContext(photos, "tenant"))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("context expression '#context' must evaluate to a Map, got java.lang.String");
+		assertThatThrownBy(() -> service.albumWithContext(photos, Map.of(2, "number")))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("context expression keys must be Strings, got 2");
+	}
+
+	@Test
 	void preAuthorizeQueryUsesAuthenticatedPrincipalActionResourceContextAndEntities() {
 		assertThat(service.viewWithQuery("1")).isEqualTo("viewed 1");
 
@@ -759,6 +782,15 @@ class AvpMethodSecurityTests {
 
 		@AvpPostFilter(action = "ViewPhoto", maxDepth = 0)
 		public List<Photo> albumShallow(List<Photo> photos) {
+			return photos;
+		}
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id", context = "#context")
+		public void viewWithContext(String id, Object context) {
+		}
+
+		@AvpPostFilter(action = "ViewPhoto", context = "#context")
+		public List<Photo> albumWithContext(List<Photo> photos, Object context) {
 			return photos;
 		}
 	}

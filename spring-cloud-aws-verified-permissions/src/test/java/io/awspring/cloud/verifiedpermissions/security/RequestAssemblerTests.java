@@ -24,6 +24,7 @@ import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoadContext;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.TestingAuthenticationToken;
@@ -295,14 +297,14 @@ class RequestAssemblerTests {
 			@Override
 			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
 				requests.add(refs);
-				Map<EntityRef, Entity> result = new java.util.LinkedHashMap<>();
+				Map<EntityRef, Entity> result = new LinkedHashMap<>();
 				refs.forEach(ref -> result.put(ref, Entity.of(ref)));
 				return result;
 			}
 		};
 	}
 
-	private static EntityLoader loader(java.util.function.Function<EntityLoadContext, Map<String, Object>> body) {
+	private static EntityLoader loader(Function<EntityLoadContext, Map<String, Object>> body) {
 		return new EntityLoader() {
 			@Override
 			public boolean supports(EntityRef ref) {
@@ -312,7 +314,7 @@ class RequestAssemblerTests {
 			@Override
 			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
 				Map<String, Object> attributes = body.apply(context);
-				Map<EntityRef, Entity> result = new java.util.LinkedHashMap<>();
+				Map<EntityRef, Entity> result = new LinkedHashMap<>();
 				refs.forEach(ref -> result.put(ref, new Entity(ref, attributes, Set.of())));
 				return result;
 			}

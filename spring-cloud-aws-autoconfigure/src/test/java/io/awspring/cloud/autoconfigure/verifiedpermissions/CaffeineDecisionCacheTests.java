@@ -25,7 +25,6 @@ import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCacheKey;
 import java.time.Duration;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
@@ -87,7 +86,7 @@ class CaffeineDecisionCacheTests {
 	}
 
 	private static DecisionCacheKey key(String partition, String photoId) {
-		return DecisionCacheKey.of(new PolicyStoreTarget("store", null, Set.of(), partition), AuthorizationRequest
+		return DecisionCacheKey.of(new PolicyStoreTarget("store", null, partition), AuthorizationRequest
 				.of(PrincipalSource.entity(EntityRef.of("User", "alice")), "ViewPhoto", EntityRef.of("Photo", photoId)),
 				new VerifiedPermissionsRequestFactory());
 	}

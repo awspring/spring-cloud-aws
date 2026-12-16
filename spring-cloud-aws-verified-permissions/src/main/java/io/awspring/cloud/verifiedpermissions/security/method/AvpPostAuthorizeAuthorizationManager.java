@@ -15,6 +15,8 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
+import io.awspring.cloud.verifiedpermissions.EntityRef;
+import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
@@ -80,9 +82,10 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 					target.tokenMode());
 		}
 		if (target.resource() == null) {
-			return denyNullResource ? io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult.denied(
-					target.action(), io.awspring.cloud.verifiedpermissions.EntityRef.of("Unknown", "null"),
-					"post-authorization resource is null") : null;
+			return denyNullResource
+					? AvpAuthorizationResult.denied(target.action(), EntityRef.of("Unknown", "null"),
+							"post-authorization resource is null")
+					: null;
 		}
 		return authorizer.get().authorize(authentication.get(),
 				evaluator.query(attributes, target, target.resource(), result.getResult()),

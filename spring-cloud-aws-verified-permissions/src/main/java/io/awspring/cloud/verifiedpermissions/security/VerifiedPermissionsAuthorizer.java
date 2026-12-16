@@ -47,10 +47,10 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
@@ -63,6 +63,8 @@ import org.springframework.util.Assert;
  * @since 4.3.0
  */
 public class VerifiedPermissionsAuthorizer {
+
+	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
 
 	private final VerifiedPermissionsOperations operations;
 	private final RequestAssembler assembler;
@@ -164,23 +166,7 @@ public class VerifiedPermissionsAuthorizer {
 	 */
 	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, AuthorizationQuery query,
 			@Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return requestStateStore.within(() -> authorizeWithin(authentication, query, invocation, override));
-	}
-
-	private AvpAuthorizationResult authorizeWithin(@Nullable Authentication authentication, AuthorizationQuery query,
-			@Nullable MethodInvocation invocation, TokenModeOverride override) {
-		Pending pending = pending(authentication, query, invocation, override);
-		RequestAuthorizationState state = requestDeduplicationEnabled ? requestStateStore.current()
-				: new RequestAuthorizationState();
-		Prepared prepared = prepare(authentication, pending, state, requestStateStore.currentRequest(), new HashMap<>(),
-				invocation, override);
-		if (prepared.localResult() != null) {
-			return prepared.localResult();
-		}
-		AuthorizationRequest request = prepared.request();
-		AuthorizationOutcome outcome = cached(prepared.key(), authentication, prepared.principal(),
-				() -> operations.authorize(prepared.target(), request), state);
-		return AvpAuthorizationResult.of(query.action(), prepared.resource().ref(), outcome);
+		return authorizeBatch(authentication, List.of(query), invocation, override, true).get(0);
 	}
 
 	public boolean isAuthorized(String action, Object resource) {
@@ -197,11 +183,11 @@ public class VerifiedPermissionsAuthorizer {
 
 	public Set<String> allowedActions(@Nullable Authentication authentication, Object resource,
 			Collection<String> actions) {
-		// one snapshot for building the queries and for reading the results, so result i always belongs to action i
 		List<String> snapshot = new ArrayList<>(actions);
 		List<AuthorizationQuery> queries = snapshot.stream()
 				.map(action -> new AuthorizationQuery(action, resource, Map.of(), null)).toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, null, TokenModeOverride.DEFAULT);
+		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, null, TokenModeOverride.DEFAULT,
+				false);
 		Set<String> allowed = new LinkedHashSet<>();
 		for (int i = 0; i < snapshot.size(); i++) {
 			if (results.get(i).isGranted()) {
@@ -223,11 +209,10 @@ public class VerifiedPermissionsAuthorizer {
 	public <T> List<T> filterAllowed(@Nullable Authentication authentication, Collection<? extends T> resources,
 			String action, Function<? super T, Map<String, ?>> context, @Nullable MethodInvocation invocation,
 			TokenModeOverride override) {
-		// one snapshot for building the queries and for reading the results, so result i always belongs to element i
 		List<T> snapshot = new ArrayList<>(resources);
 		List<AuthorizationQuery> queries = snapshot.stream()
 				.map(resource -> new AuthorizationQuery(action, resource, context.apply(resource), resource)).toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, invocation, override);
+		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, invocation, override, false);
 		List<T> allowed = new ArrayList<>();
 		for (int i = 0; i < snapshot.size(); i++) {
 			if (results.get(i).isGranted()) {
@@ -243,11 +228,18 @@ public class VerifiedPermissionsAuthorizer {
 	 */
 	public List<AvpAuthorizationResult> authorizeAll(@Nullable Authentication authentication,
 			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return authorizeBatch(authentication, queries, invocation, override);
+		return authorizeBatch(authentication, queries, invocation, override, false);
 	}
 
+	/**
+	 * Authorizes the queries, deduplicating decisions within the request and across requests through the decision
+	 * cache.
+	 * @param single whether this is a single {@code authorize} call, which is sent as {@code IsAuthorized} instead of a
+	 *     batch of one
+	 */
 	private List<AvpAuthorizationResult> authorizeBatch(@Nullable Authentication authentication,
-			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
+			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override,
+			boolean single) {
 		return requestStateStore.within(() -> {
 			RequestAuthorizationState state = requestDeduplicationEnabled ? requestStateStore.current()
 					: new RequestAuthorizationState();
@@ -304,13 +296,9 @@ public class VerifiedPermissionsAuthorizer {
 						}
 					}
 					if (!owned.isEmpty()) {
-						List<BatchAuthorizationRequest.Item> requestItems = owned.stream()
-								.map(decision -> new BatchAuthorizationRequest.Item(decision.item().query().action(),
-										decision.item().resource().ref(), decision.item().context(),
-										decision.item().resource().entities(), decision.item().query().actionType()))
-								.toList();
-						List<AuthorizationOutcome> outcomes = operations.authorizeAll(entry.getKey().target(),
-								new BatchAuthorizationRequest(entry.getKey().principal(), requestItems, List.of()));
+						List<AuthorizationOutcome> outcomes = single
+								? List.of(operations.authorize(entry.getKey().target(), owned.get(0).item().request()))
+								: operations.authorizeAll(entry.getKey().target(), batch(entry.getKey(), owned));
 						if (outcomes.size() != owned.size()) {
 							throw new IllegalStateException("Verified Permissions returned " + outcomes.size()
 									+ " outcomes for " + owned.size() + " authorization items");
@@ -400,37 +388,13 @@ public class VerifiedPermissionsAuthorizer {
 				null);
 	}
 
-	private AuthorizationOutcome cached(DecisionCacheKey key, @Nullable Authentication authentication,
-			PrincipalSource principal, Supplier<AuthorizationOutcome> invocation, RequestAuthorizationState state) {
-		AuthorizationOutcome cached = decisionCache.get(key);
-		if (cached != null) {
-			return cached;
-		}
-		CompletableFuture<AuthorizationOutcome> created = new CompletableFuture<>();
-		CompletableFuture<AuthorizationOutcome> existing = state.decisions().putIfAbsent(key, created);
-		if (existing != null) {
-			return decisionOwnership.join(key, existing);
-		}
-		decisionOwnership.acquire(created);
-		try {
-			AuthorizationOutcome outcome = invocation.get();
-			Duration ttl = ttl(authentication, principal);
-			if (outcome.errors().isEmpty() && ttl != null) {
-				decisionCache.put(key, outcome, ttl);
-			}
-			created.complete(outcome);
-			return outcome;
-		}
-		catch (Throwable ex) {
-			// Throwable, not RuntimeException: an undeclared checked exception (Kotlin, sneaky throws) must not leave
-			// a pending future that later callers in the same request would wait on forever
-			created.completeExceptionally(ex);
-			state.decisions().remove(key, created);
-			throw ex;
-		}
-		finally {
-			decisionOwnership.release(created);
-		}
+	private static BatchAuthorizationRequest batch(GroupKey group, List<OwnedDecision> owned) {
+		List<BatchAuthorizationRequest.Item> items = owned.stream()
+				.map(decision -> new BatchAuthorizationRequest.Item(decision.item().query().action(),
+						decision.item().resource().ref(), decision.item().context(),
+						decision.item().resource().entities(), decision.item().query().actionType()))
+				.toList();
+		return new BatchAuthorizationRequest(group.principal(), items, List.of());
 	}
 
 	private static final class DecisionOwnership {
@@ -555,7 +519,6 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	private static boolean isUnauthenticated(@Nullable Authentication authentication) {
-		return authentication == null || !authentication.isAuthenticated()
-				|| authentication instanceof AnonymousAuthenticationToken;
+		return !TRUST_RESOLVER.isAuthenticated(authentication);
 	}
 }

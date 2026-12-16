@@ -231,7 +231,7 @@ If an entity graph contains the same entity identifier more than once with diffe
 Supported attribute types:
 
 - `String`, `boolean` and integral numbers;
-- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Cedar decimals have at most four fraction digits and range from `-922337203685477.5808` to `922337203685477.5807`. A `double` or `float` is rounded half even to four fraction digits, so `0.1 + 0.2` is sent as `0.3`. A `BigDecimal` is exact, so trailing zeros are removed and one that still has more than four fraction digits fails locally with `IllegalArgumentException` instead of being rounded. Values out of range also fail locally;
+- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. A `double` or `float` is rounded half even to four fraction digits, so `0.1 + 0.2` is sent as `0.3`. A `BigDecimal` is sent exactly, without trailing zeros. Cedar decimals have at most four fraction digits and range from `-922337203685477.5808` to `922337203685477.5807`; Verified Permissions rejects values outside these limits;
 - `InetAddress`, sent as `ipaddr`;
 - `Instant` and other date-time types, sent as `datetime`;
 - `Duration`, sent as `duration`;
@@ -292,7 +292,7 @@ On Spring MVC request threads, `ServletAuthorizationContext.request()` returns t
 === Per-call store and token selection
 
 `PolicyStoreResolver` and `TokenModeResolver` select the target and token mode for every call.
-The selected `PolicyStoreTarget` carries the policy store, namespace, token-managed entity types, and a cache partition.
+The selected `PolicyStoreTarget` carries the policy store, namespace, and a cache partition.
 Applications should derive store selection from trusted authentication data, not directly from a caller-controlled policy-store header.
 All AVP method annotations can set `tokenMode` for an explicit per-call override; resolver and property defaults apply otherwise.
 
@@ -344,14 +344,14 @@ Batch and filter calls use the same cross-request cache and request-local dedupl
 | The raw OIDC ID token (`token_use` = `id`) from an OIDC login is sent with `IsAuthorizedWithToken`. Its claims become principal attributes.
 
 | `access-token`
-| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal. The context key `token` is therefore reserved: a request that sets it fails locally with `IllegalArgumentException`.
+| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal, so do not use `token` as a context key of your own in this mode.
 |===
 
 A JWT issued to a resource server is normally an access token, so use `access-token` with JWT resource-server authentication. `identity-token` requires an ID token, normally from an OIDC login. Verified Permissions rejects a token sent in the wrong mode because its `token_use` claim does not match.
 
-In token modes the policy store must have an identity source. Verified Permissions builds the user and group entities from the token itself, so a request must not contain entities of `principal-entity-type` or `group-entity-type` (`User` and `Role` by default). This restriction also applies to resources and related entities added by an `EntityLoader`, `EntityGraphResolver`, or `AuthorizationQuery.entities()`, not only to principal and group entities. For example, with the default types, loading a photo whose owner is returned as a `User` entity makes the request fail locally with `IllegalStateException` before Verified Permissions is called. Configure token-mode loaders so they do not return token-managed types; leave such references as identifiers by not supporting them in a loader.
+In token modes the policy store must have an identity source. Verified Permissions builds the user and group entities from the token itself and rejects a request that also contains entities of the identity source's user or group types. This applies to resources and related entities added by an `EntityLoader`, `EntityGraphResolver`, or `AuthorizationQuery.entities()` as well. Configure token-mode loaders so they do not return those types; leave such references as identifiers by not supporting them in a loader.
 
-Opaque tokens cannot be validated by Verified Permissions. With opaque tokens, use token mode `entity` and provide a `PrincipalResolver` bean that maps the introspected attributes.
+Verified Permissions cannot validate opaque tokens and rejects them. With opaque tokens, use token mode `entity` and provide a `PrincipalResolver` bean that maps the introspected attributes.
 
 Verified Permissions checks a token's signature and expiry. It does not contact the identity provider, so a revoked token stays valid until it expires.
 

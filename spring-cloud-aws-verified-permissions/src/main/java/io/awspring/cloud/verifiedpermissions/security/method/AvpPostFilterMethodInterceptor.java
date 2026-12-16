@@ -46,8 +46,9 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.aop.Pointcut;
 import org.springframework.core.CollectionFactory;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationDeniedException;
 import org.springframework.security.authorization.AuthorizationEventPublisher;
@@ -69,6 +70,8 @@ import org.springframework.util.Assert;
  * @since 4.3.0
  */
 public final class AvpPostFilterMethodInterceptor implements AuthorizationAdvisor {
+
+	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
 
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
@@ -108,7 +111,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			throw unsupported(invocation.getMethod().getReturnType());
 		}
 		Authentication authentication = authentication();
-		if (!authentication.isAuthenticated() || authentication instanceof AnonymousAuthenticationToken) {
+		if (!TRUST_RESOLVER.isAuthenticated(authentication)) {
 			throw unauthenticated(authentication, invocation, attributes);
 		}
 		Object result = invocation.proceed();

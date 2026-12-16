@@ -83,14 +83,14 @@ class DefaultPrincipalResolverTests {
 	}
 
 	@Test
-	void rejectsOpaqueTokensInTokenMode() {
+	void sendsOpaqueTokensAsGiven() {
 		OAuth2AccessToken token = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, "opaque", Instant.now(),
 				Instant.now().plusSeconds(60));
 		BearerTokenAuthentication authentication = new BearerTokenAuthentication(
 				new DefaultOAuth2AuthenticatedPrincipal("alice", Map.of("sub", "alice"), List.of()), token, List.of());
 
-		assertThatThrownBy(() -> new DefaultPrincipalResolver().resolve(authentication, TokenMode.ACCESS_TOKEN))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("Opaque");
+		assertThat(new DefaultPrincipalResolver().resolve(authentication, TokenMode.ACCESS_TOKEN))
+				.isEqualTo(PrincipalSource.accessToken("opaque"));
 	}
 
 	@Test

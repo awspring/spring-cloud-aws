@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,7 +67,7 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		for (ParentField parent : metadata.parents()) {
 			Object value = read(parent.field(), domainObject);
 			if (value instanceof Collection<?> ids) {
-				ids.stream().filter(java.util.Objects::nonNull)
+				ids.stream().filter(Objects::nonNull)
 						.forEach(element -> parents.add(EntityRef.of(parent.type(), element)));
 			}
 			else if (value != null) {
@@ -82,7 +83,7 @@ public class AnnotatedEntityResolver implements EntityResolver {
 			return null;
 		}
 		if (value instanceof Collection<?> ids) {
-			return ids.stream().filter(java.util.Objects::nonNull).map(id -> EntityRef.of(type, id)).toList();
+			return ids.stream().filter(Objects::nonNull).map(id -> EntityRef.of(type, id)).toList();
 		}
 		return EntityRef.of(type, value);
 	}
@@ -102,7 +103,6 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		Map<String, Field> attributeFields = new LinkedHashMap<>();
 		List<ParentField> parents = new ArrayList<>();
 		ReflectionUtils.doWithFields(type, field -> {
-			// record component annotations are propagated to the backing field
 			if (field.isAnnotationPresent(AvpEntityId.class)) {
 				idFields.add(field);
 			}

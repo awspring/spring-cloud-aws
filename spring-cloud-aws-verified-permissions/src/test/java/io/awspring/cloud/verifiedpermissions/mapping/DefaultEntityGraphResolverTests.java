@@ -21,8 +21,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationCall;
 import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -51,8 +56,8 @@ class DefaultEntityGraphResolverTests {
 		};
 		Entity photo = new Entity(EntityRef.of("Photo", "1"), Map.of(), Set.of(EntityRef.of("Album", "a1")));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(java.util.List.of(loader), 2)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(loader), 2).resolve(List.of(photo),
+				new EntityLoadContext(target, call));
 
 		assertThat(graph.entities()).containsKeys(photo.ref(), EntityRef.of("Album", "a1"));
 		assertThat(graph.unresolvedReferences()).contains(EntityRef.of("User", "alice"));
@@ -63,17 +68,35 @@ class DefaultEntityGraphResolverTests {
 		EntityRef photoRef = EntityRef.of("Photo", "1");
 		Entity first = new Entity(photoRef, Map.of("owner", "alice"), Set.of());
 		Entity second = new Entity(photoRef, Map.of("owner", "bob"), Set.of());
-		DefaultEntityGraphResolver resolver = new DefaultEntityGraphResolver(java.util.List.of(), 0);
+		DefaultEntityGraphResolver resolver = new DefaultEntityGraphResolver(List.of(), 0);
 
-		assertThatThrownBy(
-				() -> resolver.resolve(java.util.List.of(first, second), new EntityLoadContext(target, call)))
+		assertThatThrownBy(() -> resolver.resolve(List.of(first, second), new EntityLoadContext(target, call)))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("Conflicting definitions for entity Photo::\"1\": attribute owner has different values");
 	}
 
 	@Test
+	void comparesDuplicateDefinitionsWithTheGivenRequestFactory() {
+		EntityRef photoRef = EntityRef.of("Photo", "1");
+		Entity first = new Entity(photoRef, Map.of("owner", "Alice"), Set.of());
+		Entity second = new Entity(photoRef, Map.of("owner", "alice"), Set.of());
+		VerifiedPermissionsRequestFactory caseInsensitive = new VerifiedPermissionsRequestFactory() {
+			@Override
+			public AttributeValue attributeValue(PolicyStoreTarget target, Object value, String path) {
+				return value instanceof String text ? AttributeValue.fromString(text.toLowerCase(Locale.ROOT))
+						: super.attributeValue(target, value, path);
+			}
+		};
+
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(), 0, caseInsensitive)
+				.resolve(List.of(first, second), new EntityLoadContext(target, call));
+
+		assertThat(graph.entities().get(photoRef).attributes()).containsEntry("owner", "Alice");
+	}
+
+	@Test
 	void treatsNamespacedAndPlainReferencesAsTheSameEntity() {
-		java.util.List<EntityRef> requested = new java.util.ArrayList<>();
+		List<EntityRef> requested = new ArrayList<>();
 		EntityLoader loader = new EntityLoader() {
 			@Override
 			public boolean supports(EntityRef ref) {
@@ -92,8 +115,8 @@ class DefaultEntityGraphResolverTests {
 		};
 		Entity photo = new Entity(EntityRef.of("Photo", "1"), Map.of(), Set.of(EntityRef.of("Album", "a1")));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(java.util.List.of(loader), 3)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(loader), 3).resolve(List.of(photo),
+				new EntityLoadContext(target, call));
 
 		assertThat(requested).containsExactly(EntityRef.of("Album", "a1"));
 		assertThat(graph.entities()).containsOnlyKeys(photo.ref(), EntityRef.of("Album", "a1"));
@@ -102,16 +125,16 @@ class DefaultEntityGraphResolverTests {
 
 	@Test
 	void plainAndConfiguredQualifiedReferencesUseSameCanonicalLoaderOnce() {
-		java.util.List<Set<EntityRef>> plainRequests = new java.util.ArrayList<>();
-		java.util.List<Set<EntityRef>> qualifiedRequests = new java.util.ArrayList<>();
+		List<Set<EntityRef>> plainRequests = new ArrayList<>();
+		List<Set<EntityRef>> qualifiedRequests = new ArrayList<>();
 		EntityLoader plainLoader = recordingLoader("Album", plainRequests);
 		EntityLoader qualifiedLoader = recordingLoader("PhotoFlash::Album", qualifiedRequests);
 		EntityRef plain = EntityRef.of("Album", "a1");
 		EntityRef qualified = EntityRef.of("PhotoFlash::Album", "a1");
 		Entity photo = Entity.of(EntityRef.of("Photo", "1"), Map.of("plain", plain, "qualified", qualified));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(java.util.List.of(plainLoader, qualifiedLoader), 1)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(plainLoader, qualifiedLoader), 1)
+				.resolve(List.of(photo), new EntityLoadContext(target, call));
 
 		assertThat(plainRequests).containsExactly(Set.of(plain));
 		assertThat(qualifiedRequests).isEmpty();
@@ -121,13 +144,12 @@ class DefaultEntityGraphResolverTests {
 
 	@Test
 	void relatedReferencesInOtherNamespacesRemainQualified() {
-		java.util.List<Set<EntityRef>> requests = new java.util.ArrayList<>();
+		List<Set<EntityRef>> requests = new ArrayList<>();
 		EntityRef album = EntityRef.of("Archive::Album", "a1");
 		Entity photo = Entity.of(EntityRef.of("Photo", "1"), Map.of("album", album));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(
-				java.util.List.of(recordingLoader("Archive::Album", requests)), 1)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(recordingLoader("Archive::Album", requests)), 1)
+				.resolve(List.of(photo), new EntityLoadContext(target, call));
 
 		assertThat(requests).containsExactly(Set.of(album));
 		assertThat(graph.entities()).containsOnlyKeys(photo.ref(), album);
@@ -137,12 +159,12 @@ class DefaultEntityGraphResolverTests {
 	void mergesValuesThatAreEquivalentAfterCedarNormalization() {
 		EntityRef photo = EntityRef.of("Photo", "1");
 		Entity first = Entity.of(photo,
-				Map.of("owner", EntityRef.of("User", "alice"), "count", 1, "tags", java.util.List.of("a", "b")));
-		Entity second = Entity.of(EntityRef.of("PhotoFlash::Photo", "1"), Map.of("owner",
-				EntityRef.of("PhotoFlash::User", "alice"), "count", 1L, "tags", java.util.List.of("b", "a")));
+				Map.of("owner", EntityRef.of("User", "alice"), "count", 1, "tags", List.of("a", "b")));
+		Entity second = Entity.of(EntityRef.of("PhotoFlash::Photo", "1"),
+				Map.of("owner", EntityRef.of("PhotoFlash::User", "alice"), "count", 1L, "tags", List.of("b", "a")));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(java.util.List.of(), 0)
-				.resolve(java.util.List.of(first, second), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(), 0).resolve(List.of(first, second),
+				new EntityLoadContext(target, call));
 
 		assertThat(graph.entities()).containsOnlyKeys(photo);
 	}
@@ -157,8 +179,8 @@ class DefaultEntityGraphResolverTests {
 								EntityIdentifier.builder().entityType("PhotoFlash::User").entityId("alice").build()),
 						"count", AttributeValue.fromLongValue(1L)));
 
-		EntityGraph graph = new DefaultEntityGraphResolver(java.util.List.of(), 0)
-				.resolve(java.util.List.of(first, second), new EntityLoadContext(target, call));
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(), 0).resolve(List.of(first, second),
+				new EntityLoadContext(target, call));
 
 		assertThat(graph.entities()).containsOnlyKeys(photo);
 	}
@@ -170,35 +192,33 @@ class DefaultEntityGraphResolverTests {
 		Entity second = Entity.of(EntityRef.of("PhotoFlash::Photo", "1"), Map.of("owner", AttributeValue
 				.fromEntityIdentifier(EntityIdentifier.builder().entityType("User").entityId("alice").build())));
 
-		assertThatThrownBy(() -> new DefaultEntityGraphResolver(java.util.List.of(), 0)
-				.resolve(java.util.List.of(first, second), new EntityLoadContext(target, call)))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Conflicting definitions");
+		assertThatThrownBy(() -> new DefaultEntityGraphResolver(List.of(), 0).resolve(List.of(first, second),
+				new EntityLoadContext(target, call))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Conflicting definitions");
 	}
 
 	@Test
 	void rejectsDirectCyclicAttributeContainers() {
-		java.util.List<Object> cycle = new java.util.ArrayList<>();
+		List<Object> cycle = new ArrayList<>();
 		cycle.add(cycle);
 		Entity photo = Entity.of(EntityRef.of("Photo", "1"), Map.of("cycle", cycle));
 
-		assertThatThrownBy(() -> new DefaultEntityGraphResolver(java.util.List.of(), 1)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call)))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Cyclic Cedar value")
-				.hasMessageContaining("entity Photo::\"1\".cycle[0]");
+		assertThatThrownBy(() -> new DefaultEntityGraphResolver(List.of(), 1).resolve(List.of(photo),
+				new EntityLoadContext(target, call))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Cyclic Cedar value").hasMessageContaining("entity Photo::\"1\".cycle[0]");
 	}
 
 	@Test
 	void rejectsIndirectCyclicAttributeContainers() {
-		Map<String, Object> record = new java.util.LinkedHashMap<>();
-		java.util.List<Object> values = new java.util.ArrayList<>();
+		Map<String, Object> record = new LinkedHashMap<>();
+		List<Object> values = new ArrayList<>();
 		record.put("values", values);
 		values.add(record);
 		Entity photo = Entity.of(EntityRef.of("Photo", "1"), Map.of("cycle", record));
 
-		assertThatThrownBy(() -> new DefaultEntityGraphResolver(java.util.List.of(), 1)
-				.resolve(java.util.List.of(photo), new EntityLoadContext(target, call)))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Cyclic Cedar value")
-				.hasMessageContaining("cycle.values[0]");
+		assertThatThrownBy(() -> new DefaultEntityGraphResolver(List.of(), 1).resolve(List.of(photo),
+				new EntityLoadContext(target, call))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Cyclic Cedar value").hasMessageContaining("cycle.values[0]");
 	}
 
 	@Test
@@ -211,7 +231,7 @@ class DefaultEntityGraphResolverTests {
 
 			@Override
 			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
-				Map<EntityRef, Entity> result = new java.util.LinkedHashMap<>();
+				Map<EntityRef, Entity> result = new LinkedHashMap<>();
 				for (EntityRef ref : refs) {
 					Set<EntityRef> parents = switch (ref.type()) {
 					case "Album" -> Set.of(EntityRef.of("Account", "acc1"));
@@ -224,13 +244,11 @@ class DefaultEntityGraphResolverTests {
 			}
 		};
 		Entity photo = new Entity(EntityRef.of("Photo", "1"), Map.of(), Set.of(EntityRef.of("Album", "a1")));
-		DefaultEntityGraphResolver resolver = new DefaultEntityGraphResolver(java.util.List.of(chain), 1);
+		DefaultEntityGraphResolver resolver = new DefaultEntityGraphResolver(List.of(chain), 1);
 
-		EntityGraph byDefault = resolver.resolve(java.util.List.of(photo), new EntityLoadContext(target, call));
-		EntityGraph deeper = resolver.resolve(java.util.List.of(photo),
-				new EntityLoadContext(target, callWithDepth(3)));
-		EntityGraph rootOnly = resolver.resolve(java.util.List.of(photo),
-				new EntityLoadContext(target, callWithDepth(0)));
+		EntityGraph byDefault = resolver.resolve(List.of(photo), new EntityLoadContext(target, call));
+		EntityGraph deeper = resolver.resolve(List.of(photo), new EntityLoadContext(target, callWithDepth(3)));
+		EntityGraph rootOnly = resolver.resolve(List.of(photo), new EntityLoadContext(target, callWithDepth(0)));
 
 		assertThat(byDefault.entities()).containsOnlyKeys(photo.ref(), EntityRef.of("Album", "a1"));
 		assertThat(deeper.entities()).containsOnlyKeys(photo.ref(), EntityRef.of("Album", "a1"),
@@ -245,7 +263,7 @@ class DefaultEntityGraphResolverTests {
 				.hasMessageContaining("maxDepth");
 	}
 
-	private static EntityLoader recordingLoader(String type, java.util.List<Set<EntityRef>> requests) {
+	private static EntityLoader recordingLoader(String type, List<Set<EntityRef>> requests) {
 		return new EntityLoader() {
 			@Override
 			public boolean supports(EntityRef ref) {
@@ -255,7 +273,7 @@ class DefaultEntityGraphResolverTests {
 			@Override
 			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
 				requests.add(refs);
-				Map<EntityRef, Entity> result = new java.util.LinkedHashMap<>();
+				Map<EntityRef, Entity> result = new LinkedHashMap<>();
 				refs.forEach(ref -> result.put(ref, Entity.of(ref)));
 				return result;
 			}

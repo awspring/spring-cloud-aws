@@ -88,9 +88,9 @@ public class VerifiedPermissionsAutoConfiguration {
 	@Bean
 	@ConditionalOnMissingBean
 	public EntityGraphResolver verifiedPermissionsEntityGraphResolver(ObjectProvider<EntityLoader> loaders,
-			VerifiedPermissionsProperties properties) {
+			VerifiedPermissionsProperties properties, VerifiedPermissionsRequestFactory requestFactory) {
 		return new DefaultEntityGraphResolver(loaders.orderedStream().toList(),
-				properties.getEntityLoading().getMaxDepth());
+				properties.getEntityLoading().getMaxDepth(), requestFactory);
 	}
 
 	@Configuration(proxyBeanMethods = false)

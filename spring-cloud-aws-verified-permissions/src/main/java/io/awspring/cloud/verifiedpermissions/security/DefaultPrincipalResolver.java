@@ -24,12 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.server.resource.authentication.AbstractOAuth2TokenAuthenticationToken;
-import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.util.Assert;
 import org.springframework.util.ClassUtils;
 
@@ -40,13 +40,12 @@ import org.springframework.util.ClassUtils;
  * authority that starts with the role prefix becomes a parent of type {@code groupEntityType} with the prefix removed,
  * so {@code ROLE_ADMIN} becomes {@code Role::"ADMIN"}.</li>
  * <li>{@link TokenMode#IDENTITY_TOKEN}: the raw OIDC ID token ({@code token_use} = {@code id}) is sent, normally from
- * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode. Opaque
- * tokens cannot be validated by Verified Permissions and are rejected.</li>
- * <li>{@link TokenMode#ACCESS_TOKEN}: the raw JWT access token ({@code token_use} = {@code access}) of a resource
- * server authentication (for example {@code JwtAuthenticationToken}) is sent. Its claims are placed in
- * {@code context.token}. Opaque tokens cannot be validated by Verified Permissions and are rejected.</li>
+ * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode.</li>
+ * <li>{@link TokenMode#ACCESS_TOKEN}: the raw access token of a resource server authentication (for example
+ * {@code JwtAuthenticationToken}) is sent. Its claims are placed in {@code context.token}.</li>
  * </ul>
- * Anonymous and unauthenticated callers resolve to {@code null}.
+ * Tokens are sent as they are; Verified Permissions validates them and rejects tokens it cannot verify, such as opaque
+ * tokens. Anonymous and unauthenticated callers resolve to {@code null}.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -60,6 +59,8 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	private static final boolean OIDC_PRESENT = ClassUtils.isPresent(
 			"org.springframework.security.oauth2.core.oidc.user.OidcUser",
 			DefaultPrincipalResolver.class.getClassLoader());
+
+	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
 
 	private final String principalEntityType;
 
@@ -83,8 +84,7 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	@Override
 	@Nullable
 	public PrincipalSource resolve(@Nullable Authentication authentication, TokenMode tokenMode) {
-		if (authentication == null || !authentication.isAuthenticated()
-				|| authentication instanceof AnonymousAuthenticationToken) {
+		if (!TRUST_RESOLVER.isAuthenticated(authentication)) {
 			return null;
 		}
 		return switch (tokenMode) {
@@ -157,10 +157,6 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 
 		@Nullable
 		static String tokenValue(Authentication authentication) {
-			if (authentication instanceof BearerTokenAuthentication) {
-				throw new IllegalStateException("Opaque bearer tokens cannot be validated by Verified Permissions."
-						+ " Use JWTs, or token-mode entity with a PrincipalResolver that maps the introspected attributes.");
-			}
 			if (authentication instanceof AbstractOAuth2TokenAuthenticationToken<?> token) {
 				return token.getToken().getTokenValue();
 			}

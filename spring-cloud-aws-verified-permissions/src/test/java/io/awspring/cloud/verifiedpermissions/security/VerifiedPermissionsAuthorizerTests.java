@@ -78,6 +78,32 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
+	void singleCallsUseIsAuthorizedAndBatchesOfOneStayBatched() {
+		List<String> operationsCalled = new ArrayList<>();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				operationsCalled.add("IsAuthorized " + request.resource());
+				return AuthorizationOutcome.allow("policy");
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				operationsCalled.add("BatchIsAuthorized " + request.items().size());
+				return request.items().stream().map(item -> AuthorizationOutcome.allow("policy")).toList();
+			}
+		};
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
+				new TestDecisionCache());
+
+		authorizer.authorize(alice, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of());
+		authorizer.filterAllowed(alice, List.of(EntityRef.of("Photo", "2")), "ViewPhoto");
+
+		assertThat(operationsCalled).containsExactly("IsAuthorized Photo::\"1\"", "BatchIsAuthorized 1");
+	}
+
+	@Test
 	void conflictingDuplicateEntitiesAreRejected() {
 		AtomicInteger calls = new AtomicInteger();
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
@@ -983,8 +1009,7 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	private static VerifiedPermissionsAuthorizer authorizer(VerifiedPermissionsOperations operations,
-			List<EntityLoader> loaders, List<ContextProvider> providers,
-			io.awspring.cloud.verifiedpermissions.cache.DecisionCache cache) {
+			List<EntityLoader> loaders, List<ContextProvider> providers, DecisionCache cache) {
 		return new VerifiedPermissionsAuthorizer(operations, new DefaultPrincipalResolver(), List.of(), loaders,
 				new DefaultEntityGraphResolver(loaders, 2), List.of(), providers,
 				call -> new PolicyStoreTarget("store", "PhotoFlash"), call -> TokenMode.ENTITY, cache,
