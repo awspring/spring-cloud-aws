@@ -27,7 +27,8 @@ import java.lang.annotation.Target;
  * Removes the returned elements the current user may not perform the action on. Elements with identical effective
  * entity graphs are checked with {@code BatchIsAuthorized}, up to 30 per call. Elements with different graphs are
  * evaluated separately so that one element's entities cannot influence another element's decision. Order is preserved
- * and a new collection is returned.
+ * and a new collection is returned. A {@code Set} stays a set of the same kind; any other collection keeps its
+ * duplicates, and the result is of the declared return type.
  * <p>
  * Supported return types: {@link java.util.Collection}, arrays, {@link java.util.Map}, {@link java.util.Optional} and
  * {@link java.util.stream.Stream}. For a map, the entry value is used as the resource when {@link #action()} is set and
@@ -69,4 +70,11 @@ public @interface AvpPostFilter {
 	 * Principal mode for this call, or {@link TokenModeOverride#DEFAULT}.
 	 */
 	TokenModeOverride tokenMode() default TokenModeOverride.DEFAULT;
+
+	/**
+	 * Related-entity traversal depth for every element. The default, {@code -1}, uses
+	 * {@code spring.cloud.aws.verified-permissions.entity-loading.max-depth}. A depth set on the {@link #query()}
+	 * result takes precedence.
+	 */
+	int maxDepth() default -1;
 }

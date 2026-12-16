@@ -79,4 +79,11 @@ public @interface AvpPostAuthorize {
 	 * Principal mode for this call, or {@link TokenModeOverride#DEFAULT}.
 	 */
 	TokenModeOverride tokenMode() default TokenModeOverride.DEFAULT;
+
+	/**
+	 * Related-entity traversal depth for this call. The default, {@code -1}, uses
+	 * {@code spring.cloud.aws.verified-permissions.entity-loading.max-depth}. A depth set on the {@link #query()}
+	 * result takes precedence.
+	 */
+	int maxDepth() default -1;
 }

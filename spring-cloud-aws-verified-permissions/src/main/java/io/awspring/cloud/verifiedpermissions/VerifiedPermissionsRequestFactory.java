@@ -18,6 +18,7 @@ package io.awspring.cloud.verifiedpermissions;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +31,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -69,6 +71,18 @@ public class VerifiedPermissionsRequestFactory {
 
 	public static final int MAX_BATCH_SIZE = 30;
 
+	private static final String ACCESS_TOKEN_CONTEXT_KEY = "token";
+
+	/**
+	 * Largest and smallest values of the Cedar {@code decimal} type, a 64-bit integer with four implied fraction
+	 * digits.
+	 */
+	private static final BigDecimal MAX_DECIMAL = new BigDecimal("922337203685477.5807");
+
+	private static final BigDecimal MIN_DECIMAL = new BigDecimal("-922337203685477.5808");
+
+	private static final int DECIMAL_FRACTION_DIGITS = 4;
+
 	private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
 			.withZone(ZoneOffset.UTC);
 
@@ -89,6 +103,7 @@ public class VerifiedPermissionsRequestFactory {
 
 	public IsAuthorizedWithTokenRequest isAuthorizedWithToken(PolicyStoreTarget target, AuthorizationRequest request) {
 		checkTokenEntities(target, request.entities());
+		checkTokenContext(request.principal(), request.context());
 		IsAuthorizedWithTokenRequest.Builder builder = IsAuthorizedWithTokenRequest.builder()
 				.policyStoreId(target.policyStoreId()).action(action(target, request.action(), request.actionType()))
 				.resource(identifier(target, request.resource())).context(context(target, request.context()))
@@ -132,6 +147,7 @@ public class VerifiedPermissionsRequestFactory {
 			List<Entity> all = new ArrayList<>(request.sharedEntities());
 			chunk.forEach(item -> all.addAll(item.entities()));
 			checkTokenEntities(target, all);
+			chunk.forEach(item -> checkTokenContext(request.principal(), item.context()));
 			List<BatchIsAuthorizedWithTokenInputItem> items = chunk.stream()
 					.map(item -> BatchIsAuthorizedWithTokenInputItem.builder()
 							.action(action(target, item.action(), item.actionType()))
@@ -165,33 +181,35 @@ public class VerifiedPermissionsRequestFactory {
 				item -> outcome(item.decision(), item.determiningPolicies(), item.errors()));
 	}
 
-	public String qualifyType(PolicyStoreTarget target, String type) {
-		return target.qualifyType(type);
-	}
-
-	@Nullable
-	AttributeValue attributeValue(@Nullable Object value) {
-		return attributeValue(new PolicyStoreTarget("unused", null), value, "attribute");
-	}
-
 	private ActionIdentifier action(PolicyStoreTarget target, String action, @Nullable String actionType) {
-		String type = actionType != null ? target.qualifyType(actionType)
+		String type = actionType != null ? actionType
 				: target.namespace() == null ? "Action" : target.namespace() + "::Action";
 		return ActionIdentifier.builder().actionType(type).actionId(action).build();
 	}
 
 	private EntityIdentifier identifier(PolicyStoreTarget target, EntityRef ref) {
-		return EntityIdentifier.builder().entityType(qualifyType(target, ref.type())).entityId(ref.id()).build();
+		return EntityIdentifier.builder().entityType(target.qualifyType(ref.type())).entityId(ref.id()).build();
 	}
 
 	private void checkTokenEntities(PolicyStoreTarget target, Collection<Entity> entities) {
 		Set<String> managed = new LinkedHashSet<>();
-		target.tokenManagedEntityTypes().forEach(type -> managed.add(qualifyType(target, type)));
+		target.tokenManagedEntityTypes().forEach(type -> managed.add(target.qualifyType(type)));
 		for (Entity entity : entities) {
-			if (managed.contains(qualifyType(target, entity.ref().type()))) {
+			if (managed.contains(target.qualifyType(entity.ref().type()))) {
 				throw new IllegalStateException("Entity " + entity.ref()
 						+ " cannot be sent with a token because Verified Permissions supplies it from the identity source");
 			}
+		}
+	}
+
+	/**
+	 * Verified Permissions places the claims of an access token under {@code context.token}, so a caller-supplied
+	 * {@code token} context key must not be sent next to one.
+	 */
+	private static void checkTokenContext(PrincipalSource principal, Map<String, ?> context) {
+		if (principal instanceof PrincipalSource.AccessToken && context.containsKey(ACCESS_TOKEN_CONTEXT_KEY)) {
+			throw new IllegalArgumentException("Context key '" + ACCESS_TOKEN_CONTEXT_KEY
+					+ "' is reserved for the access token claims that Verified Permissions adds");
 		}
 	}
 
@@ -260,20 +278,44 @@ public class VerifiedPermissionsRequestFactory {
 		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(second.attributes());
 		for (Map.Entry<String, @Nullable Object> entry : first.attributes().entrySet()) {
 			if (second.attributes().containsKey(entry.getKey())) {
-				AttributeValue firstValue = attributeValue(target, entry.getValue(),
-						"entity " + first.ref() + "." + entry.getKey());
-				AttributeValue secondValue = attributeValue(target, second.attributes().get(entry.getKey()),
-						"entity " + first.ref() + "." + entry.getKey());
-				if (!Objects.equals(firstValue, secondValue)) {
+				String path = "entity " + first.ref() + "." + entry.getKey();
+				AttributeValue firstValue = attributeValue(target, entry.getValue(), path);
+				AttributeValue secondValue = attributeValue(target, second.attributes().get(entry.getKey()), path);
+				if (!equivalent(firstValue, secondValue)) {
 					throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref()
 							+ ": attribute " + entry.getKey() + " has different values");
 				}
 			}
 			attributes.put(entry.getKey(), entry.getValue());
 		}
-		Set<EntityRef> parents = new LinkedHashSet<>(first.parents());
-		parents.addAll(second.parents());
-		return new Entity(first.ref(), attributes, parents);
+		Map<EntityRef, EntityRef> parents = new LinkedHashMap<>();
+		first.parents().forEach(parent -> parents.putIfAbsent(target.qualify(parent), parent));
+		second.parents().forEach(parent -> parents.putIfAbsent(target.qualify(parent), parent));
+		return new Entity(first.ref(), attributes, new LinkedHashSet<>(parents.values()));
+	}
+
+	private static boolean equivalent(@Nullable AttributeValue first, @Nullable AttributeValue second) {
+		return Objects.equals(canonical(first), canonical(second));
+	}
+
+	@Nullable
+	private static CanonicalValue canonical(@Nullable AttributeValue value) {
+		if (value == null) {
+			return null;
+		}
+		Object canonical = switch (value.type()) {
+		case ENTITY_IDENTIFIER ->
+			new EntityRef(value.entityIdentifier().entityType(), value.entityIdentifier().entityId());
+		case SET -> value.set().stream().map(VerifiedPermissionsRequestFactory::canonical)
+				.collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+		case RECORD -> {
+			Map<String, CanonicalValue> record = new LinkedHashMap<>();
+			value.record().forEach((key, element) -> record.put(key, canonical(element)));
+			yield record;
+		}
+		default -> value;
+		};
+		return new CanonicalValue(value.type().toString(), canonical);
 	}
 
 	private ContextDefinition context(PolicyStoreTarget target, Map<String, @Nullable Object> source) {
@@ -281,26 +323,50 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	private Map<String, AttributeValue> attributes(PolicyStoreTarget target, Map<?, ?> values, String path) {
-		Map<String, AttributeValue> result = new LinkedHashMap<>();
-		for (Map.Entry<?, ?> entry : values.entrySet()) {
-			if (!(entry.getKey() instanceof String key) || key.isBlank()) {
-				throw new IllegalArgumentException(path + " keys must be nonblank Strings, got " + entry.getKey());
+		return attributes(target, values, path, new IdentityHashMap<>());
+	}
+
+	private Map<String, AttributeValue> attributes(PolicyStoreTarget target, Map<?, ?> values, String path,
+			IdentityHashMap<Object, String> activeContainers) {
+		enterContainer(values, path, activeContainers);
+		try {
+			Map<String, AttributeValue> result = new LinkedHashMap<>();
+			for (Map.Entry<?, ?> entry : values.entrySet()) {
+				if (!(entry.getKey() instanceof String key) || key.isBlank()) {
+					throw new IllegalArgumentException(path + " keys must be nonblank Strings, got " + entry.getKey());
+				}
+				AttributeValue converted = attributeValue(target, entry.getValue(), path + "." + key, activeContainers);
+				if (converted != null && result.putIfAbsent(key, converted) != null) {
+					throw new IllegalArgumentException(path + " contains duplicate key " + key);
+				}
 			}
-			AttributeValue converted = attributeValue(target, entry.getValue(), path + "." + key);
-			if (converted != null && result.putIfAbsent(key, converted) != null) {
-				throw new IllegalArgumentException(path + " contains duplicate key " + key);
-			}
+			return result;
 		}
-		return result;
+		finally {
+			activeContainers.remove(values);
+		}
+	}
+
+	/**
+	 * Converts a Java value to its Cedar representation.
+	 * @param target policy store target used to qualify entity identifiers
+	 * @param value value to convert
+	 * @param path diagnostic path used in conversion errors
+	 * @return the Cedar value, or {@code null} when the source value is absent
+	 */
+	@Nullable
+	public AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path) {
+		return attributeValue(target, value, path, new IdentityHashMap<>());
 	}
 
 	@Nullable
-	private AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path) {
+	private AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path,
+			IdentityHashMap<Object, String> activeContainers) {
 		if (value == null) {
 			return null;
 		}
 		if (value instanceof Optional<?> optional) {
-			return attributeValue(target, optional.orElse(null), path);
+			return attributeValue(target, optional.orElse(null), path, activeContainers);
 		}
 		if (value instanceof AttributeValue attributeValue) {
 			return attributeValue;
@@ -321,14 +387,7 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromLongValue(integer.longValueExact());
 		}
 		if (value instanceof BigDecimal || value instanceof Double || value instanceof Float) {
-			if (value instanceof Double doubleValue && !Double.isFinite(doubleValue)
-					|| value instanceof Float floatValue && !Float.isFinite(floatValue)) {
-				throw new IllegalArgumentException(path + " must be a finite decimal");
-			}
-			BigDecimal decimal = value instanceof BigDecimal number ? number
-					: BigDecimal.valueOf(((Number) value).doubleValue());
-			String text = decimal.toPlainString();
-			return AttributeValue.fromDecimal(text.contains(".") ? text : text + ".0");
+			return AttributeValue.fromDecimal(decimal(value, path));
 		}
 		if (value instanceof EntityRef ref) {
 			return AttributeValue.fromEntityIdentifier(identifier(target, ref));
@@ -351,13 +410,13 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromDatetime(DATETIME.format(instant.truncatedTo(ChronoUnit.MILLIS)));
 		}
 		if (value instanceof OffsetDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path);
+			return attributeValue(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof ZonedDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path);
+			return attributeValue(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof LocalDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(ZoneOffset.UTC), path);
+			return attributeValue(target, dateTime.toInstant(ZoneOffset.UTC), path, activeContainers);
 		}
 		if (value instanceof LocalDate date) {
 			return AttributeValue.fromDatetime(date.toString());
@@ -366,23 +425,91 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromDuration(duration.toMillis() + "ms");
 		}
 		if (value instanceof Map<?, ?> map) {
-			return AttributeValue.fromRecord(attributes(target, map, path));
+			return AttributeValue.fromRecord(attributes(target, map, path, activeContainers));
 		}
 		if (value instanceof Collection<?> collection) {
-			return AttributeValue.fromSet(collection.stream().map(element -> attributeValue(target, element, path))
-					.filter(java.util.Objects::nonNull).toList());
+			enterContainer(collection, path, activeContainers);
+			try {
+				List<AttributeValue> elements = new ArrayList<>();
+				int index = 0;
+				for (Object element : collection) {
+					AttributeValue converted = attributeValue(target, element, path + "[" + index + "]",
+							activeContainers);
+					if (converted != null) {
+						elements.add(converted);
+					}
+					index++;
+				}
+				return AttributeValue.fromSet(elements);
+			}
+			finally {
+				activeContainers.remove(collection);
+			}
 		}
 		if (value.getClass().isArray()) {
-			List<AttributeValue> elements = new ArrayList<>();
-			for (int i = 0; i < Array.getLength(value); i++) {
-				AttributeValue converted = attributeValue(target, Array.get(value, i), path + "[" + i + "]");
-				if (converted != null) {
-					elements.add(converted);
+			enterContainer(value, path, activeContainers);
+			try {
+				List<AttributeValue> elements = new ArrayList<>();
+				for (int i = 0; i < Array.getLength(value); i++) {
+					AttributeValue converted = attributeValue(target, Array.get(value, i), path + "[" + i + "]",
+							activeContainers);
+					if (converted != null) {
+						elements.add(converted);
+					}
 				}
+				return AttributeValue.fromSet(elements);
 			}
-			return AttributeValue.fromSet(elements);
+			finally {
+				activeContainers.remove(value);
+			}
 		}
 		throw new IllegalArgumentException("Cannot convert " + value.getClass().getName() + " at " + path
 				+ " to a Cedar value. Use a supported type, an EntityRef or an ExtensionValue.");
+	}
+
+	private static void enterContainer(Object container, String path,
+			IdentityHashMap<Object, String> activeContainers) {
+		String previousPath = activeContainers.get(container);
+		if (previousPath != null) {
+			throw new IllegalArgumentException("Cyclic Cedar value at " + path + " refers back to " + previousPath);
+		}
+		activeContainers.put(container, path);
+	}
+
+	/**
+	 * Formats a number as a Cedar {@code decimal}: at most four fraction digits, within the 64-bit range, and always
+	 * with a fraction part. {@code double} and {@code float} values are binary approximations, so they are rounded half
+	 * even to four fraction digits ({@code 0.1 + 0.2} becomes {@code 0.3}). A {@code BigDecimal} is exact, so one with
+	 * more fraction digits is rejected instead of rounded.
+	 */
+	private static String decimal(Object value, String path) {
+		if (value instanceof Double doubleValue && !Double.isFinite(doubleValue)
+				|| value instanceof Float floatValue && !Float.isFinite(floatValue)) {
+			throw new IllegalArgumentException(path + " must be a finite decimal");
+		}
+		BigDecimal decimal;
+		if (value instanceof BigDecimal number) {
+			decimal = number.stripTrailingZeros();
+			if (decimal.scale() > DECIMAL_FRACTION_DIGITS) {
+				throw new IllegalArgumentException(path + " is " + decimal.toPlainString()
+						+ ", but a Cedar decimal has at most " + DECIMAL_FRACTION_DIGITS
+						+ " fraction digits; round it before authorizing, for example with BigDecimal.setScale");
+			}
+		}
+		else {
+			// Float.toString gives the shortest decimal that identifies the float; widening to double first would
+			// turn 0.1f into 0.10000000149011612
+			BigDecimal exact = value instanceof Float floatValue ? new BigDecimal(Float.toString(floatValue))
+					: BigDecimal.valueOf((Double) value);
+			decimal = exact.setScale(DECIMAL_FRACTION_DIGITS, RoundingMode.HALF_EVEN).stripTrailingZeros();
+		}
+		if (decimal.compareTo(MAX_DECIMAL) > 0 || decimal.compareTo(MIN_DECIMAL) < 0) {
+			throw new IllegalArgumentException(path + " is " + decimal.toPlainString()
+					+ ", which is outside the Cedar decimal range " + MIN_DECIMAL + " to " + MAX_DECIMAL);
+		}
+		return (decimal.scale() <= 0 ? decimal.setScale(1) : decimal).toPlainString();
+	}
+
+	private record CanonicalValue(String type, Object value) {
 	}
 }

@@ -40,7 +40,7 @@ class DefaultPrincipalResolverTests {
 		TestingAuthenticationToken authentication = new TestingAuthenticationToken("alice", "pw", "ROLE_ADMIN",
 				"SCOPE_read");
 
-		PrincipalSource source = new DefaultPrincipalResolver().resolve(authentication);
+		PrincipalSource source = new DefaultPrincipalResolver().resolve(authentication, TokenMode.ENTITY);
 
 		assertThat(source).isInstanceOfSatisfying(PrincipalSource.EntityPrincipal.class, principal -> {
 			assertThat(principal.principal().ref()).isEqualTo(new EntityRef("User", "alice"));
@@ -52,9 +52,9 @@ class DefaultPrincipalResolverTests {
 	void returnsNullForAnonymousAndMissingAuthentication() {
 		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver();
 
-		assertThat(resolver.resolve(null)).isNull();
+		assertThat(resolver.resolve(null, TokenMode.ENTITY)).isNull();
 		assertThat(resolver.resolve(new AnonymousAuthenticationToken("key", "anonymous",
-				AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")))).isNull();
+				AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")), TokenMode.ENTITY)).isNull();
 	}
 
 	@Test
@@ -62,8 +62,8 @@ class DefaultPrincipalResolverTests {
 		Jwt jwt = Jwt.withTokenValue("raw.jwt.value").header("alg", "none").subject("alice").issuedAt(Instant.now())
 				.expiresAt(Instant.now().plusSeconds(60)).build();
 
-		PrincipalSource source = new DefaultPrincipalResolver(TokenMode.ACCESS_TOKEN, "User", "Role", "ROLE_")
-				.resolve(new JwtAuthenticationToken(jwt, List.of()));
+		PrincipalSource source = new DefaultPrincipalResolver().resolve(new JwtAuthenticationToken(jwt, List.of()),
+				TokenMode.ACCESS_TOKEN);
 
 		assertThat(source).isEqualTo(PrincipalSource.accessToken("raw.jwt.value"));
 	}
@@ -89,14 +89,14 @@ class DefaultPrincipalResolverTests {
 		BearerTokenAuthentication authentication = new BearerTokenAuthentication(
 				new DefaultOAuth2AuthenticatedPrincipal("alice", Map.of("sub", "alice"), List.of()), token, List.of());
 
-		assertThatThrownBy(() -> new DefaultPrincipalResolver(TokenMode.ACCESS_TOKEN, "User", "Role", "ROLE_")
-				.resolve(authentication)).isInstanceOf(IllegalStateException.class).hasMessageContaining("Opaque");
+		assertThatThrownBy(() -> new DefaultPrincipalResolver().resolve(authentication, TokenMode.ACCESS_TOKEN))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("Opaque");
 	}
 
 	@Test
 	void rejectsNonTokenAuthenticationInTokenMode() {
-		assertThatThrownBy(() -> new DefaultPrincipalResolver(TokenMode.IDENTITY_TOKEN, "User", "Role", "ROLE_")
-				.resolve(new TestingAuthenticationToken("alice", "pw", "ROLE_USER")))
+		assertThatThrownBy(() -> new DefaultPrincipalResolver()
+				.resolve(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"), TokenMode.IDENTITY_TOKEN))
 				.isInstanceOf(IllegalStateException.class).hasMessageContaining("IDENTITY_TOKEN");
 	}
 }

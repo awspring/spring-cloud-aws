@@ -23,7 +23,6 @@ import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
-import io.awspring.cloud.verifiedpermissions.cache.ConcurrentDecisionCache;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
 import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
 import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
@@ -32,10 +31,10 @@ import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.context.annotation.Bean;
@@ -53,7 +52,7 @@ import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsCl
 @AutoConfiguration(after = { CredentialsProviderAutoConfiguration.class, RegionProviderAutoConfiguration.class })
 @EnableConfigurationProperties(VerifiedPermissionsProperties.class)
 @ConditionalOnClass({ VerifiedPermissionsClient.class, VerifiedPermissionsTemplate.class })
-@ConditionalOnProperty(name = "spring.cloud.aws.verified-permissions.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = "enabled", matchIfMissing = true)
 public class VerifiedPermissionsAutoConfiguration {
 
 	@Bean
@@ -96,8 +95,8 @@ public class VerifiedPermissionsAutoConfiguration {
 
 	@Configuration(proxyBeanMethods = false)
 	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "false", matchIfMissing = true)
+	@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX
+			+ ".cache", name = "enabled", havingValue = false, matchIfMissing = true)
 	static class DisabledCacheConfiguration {
 
 		@Bean
@@ -107,26 +106,9 @@ public class VerifiedPermissionsAutoConfiguration {
 	}
 
 	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "concurrent")
-	static class ConcurrentCacheConfiguration {
-
-		@Bean
-		DecisionCache verifiedPermissionsDecisionCache(VerifiedPermissionsProperties properties) {
-			return new ConcurrentDecisionCache(Math.toIntExact(properties.getCache().getMaxSize()));
-		}
-	}
-
-	@Configuration(proxyBeanMethods = false)
 	@ConditionalOnClass(name = "com.github.benmanes.caffeine.cache.Caffeine")
 	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "caffeine", matchIfMissing = true)
+	@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX + ".cache", name = "enabled")
 	static class CaffeineCacheConfiguration {
 
 		@Bean
@@ -138,18 +120,16 @@ public class VerifiedPermissionsAutoConfiguration {
 	@Configuration(proxyBeanMethods = false)
 	@ConditionalOnMissingClass("com.github.benmanes.caffeine.cache.Caffeine")
 	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "caffeine", matchIfMissing = true)
+	@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX + ".cache", name = "enabled")
 	static class MissingCaffeineConfiguration {
 
 		@Bean
 		DecisionCache verifiedPermissionsDecisionCache() {
 			throw new InvalidConfigurationPropertyValueException(
-					VerifiedPermissionsProperties.PREFIX + ".cache.strategy", "caffeine",
-					"Caffeine is not on the classpath. Add com.github.ben-manes.caffeine:caffeine for production, use"
-							+ " strategy=concurrent for tests and small applications, or define a DecisionCache bean.");
+					VerifiedPermissionsProperties.PREFIX + ".cache.enabled", true,
+					"Caffeine is not on the classpath. Add com.github.ben-manes.caffeine:caffeine, disable caching"
+							+ " with spring.cloud.aws.verified-permissions.cache.enabled=false, or define a custom"
+							+ " DecisionCache bean.");
 		}
 	}
 }

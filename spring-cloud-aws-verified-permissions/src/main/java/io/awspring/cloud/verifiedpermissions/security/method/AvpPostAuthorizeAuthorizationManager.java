@@ -84,7 +84,8 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 					target.action(), io.awspring.cloud.verifiedpermissions.EntityRef.of("Unknown", "null"),
 					"post-authorization resource is null") : null;
 		}
-		return authorizer.get().authorize(authentication.get(), target.action(), target.resource(), target.context(),
-				result.getMethodInvocation(), result.getResult(), target.tokenMode());
+		return authorizer.get().authorize(authentication.get(),
+				evaluator.query(attributes, target, target.resource(), result.getResult()),
+				result.getMethodInvocation(), target.tokenMode());
 	}
 }

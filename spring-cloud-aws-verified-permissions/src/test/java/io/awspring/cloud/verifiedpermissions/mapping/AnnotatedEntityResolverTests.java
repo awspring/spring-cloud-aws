@@ -59,6 +59,21 @@ class AnnotatedEntityResolverTests {
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("id");
 	}
 
+	@Test
+	void rejectsDuplicateEffectiveAttributeNamesOnTheSameClass() {
+		assertThatThrownBy(() -> resolver.resolve(new DuplicateAttributes("1", "alice", "bob")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate @AvpAttribute name 'owner'")
+				.hasMessageContaining("first").hasMessageContaining("owner");
+	}
+
+	@Test
+	void rejectsDuplicateEffectiveAttributeNamesAcrossInheritance() {
+		assertThatThrownBy(() -> resolver.resolve(new HiddenAttribute("1", "base", "child")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate @AvpAttribute name 'label'")
+				.hasMessageContaining(AttributeBase.class.getName())
+				.hasMessageContaining(HiddenAttribute.class.getName());
+	}
+
 	@AvpEntity("Photo")
 	record Photo(@AvpEntityId String id, @AvpAttribute(entityType = "User") String owner,
 			@AvpAttribute("private") boolean isPrivate, @AvpParent("Album") String albumId,
@@ -77,6 +92,37 @@ class AnnotatedEntityResolverTests {
 		Album(Long id, List<String> members) {
 			this.id = id;
 			this.members = members;
+		}
+	}
+
+	@AvpEntity("Duplicate")
+	record DuplicateAttributes(@AvpEntityId String id, @AvpAttribute("owner") String first,
+			@AvpAttribute String owner) {
+	}
+
+	@AvpEntity("Inherited")
+	static class AttributeBase {
+
+		@AvpEntityId
+		private final String id;
+
+		@AvpAttribute
+		private final String label;
+
+		AttributeBase(String id, String label) {
+			this.id = id;
+			this.label = label;
+		}
+	}
+
+	static class HiddenAttribute extends AttributeBase {
+
+		@AvpAttribute
+		private final String label;
+
+		HiddenAttribute(String id, String baseLabel, String label) {
+			super(id, baseLabel);
+			this.label = label;
 		}
 	}
 }

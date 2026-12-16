@@ -13,7 +13,7 @@ Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>.
 </dependency>
 ----
 
-A policy store must be set; startup fails without one:
+Set the policy store. With Spring Security on the classpath, startup fails without one unless the application declares its own `PolicyStoreResolver` bean; the low-level operations API alone does not need it, because every call passes its own `PolicyStoreTarget`:
 
 [source,properties]
 ----
@@ -60,12 +60,14 @@ class PhotoService {
 
 - `resource`, `resourceId` and `context` are SpEL expressions evaluated like `@PreAuthorize`.
 - The AVP annotations can be used as meta-annotations to define domain-specific rules such as `@CanViewPhoto` with a fixed action and resource expression.
+- Annotations are found the way Spring Security finds `@PreAuthorize`: on the method, on methods it overrides, then on the class and its interfaces. A class-level annotation on a Spring Data repository interface applies to its inherited methods. A method or class with two annotations of the same AVP type, directly or through meta-annotations, fails with `AnnotationConfigurationException` instead of enforcing only one of them.
 - Pass caller input as a type and id (or an `EntityRef`) so that an `EntityLoader` reads the authoritative entity. An `Entity` or `@AvpEntity` object passed as `resource` is trusted exactly as given, so never authorize an object bound from a request body: the caller would control its attributes and parents.
 - When `action` is left out, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`).
 - `@AvpPostAuthorize` uses `returnObject` as the resource by default. A `null` resource is denied by default.
 - `@AvpPostFilter` authorizes returned elements in batches of up to 30 when their effective entity graphs are identical. Elements with different graphs are evaluated separately to preserve per-element authorization semantics. A returned `Stream` is filtered lazily and closing the result closes the source.
-- `@AvpPostFilter` supports `Collection`, array, `Map`, `Optional` and `Stream` return types. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`. A return type that is clearly unsupported is rejected before the method runs.
+- `@AvpPostFilter` supports `Collection`, array, `Map`, `Optional` and `Stream` return types. A `Set` is returned as a set of the same kind; other collections keep their order and duplicates, and the result always matches the declared return type, for example `ArrayDeque`. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`. A return type that is clearly unsupported is rejected before the method runs.
 - Post-filter publishes authorization events for element decisions and observations for filtering calls. A missing authentication fails before the method runs. An unauthenticated principal is denied with `AuthorizationDeniedException`, consistently with the other AVP annotations.
+- `maxDepth` sets the related-entity traversal depth for that method, for example `@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id", maxDepth = 3)`. The default, `-1`, uses `entity-loading.max-depth`. See <<verified-permissions-entity-depth>>.
 - Pre-authorization runs after Spring Security's own pre-check. Post-authorization and post-filter ordering lets Spring Security's built-in post advice complete before the AVP advice during interceptor unwinding.
 
 A denial throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. Its `getAuthorizationResult()` is an `AvpAuthorizationResult`, which carries the action, the resource, the ids of the policies that decided, and any evaluation errors.
@@ -112,8 +114,9 @@ List<Photo> album(String albumId) { ... }
 ----
 
 The principal is resolved from the current authentication for every query. An `AuthorizationRequest` cannot be used as a query because it carries an explicit principal. The action type is optional and defaults to the configured namespace's `Action` type. It must be `Action` or `<namespace>::Action`; Verified Permissions validates it and the framework does not check it locally. Additional entities are sent with the request and are still subject to token-mode validation.
+Additional entities cannot redefine the authenticated principal, its related entities, or the groups they belong to: such an entity would be merged into the principal and could add groups to it, so the call fails locally with `IllegalArgumentException`.
 
-`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`. `tokenMode` may still be set to override the configured token mode for the current authentication. `ContextProvider` values are still merged, and protected context keys cannot be overridden. `PolicyStoreResolver` remains responsible for policy store and namespace selection; `AuthorizationCall.actionType()` exposes the query's action type to resolvers and entity loaders.
+`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`. `tokenMode` may still be set to override the configured token mode for the current authentication, and `maxDepth` applies when the query does not set its own depth with `AuthorizationQuery.withMaxDepth(int)`. `ContextProvider` values are still merged, and protected context keys cannot be overridden. `PolicyStoreResolver` remains responsible for policy store and namespace selection; `AuthorizationCall.actionType()` exposes the query's action type to resolvers and entity loaders.
 
 For post-filtering, the query expression is evaluated once per element. It may return a different resource for each element or a common resource for all elements. The element is available as `filterObject` (and `#filterObject`) in the query expression. For a `Map`, the element is a `Map.Entry`, so a query can use `filterObject.key` or `filterObject.value`.
 
@@ -228,7 +231,7 @@ If an entity graph contains the same entity identifier more than once with diffe
 Supported attribute types:
 
 - `String`, `boolean` and integral numbers;
-- `BigDecimal`, sent as a Cedar `decimal`;
+- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Cedar decimals have at most four fraction digits and range from `-922337203685477.5808` to `922337203685477.5807`. A `double` or `float` is rounded half even to four fraction digits, so `0.1 + 0.2` is sent as `0.3`. A `BigDecimal` is exact, so trailing zeros are removed and one that still has more than four fraction digits fails locally with `IllegalArgumentException` instead of being rounded. Values out of range also fail locally;
 - `InetAddress`, sent as `ipaddr`;
 - `Instant` and other date-time types, sent as `datetime`;
 - `Duration`, sent as `duration`;
@@ -247,7 +250,7 @@ An `EntityRef` can be enriched before authorization by an ordered `EntityLoader`
 Loaders are batch-first and return a map keyed by `EntityRef`.
 If a loader supports the root resource but does not return it, authorization is denied locally with `resource not found` and Verified Permissions is not called.
 If no loader supports the type, the existing identifier-only behavior remains available.
-`filterAllowed`, `allowedActions` and `@AvpPostFilter` load all `EntityRef` roots of a collection with one `loadAll` call per loader and policy store, and resolve the principal graph once per policy store and token mode.
+`filterAllowed`, `allowedActions` and `@AvpPostFilter` load all `EntityRef` roots of a collection with one `loadAll` call per loader and policy store, and resolve the principal graph once per policy store, token mode and traversal depth.
 `EntityLoadContext.calls()` lists every authorization call a batch serves; `call()` is the first.
 A loaded root is reused within one request only for the same policy store target and authentication, and concurrent callers in one request wait for a single load.
 A loader must therefore return the same entity whatever the action or resource of the call.
@@ -256,6 +259,24 @@ Loaded resources, principal entities, parents, and entity-valued attributes are 
 Cycles are ignored after the first visit, and a reference with or without the configured namespace prefix counts as the same entity.
 Related identifiers that no loader returns remain usable for membership policies. An application that needs a complete graph can throw from its `EntityLoader` when an entity is missing.
 `@AvpPostFilter` preserves Spring Security's per-element authorization semantics. Items are batched only when they have identical effective entity graphs; items with different graphs are evaluated in separate requests so one element's entities cannot influence another element's decision.
+
+[[verified-permissions-entity-depth]]
+==== Choosing the traversal depth
+
+The depth must cover the deepest chain your policies use. Parent hops and entity-valued attribute hops count the same.
+For example, `resource in Org::"banned"` on a photo in an album, in an account, in an organization needs depth 2: the album is loaded at the first level and the account, whose parent is `Org::"banned"`, at the second.
+References beyond the depth are sent as identifiers only, without their attributes or parents, and `EntityLoader`s are not called for them.
+A policy that relies on them does not match, so a `forbid` policy that needs a deeper chain does not apply.
+
+Set the depth in one of these places; the first one that is set wins:
+
+. `AuthorizationQuery.withMaxDepth(int)` for a single query, including a `query` expression.
+. The `maxDepth` attribute of `@AvpPreAuthorize`, `@AvpPostAuthorize` or `@AvpPostFilter`.
+. `spring.cloud.aws.verified-permissions.entity-loading.max-depth` for the whole application.
+
+`0` loads only the roots. A loader that returns every ancestor as a direct parent, for example from a recursive query, needs depth 1 for any hierarchy.
+The principal graph is resolved separately for each depth, so calls with different depths in one batch never share principal entities.
+The depth is read from `EntityLoadContext.call().maxDepth()`, which is `AuthorizationCall.DEFAULT_MAX_DEPTH` (`-1`) when no query or annotation sets it. A custom `EntityGraphResolver` can use it the same way.
 
 The library does not enforce Verified Permissions quotas such as request size or entity count; requests that exceed them fail with the error returned by the service.
 
@@ -289,14 +310,18 @@ spring.cloud.aws.verified-permissions.cache.max-size=10000
 spring.cloud.aws.verified-permissions.cache.token-expiry-skew=5s
 ----
 
-The built-in production strategy is `caffeine`, which is selected by default when caching is enabled.
-Add `com.github.ben-manes.caffeine:caffeine` to the application; startup fails with an actionable configuration error when it is absent.
-The `concurrent` strategy is a small, dependency-free cache for tests and small applications.
-It removes an expired entry when that key is read. At `max-size`, it sweeps out expired entries at most once per second; if none have expired, the new decision is left uncached. It does no LRU or size-based eviction.
-A custom `DecisionCache` bean replaces the built-in strategy.
-Cache keys include the cache partition, policy store, namespace, token mode, a digest of the principal or token, action, resource, context, and entity graph.
-For batched calls, the key includes the entity graph shared by the batch.
-Raw tokens are never retained as keys.
+The built-in cache uses Caffeine.
+Add `com.github.ben-manes.caffeine:caffeine` to the application; startup fails with an actionable configuration error when caching is enabled and Caffeine is absent.
+A custom `DecisionCache` bean replaces the Caffeine implementation.
+Entries expire after a relative TTL measured with Caffeine's monotonic ticker, so changes to the system clock neither extend nor shorten a cached decision. `DecisionCache.put` receives that TTL as a `Duration`.
+
+A cache key is the cache partition plus a SHA-256 digest of the `IsAuthorized` or `IsAuthorizedWithToken` request that answers the question.
+Two calls share a key only when the requests sent to Verified Permissions carry the same principal, action, resource, context and entities; the order of entities, parents, set elements and context entries does not matter.
+For batched calls, each item's key is the digest of the single request with the entity graph shared by its batch.
+The request itself is not retained, only its digest.
+In token modes the digest is computed over the raw JWT, so the cache holds a SHA-256 digest of every cached token for up to the TTL.
+If storing digests of JWTs is not acceptable, keep the cache disabled, which is the default, or provide a custom `DecisionCache` bean.
+Keys are built with the `VerifiedPermissionsRequestFactory` bean, so a custom factory is reflected in the keys.
 Results with evaluation errors and failed calls are not cached.
 Token decisions are not cached when trusted expiry is unavailable, and otherwise expire no later than token expiry minus the configured skew.
 Changing a policy should evict its cache partition or change the partition epoch.
@@ -319,7 +344,7 @@ Batch and filter calls use the same cross-request cache and request-local dedupl
 | The raw OIDC ID token (`token_use` = `id`) from an OIDC login is sent with `IsAuthorizedWithToken`. Its claims become principal attributes.
 
 | `access-token`
-| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal.
+| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal. The context key `token` is therefore reserved: a request that sets it fails locally with `IllegalArgumentException`.
 |===
 
 A JWT issued to a resource server is normally an access token, so use `access-token` with JWT resource-server authentication. `identity-token` requires an ID token, normally from an OIDC login. Verified Permissions rejects a token sent in the wrong mode because its `token_use` claim does not match.
@@ -339,7 +364,7 @@ To change principal mapping completely, declare a `PrincipalResolver` bean.
 | Property | Default | Description
 
 | `spring.cloud.aws.verified-permissions.enabled` | `true` | Enables the integration.
-| `spring.cloud.aws.verified-permissions.policy-store-id` | | Policy store id or `policy-store-alias/<name>`. Required.
+| `spring.cloud.aws.verified-permissions.policy-store-id` | | Policy store id or `policy-store-alias/<name>`. Required unless the application declares a `PolicyStoreResolver` bean.
 | `spring.cloud.aws.verified-permissions.namespace` | | Namespace added to types and actions without one.
 | `spring.cloud.aws.verified-permissions.token-mode` | `entity` | `entity`, `identity-token` or `access-token`.
 | `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type for token mode `entity`.
@@ -347,10 +372,9 @@ To change principal mapping completely, declare a `PrincipalResolver` bean.
 | `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups.
 | `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the AVP annotation interceptors.
 | `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a null post-authorization resource; when `false` it is not checked.
-| `spring.cloud.aws.verified-permissions.entity-loading.max-depth` | `2` | Maximum related-entity traversal depth.
+| `spring.cloud.aws.verified-permissions.entity-loading.max-depth` | `2` | Maximum related-entity traversal depth. The `maxDepth` annotation attribute and `AuthorizationQuery.withMaxDepth(int)` override it per call.
 | `spring.cloud.aws.verified-permissions.request-deduplication.enabled` | `true` | Enables request-local entity and decision deduplication.
 | `spring.cloud.aws.verified-permissions.cache.enabled` | `false` | Enables bounded cross-request decision caching.
-| `spring.cloud.aws.verified-permissions.cache.strategy` | `caffeine` | `caffeine` for production, or `concurrent` for tests and small applications.
 | `spring.cloud.aws.verified-permissions.cache.ttl` | `10s` | Maximum decision lifetime.
 | `spring.cloud.aws.verified-permissions.cache.max-size` | `10000` | Maximum cross-request entries.
 | `spring.cloud.aws.verified-permissions.cache.token-expiry-skew` | `5s` | Safety margin before trusted token expiry.

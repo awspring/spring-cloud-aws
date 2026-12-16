@@ -18,11 +18,12 @@ package io.awspring.cloud.verifiedpermissions.cache;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
+import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
-import io.awspring.cloud.verifiedpermissions.security.TokenMode;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,9 +33,41 @@ import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 
 class DecisionCacheKeyTests {
 
+	private static final VerifiedPermissionsRequestFactory FACTORY = new VerifiedPermissionsRequestFactory();
+
 	private static final PolicyStoreTarget TARGET = new PolicyStoreTarget("store", null);
 
 	private static final PrincipalSource PRINCIPAL = PrincipalSource.entity(EntityRef.of("User", "alice"));
+
+	private static final EntityRef PHOTO = EntityRef.of("Photo", "1");
+
+	@Test
+	void equalRequestsProduceEqualKeys() {
+		assertThat(key(Map.of("mfa", true))).isEqualTo(key(Map.of("mfa", true)))
+				.hasSameHashCodeAs(key(Map.of("mfa", true)));
+	}
+
+	@Test
+	void equalValuesProduceEqualKeysRegardlessOfOrder() {
+		Map<String, Object> first = new LinkedHashMap<>();
+		first.put("a", 1);
+		first.put("b", List.of("x", "y"));
+		Map<String, Object> second = new LinkedHashMap<>();
+		second.put("b", List.of("y", "x"));
+		second.put("a", 1L);
+
+		assertThat(key(first)).isEqualTo(key(second));
+		assertThat(key(Map.of("mfa", true))).isEqualTo(key(Map.of("mfa", AttributeValue.fromBooleanValue(true))));
+	}
+
+	@Test
+	void entityOrderDoesNotChangeTheKey() {
+		Entity album = Entity.of(EntityRef.of("Album", "a1"));
+		Entity account = Entity.of(EntityRef.of("Account", "acc1"));
+
+		assertThat(key(PRINCIPAL, Map.of(), List.of(album, account)))
+				.isEqualTo(key(PRINCIPAL, Map.of(), List.of(account, album)));
+	}
 
 	@Test
 	void sdkAttributeValuesWithRedactedToStringStillProduceDistinctKeys() {
@@ -58,13 +91,10 @@ class DecisionCacheKeyTests {
 
 	@Test
 	void stringValuesCannotForgeExtraEntityAttributes() {
-		Entity forged = new Entity(EntityRef.of("Photo", "1"), Map.of("title", "t\u0000owner"), Set.of());
-		Entity genuine = new Entity(EntityRef.of("Photo", "1"), Map.of("title", "t", "owner", ""), Set.of());
+		Entity forged = new Entity(PHOTO, Map.of("title", "t\u0000owner"), Set.of());
+		Entity genuine = new Entity(PHOTO, Map.of("title", "t", "owner", ""), Set.of());
 
-		assertThat(DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View", EntityRef.of("Photo", "1"),
-				Map.of(), List.of(forged)))
-				.isNotEqualTo(DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View",
-						EntityRef.of("Photo", "1"), Map.of(), List.of(genuine)));
+		assertThat(key(PRINCIPAL, Map.of(), List.of(forged))).isNotEqualTo(key(PRINCIPAL, Map.of(), List.of(genuine)));
 	}
 
 	@Test
@@ -75,13 +105,80 @@ class DecisionCacheKeyTests {
 	}
 
 	@Test
-	void conflictingEntityDefinitionsAreRejected() {
-		Entity alicePhoto = new Entity(EntityRef.of("Photo", "1"), Map.of("owner", "alice"), Set.of());
-		Entity bobPhoto = new Entity(EntityRef.of("Photo", "1"), Map.of("owner", "bob"), Set.of());
+	void entityAttributesAndParentsArePartOfTheKey() {
+		Entity aliceAlbum = new Entity(EntityRef.of("Album", "a1"), Map.of("owner", "alice"), Set.of());
+		Entity bobAlbum = new Entity(EntityRef.of("Album", "a1"), Map.of("owner", "bob"), Set.of());
+		Entity bannedAlbum = new Entity(EntityRef.of("Album", "a1"), Map.of("owner", "alice"),
+				Set.of(EntityRef.of("Org", "banned")));
 
-		assertThatIllegalArgumentException()
-				.isThrownBy(() -> DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View",
-						EntityRef.of("Photo", "1"), Map.of(), List.of(alicePhoto, bobPhoto)))
+		assertThat(key(PRINCIPAL, Map.of(), List.of(aliceAlbum)))
+				.isNotEqualTo(key(PRINCIPAL, Map.of(), List.of(bobAlbum)))
+				.isNotEqualTo(key(PRINCIPAL, Map.of(), List.of(bannedAlbum)));
+	}
+
+	@Test
+	void tokensArePartOfTheKeyButNotOfItsText() {
+		DecisionCacheKey identity = key(PrincipalSource.identityToken("header.alice.sig"), Map.of(), List.of());
+		DecisionCacheKey otherIdentity = key(PrincipalSource.identityToken("header.bob.sig"), Map.of(), List.of());
+		DecisionCacheKey access = key(PrincipalSource.accessToken("header.alice.sig"), Map.of(), List.of());
+
+		assertThat(identity).isNotEqualTo(otherIdentity).isNotEqualTo(access)
+				.isNotEqualTo(key(PRINCIPAL, Map.of(), List.of()));
+		assertThat(identity.toString()).doesNotContain("header.alice.sig");
+	}
+
+	@Test
+	void emptySetAndEmptyRecordProduceDistinctKeys() {
+		assertThat(key(Map.of("tags", List.of()))).isNotEqualTo(key(Map.of("tags", Map.of())));
+		assertThat(key(Map.of("tags", AttributeValue.fromSet(List.of()))))
+				.isNotEqualTo(key(Map.of("tags", AttributeValue.fromRecord(Map.of()))));
+		Entity withSet = new Entity(PHOTO, Map.of("tags", List.of()), Set.of());
+		Entity withRecord = new Entity(PHOTO, Map.of("tags", Map.of()), Set.of());
+		assertThat(key(PRINCIPAL, Map.of(), List.of(withSet)))
+				.isNotEqualTo(key(PRINCIPAL, Map.of(), List.of(withRecord)));
+	}
+
+	@Test
+	void loneSurrogateDoesNotCollideWithQuestionMark() {
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "?")),
+				FACTORY))
+				.isNotEqualTo(DecisionCacheKey.of(TARGET,
+						AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "\uD800")), FACTORY));
+		assertThat(key(Map.of("v", "?"))).isNotEqualTo(key(Map.of("v", "\uDC00")));
+	}
+
+	@Test
+	void partitionStoreAndNamespaceArePartOfTheKey() {
+		AuthorizationRequest request = AuthorizationRequest.of(PRINCIPAL, "View", PHOTO);
+		DecisionCacheKey base = DecisionCacheKey.of(TARGET, request, FACTORY);
+
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", null, Set.of(), "other"), request, FACTORY))
+				.isNotEqualTo(base);
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("other", null, Set.of(), "store"), request, FACTORY))
+				.isNotEqualTo(base);
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", "App"), request, FACTORY)).isNotEqualTo(base);
+	}
+
+	@Test
+	void actionAndResourceArePartOfTheKey() {
+		DecisionCacheKey view = DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", PHOTO), FACTORY);
+
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "Edit", PHOTO), FACTORY))
+				.isNotEqualTo(view);
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "2")),
+				FACTORY)).isNotEqualTo(view);
+		assertThat(view.cachePartition()).isEqualTo("store");
+		assertThat(view.policyStoreId()).isEqualTo("store");
+		assertThat(view.action()).isEqualTo("View");
+		assertThat(view.resource()).isEqualTo(PHOTO);
+	}
+
+	@Test
+	void conflictingEntityDefinitionsAreRejected() {
+		Entity alicePhoto = new Entity(PHOTO, Map.of("owner", "alice"), Set.of());
+		Entity bobPhoto = new Entity(PHOTO, Map.of("owner", "bob"), Set.of());
+
+		assertThatIllegalArgumentException().isThrownBy(() -> key(PRINCIPAL, Map.of(), List.of(alicePhoto, bobPhoto)))
 				.withMessageContaining("Conflicting definitions");
 	}
 
@@ -92,23 +189,8 @@ class DecisionCacheKeyTests {
 		Entity userRole = new Entity(EntityRef.of("Role", "r1"), Map.of("level", "user"), Set.of());
 		PrincipalSource conflicting = new PrincipalSource.EntityPrincipal(principal, List.of(adminRole, userRole));
 
-		assertThatIllegalArgumentException()
-				.isThrownBy(() -> DecisionCacheKey.of(TARGET, TokenMode.ENTITY, conflicting, "View",
-						EntityRef.of("Photo", "1"), Map.of(), List.of()))
+		assertThatIllegalArgumentException().isThrownBy(() -> key(conflicting, Map.of(), List.of()))
 				.withMessageContaining("Conflicting definitions");
-	}
-
-	@Test
-	void equalValuesProduceEqualKeysRegardlessOfOrder() {
-		Map<String, Object> first = new LinkedHashMap<>();
-		first.put("a", 1);
-		first.put("b", List.of("x", "y"));
-		Map<String, Object> second = new LinkedHashMap<>();
-		second.put("b", List.of("y", "x"));
-		second.put("a", 1L);
-
-		assertThat(key(first)).isEqualTo(key(second));
-		assertThat(key(Map.of("mfa", true))).isEqualTo(key(Map.of("mfa", AttributeValue.fromBooleanValue(true))));
 	}
 
 	@Test
@@ -120,7 +202,12 @@ class DecisionCacheKeyTests {
 	}
 
 	private static DecisionCacheKey key(Map<String, ?> context) {
-		return DecisionCacheKey.of(TARGET, TokenMode.ENTITY, PRINCIPAL, "View", EntityRef.of("Photo", "1"), context,
-				List.of());
+		return key(PRINCIPAL, context, List.of());
+	}
+
+	private static DecisionCacheKey key(PrincipalSource principal, Map<String, ?> context, List<Entity> entities) {
+		return DecisionCacheKey.of(TARGET,
+				AuthorizationRequest.builder(principal, "View", PHOTO).context(context).entities(entities).build(),
+				FACTORY);
 	}
 }

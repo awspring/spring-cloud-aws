@@ -17,6 +17,7 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
@@ -28,17 +29,20 @@ import io.awspring.cloud.verifiedpermissions.security.PrincipalEntityContributor
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
-import java.util.Set;
+import java.util.LinkedHashSet;
+import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
+import org.springframework.util.StringUtils;
 
 /**
  * Security-dependent Verified Permissions infrastructure. Kept separate from
@@ -48,9 +52,9 @@ import org.springframework.security.core.context.SecurityContextHolderStrategy;
  * @since 4.3.0
  */
 @AutoConfiguration(after = VerifiedPermissionsAutoConfiguration.class)
-@ConditionalOnClass(name = { "org.springframework.security.core.Authentication",
-		"org.aopalliance.intercept.MethodInvocation" })
-@ConditionalOnProperty(name = "spring.cloud.aws.verified-permissions.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnClass(name = { "io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer",
+		"org.springframework.security.core.Authentication", "org.aopalliance.intercept.MethodInvocation" })
+@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = "enabled", matchIfMissing = true)
 public class VerifiedPermissionsSecurityAutoConfiguration {
 
 	@Bean
@@ -70,8 +74,8 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 	@Bean
 	@ConditionalOnMissingBean
 	PrincipalResolver verifiedPermissionsPrincipalResolver(VerifiedPermissionsProperties properties) {
-		return new DefaultPrincipalResolver(properties.getTokenMode(), properties.getPrincipalEntityType(),
-				properties.getGroupEntityType(), properties.getRolePrefix());
+		return new DefaultPrincipalResolver(properties.getPrincipalEntityType(), properties.getGroupEntityType(),
+				properties.getRolePrefix());
 	}
 
 	@Bean(name = "avp")
@@ -81,6 +85,7 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 			EntityGraphResolver graphResolver, ObjectProvider<PrincipalEntityContributor> principalContributors,
 			ObjectProvider<ContextProvider> contextProviders, PolicyStoreResolver policyStoreResolver,
 			TokenModeResolver tokenModeResolver, DecisionCache decisionCache,
+			ObjectProvider<VerifiedPermissionsRequestFactory> requestFactory,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 			VerifiedPermissionsProperties properties) {
 		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, principalResolver,
@@ -88,6 +93,7 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 				principalContributors.orderedStream().toList(), contextProviders.orderedStream().toList(),
 				policyStoreResolver, tokenModeResolver, decisionCache, properties.getCache().getTtl(),
 				properties.getCache().getTokenExpirySkew(), properties.getRequestDeduplication().isEnabled());
+		requestFactory.ifAvailable(authorizer::setRequestFactory);
 		securityContextHolderStrategy.ifAvailable(authorizer::setSecurityContextHolderStrategy);
 		return authorizer;
 	}
@@ -96,8 +102,14 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 	@ConditionalOnMissingBean
 	PolicyStoreResolver verifiedPermissionsPolicyStoreResolver(VerifiedPermissionsProperties properties) {
 		String policyStoreId = properties.getPolicyStoreId();
+		if (!StringUtils.hasText(policyStoreId)) {
+			throw new InvalidConfigurationPropertyValueException(
+					VerifiedPermissionsProperties.PREFIX + ".policy-store-id", policyStoreId,
+					"A policy store id must be provided, or a PolicyStoreResolver bean declared");
+		}
 		return call -> new PolicyStoreTarget(policyStoreId, properties.getNamespace(),
-				Set.of(properties.getPrincipalEntityType(), properties.getGroupEntityType()), policyStoreId);
+				new LinkedHashSet<>(List.of(properties.getPrincipalEntityType(), properties.getGroupEntityType())),
+				policyStoreId);
 	}
 
 	@Bean

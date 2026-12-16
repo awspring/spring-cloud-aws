@@ -18,41 +18,41 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
+import com.github.benmanes.caffeine.cache.Ticker;
 import io.awspring.cloud.verifiedpermissions.AuthorizationOutcome;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCacheKey;
 import java.time.Duration;
-import java.time.Instant;
 import org.jspecify.annotations.Nullable;
 
+/**
+ * Caffeine-backed {@link DecisionCache}. Each entry expires after its own TTL, measured with Caffeine's monotonic
+ * {@link Ticker}.
+ */
 final class CaffeineDecisionCache implements DecisionCache {
 
 	private final Cache<DecisionCacheKey, Entry> cache;
 
 	CaffeineDecisionCache(long maxSize) {
-		this.cache = Caffeine.newBuilder().maximumSize(maxSize)
-				.expireAfter(Expiry.writing((DecisionCacheKey key, Entry entry) -> remaining(entry))).build();
+		this(maxSize, Ticker.systemTicker());
+	}
+
+	CaffeineDecisionCache(long maxSize, Ticker ticker) {
+		this.cache = Caffeine.newBuilder().maximumSize(maxSize).ticker(ticker)
+				.expireAfter(Expiry.writing((DecisionCacheKey key, Entry entry) -> entry.ttl())).build();
 	}
 
 	@Override
 	@Nullable
 	public AuthorizationOutcome get(DecisionCacheKey key) {
 		Entry entry = cache.getIfPresent(key);
-		if (entry == null || !entry.expiresAt().isAfter(Instant.now())) {
-			return null;
-		}
-		return entry.outcome();
-	}
-
-	private static Duration remaining(Entry entry) {
-		Duration remaining = Duration.between(Instant.now(), entry.expiresAt());
-		return remaining.isNegative() ? Duration.ZERO : remaining;
+		return entry == null ? null : entry.outcome();
 	}
 
 	@Override
-	public void put(DecisionCacheKey key, AuthorizationOutcome outcome, Instant expiresAt) {
-		if (expiresAt.isAfter(Instant.now())) {
-			cache.put(key, new Entry(outcome, expiresAt));
+	public void put(DecisionCacheKey key, AuthorizationOutcome outcome, Duration ttl) {
+		if (!ttl.isZero() && !ttl.isNegative()) {
+			cache.put(key, new Entry(outcome, ttl));
 		}
 	}
 
@@ -61,6 +61,6 @@ final class CaffeineDecisionCache implements DecisionCache {
 		cache.asMap().keySet().removeIf(key -> key.cachePartition().equals(cachePartition));
 	}
 
-	private record Entry(AuthorizationOutcome outcome, Instant expiresAt) {
+	private record Entry(AuthorizationOutcome outcome, Duration ttl) {
 	}
 }

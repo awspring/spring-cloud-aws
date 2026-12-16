@@ -99,6 +99,52 @@ class RequestAssemblerTests {
 	}
 
 	@Test
+	void plainAndConfiguredQualifiedRootsUseSameCanonicalLoaderOnce() {
+		List<Set<EntityRef>> plainRequests = new CopyOnWriteArrayList<>();
+		List<Set<EntityRef>> qualifiedRequests = new CopyOnWriteArrayList<>();
+		RequestAssembler assembler = assembler(List.of(recordingLoader("Photo", plainRequests),
+				recordingLoader("PhotoFlash::Photo", qualifiedRequests)));
+		RequestAuthorizationState state = new RequestAuthorizationState();
+		EntityRef plain = EntityRef.of("Photo", "1");
+		EntityRef qualified = EntityRef.of("PhotoFlash::Photo", "1");
+
+		assertThat(assembler.resource(plain, photos, call(alice, plain), state).found()).isTrue();
+		assertThat(assembler.resource(qualified, photos, call(alice, qualified), state).found()).isTrue();
+
+		assertThat(plainRequests).containsExactly(Set.of(plain));
+		assertThat(qualifiedRequests).isEmpty();
+	}
+
+	@Test
+	void preloadDeduplicatesPlainAndConfiguredQualifiedRoots() {
+		List<Set<EntityRef>> plainRequests = new CopyOnWriteArrayList<>();
+		List<Set<EntityRef>> qualifiedRequests = new CopyOnWriteArrayList<>();
+		RequestAssembler assembler = assembler(List.of(recordingLoader("Photo", plainRequests),
+				recordingLoader("PhotoFlash::Photo", qualifiedRequests)));
+		RequestAuthorizationState state = new RequestAuthorizationState();
+		EntityRef plain = EntityRef.of("Photo", "1");
+		EntityRef qualified = EntityRef.of("PhotoFlash::Photo", "1");
+
+		assembler.preload(List.of(new RequestAssembler.Root(plain, photos, call(alice, plain)),
+				new RequestAssembler.Root(qualified, photos, call(alice, qualified))), state);
+		assertThat(assembler.resource(qualified, photos, call(alice, qualified), state).found()).isTrue();
+
+		assertThat(plainRequests).containsExactly(Set.of(plain));
+		assertThat(qualifiedRequests).isEmpty();
+	}
+
+	@Test
+	void rootsInOtherNamespacesRemainQualified() {
+		List<Set<EntityRef>> requests = new CopyOnWriteArrayList<>();
+		RequestAssembler assembler = assembler(recordingLoader("Archive::Photo", requests));
+		EntityRef ref = EntityRef.of("Archive::Photo", "1");
+
+		assertThat(assembler.resource(ref, photos, call(alice, ref), new RequestAuthorizationState()).found()).isTrue();
+
+		assertThat(requests).containsExactly(Set.of(ref));
+	}
+
+	@Test
 	void concurrentCallersInOneRequestShareOneRootLoad() throws Exception {
 		AtomicInteger loads = new AtomicInteger();
 		CountDownLatch loading = new CountDownLatch(1);
@@ -140,6 +186,75 @@ class RequestAssemblerTests {
 	}
 
 	@Test
+	void failedConcurrentLoadersPropagateTheOriginalFailure() throws Exception {
+		AtomicInteger loads = new AtomicInteger();
+		CountDownLatch loading = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		RequestAssembler assembler = assembler(loader(context -> {
+			loads.incrementAndGet();
+			loading.countDown();
+			await(release);
+			throw new IllegalStateException("database down");
+		}));
+		RequestAuthorizationState state = new RequestAuthorizationState();
+		EntityRef photo = EntityRef.of("Photo", "1");
+
+		Future<RequestAssembler.Resource> leader = executor
+				.submit(() -> assembler.resource(photo, photos, call(alice, photo), state));
+		assertThat(loading.await(10, TimeUnit.SECONDS)).isTrue();
+		CompletableFuture<RequestAssembler.Resource> follower = new CompletableFuture<>();
+		Thread followerThread = new Thread(() -> {
+			try {
+				follower.complete(assembler.resource(photo, photos, call(alice, photo), state));
+			}
+			catch (Throwable ex) {
+				follower.completeExceptionally(ex);
+			}
+		}, "avp-failing-follower");
+		followerThread.start();
+		long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+		while (followerThread.getState() != Thread.State.WAITING
+				&& followerThread.getState() != Thread.State.TIMED_WAITING) {
+			assertThat(System.nanoTime()).as("follower parked").isLessThan(deadline);
+			Thread.onSpinWait();
+		}
+		release.countDown();
+
+		assertThatThrownBy(() -> leader.get(10, TimeUnit.SECONDS)).hasRootCauseMessage("database down")
+				.hasRootCauseInstanceOf(IllegalStateException.class);
+		assertThatThrownBy(() -> follower.get(10, TimeUnit.SECONDS)).hasRootCauseMessage("database down")
+				.hasRootCauseInstanceOf(IllegalStateException.class);
+		followerThread.join(TimeUnit.SECONDS.toMillis(10));
+		assertThat(loads).hasValue(1);
+	}
+
+	@Test
+	void reentrantLoadingOfTheSameKeyFailsFast() {
+		RequestAssembler[] holder = new RequestAssembler[1];
+		RequestAuthorizationState state = new RequestAuthorizationState();
+		EntityRef photo = EntityRef.of("Photo", "1");
+		EntityLoader loader = new EntityLoader() {
+			@Override
+			public boolean supports(EntityRef ref) {
+				return true;
+			}
+
+			@Override
+			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
+				holder[0].resource(photo, photos, call(alice, photo), state);
+				return Map.of();
+			}
+		};
+		holder[0] = assembler(loader);
+
+		Future<RequestAssembler.Resource> result = executor
+				.submit(() -> holder[0].resource(photo, photos, call(alice, photo), state));
+
+		assertThatThrownBy(() -> result.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(IllegalStateException.class)
+				.hasRootCauseMessage("EntityLoader re-entered loading for PhotoFlash::Photo::\"1\"");
+	}
+
+	@Test
 	void failedLoadIsNotCachedForTheRestOfTheRequest() {
 		AtomicInteger loads = new AtomicInteger();
 		RequestAssembler assembler = assembler(loader(context -> {
@@ -162,8 +277,29 @@ class RequestAssemblerTests {
 	}
 
 	private static RequestAssembler assembler(EntityLoader loader) {
-		return new RequestAssembler(new DefaultPrincipalResolver(), List.of(), List.of(), List.of(loader),
+		return assembler(List.of(loader));
+	}
+
+	private static RequestAssembler assembler(List<EntityLoader> loaders) {
+		return new RequestAssembler(new DefaultPrincipalResolver(), List.of(), List.of(), loaders,
 				new DefaultEntityGraphResolver(List.of(), 2), List.of());
+	}
+
+	private static EntityLoader recordingLoader(String type, List<Set<EntityRef>> requests) {
+		return new EntityLoader() {
+			@Override
+			public boolean supports(EntityRef ref) {
+				return ref.type().equals(type);
+			}
+
+			@Override
+			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
+				requests.add(refs);
+				Map<EntityRef, Entity> result = new java.util.LinkedHashMap<>();
+				refs.forEach(ref -> result.put(ref, Entity.of(ref)));
+				return result;
+			}
+		};
 	}
 
 	private static EntityLoader loader(java.util.function.Function<EntityLoadContext, Map<String, Object>> body) {

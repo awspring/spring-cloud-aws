@@ -76,7 +76,7 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 			throw new IllegalArgumentException(
 					"@AvpPreAuthorize resource on " + invocation.getMethod() + " evaluated to null");
 		}
-		return authorizer.get().authorize(authentication.get(), target.action(), target.resource(), target.context(),
-				invocation, null, target.tokenMode());
+		return authorizer.get().authorize(authentication.get(),
+				evaluator.query(attributes, target, target.resource(), null), invocation, target.tokenMode());
 	}
 }

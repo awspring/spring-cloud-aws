@@ -22,6 +22,7 @@ import java.math.BigDecimal;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -77,19 +78,20 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void usesCustomActionType() {
-		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
-				Map.of(), List.of(), "PhotoFlash::CustomAction");
-		IsAuthorizedRequest sdkRequest = factory.isAuthorized(target, request);
+	void keepsExplicitActionTypesForSingleRequests() {
+		AuthorizationRequest rootAction = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
+				Map.of(), List.of(), "Action");
+		AuthorizationRequest qualifiedAction = new AuthorizationRequest(alice, "ViewPhoto",
+				new EntityRef("Photo", "42"), Map.of(), List.of(), "Other::Action");
 
-		assertThat(sdkRequest.action().actionType()).isEqualTo("PhotoFlash::CustomAction");
-		assertThat(sdkRequest.action().actionId()).isEqualTo("ViewPhoto");
+		assertThat(factory.isAuthorized(target, rootAction).action().actionType()).isEqualTo("Action");
+		assertThat(factory.isAuthorized(target, qualifiedAction).action().actionType()).isEqualTo("Other::Action");
 	}
 
 	@Test
 	void keepsTypesThatAlreadyHaveANamespace() {
-		assertThat(factory.qualifyType(target, "Other::Photo")).isEqualTo("Other::Photo");
-		assertThat(factory.qualifyType(new PolicyStoreTarget("ps", null), "Photo")).isEqualTo("Photo");
+		assertThat(target.qualifyType("Other::Photo")).isEqualTo("Other::Photo");
+		assertThat(new PolicyStoreTarget("ps", null).qualifyType("Photo")).isEqualTo("Photo");
 	}
 
 	@Test
@@ -98,24 +100,65 @@ class VerifiedPermissionsRequestFactoryTests {
 		nested.put("level", 3);
 		nested.put("missing", null);
 
-		assertThat(factory.attributeValue("text")).isEqualTo(AttributeValue.fromString("text"));
-		assertThat(factory.attributeValue(7)).isEqualTo(AttributeValue.fromLongValue(7L));
-		assertThat(factory.attributeValue(new BigDecimal("1.5"))).isEqualTo(AttributeValue.fromDecimal("1.5"));
-		assertThat(factory.attributeValue(new BigDecimal("2"))).isEqualTo(AttributeValue.fromDecimal("2.0"));
-		assertThat(factory.attributeValue(InetAddress.getLoopbackAddress()))
-				.isEqualTo(AttributeValue.fromIpaddr("127.0.0.1"));
-		assertThat(factory.attributeValue(Instant.parse("2026-11-04T05:57:00.123456Z")))
+		assertThat(attributeValue("text")).isEqualTo(AttributeValue.fromString("text"));
+		assertThat(attributeValue(7)).isEqualTo(AttributeValue.fromLongValue(7L));
+		assertThat(attributeValue(new BigDecimal("1.5"))).isEqualTo(AttributeValue.fromDecimal("1.5"));
+		assertThat(attributeValue(new BigDecimal("2"))).isEqualTo(AttributeValue.fromDecimal("2.0"));
+		assertThat(attributeValue(InetAddress.getLoopbackAddress())).isEqualTo(AttributeValue.fromIpaddr("127.0.0.1"));
+		assertThat(attributeValue(Instant.parse("2026-11-04T05:57:00.123456Z")))
 				.isEqualTo(AttributeValue.fromDatetime("2026-11-04T05:57:00.123Z"));
-		assertThat(factory.attributeValue(Duration.ofMinutes(90))).isEqualTo(AttributeValue.fromDuration("5400000ms"));
-		assertThat(factory.attributeValue(ExtensionValue.ipaddr("10.0.0.0/8")))
+		assertThat(attributeValue(Duration.ofMinutes(90))).isEqualTo(AttributeValue.fromDuration("5400000ms"));
+		assertThat(attributeValue(ExtensionValue.ipaddr("10.0.0.0/8")))
 				.isEqualTo(AttributeValue.fromIpaddr("10.0.0.0/8"));
-		assertThat(factory.attributeValue(List.of("a", "b"))).isEqualTo(
+		assertThat(attributeValue(List.of("a", "b"))).isEqualTo(
 				AttributeValue.fromSet(List.of(AttributeValue.fromString("a"), AttributeValue.fromString("b"))));
-		assertThat(factory.attributeValue(nested))
+		assertThat(attributeValue(nested))
 				.isEqualTo(AttributeValue.fromRecord(Map.of("level", AttributeValue.fromLongValue(3L))));
-		assertThat(factory.attributeValue(null)).isNull();
-		assertThatThrownBy(() -> factory.attributeValue(new Object())).isInstanceOf(IllegalArgumentException.class)
+		assertThat(attributeValue(null)).isNull();
+		assertThatThrownBy(() -> attributeValue(new Object())).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("java.lang.Object");
+	}
+
+	@Test
+	void rejectsCyclicValueContainersWithPaths() {
+		Map<String, Object> cyclicMap = new LinkedHashMap<>();
+		cyclicMap.put("self", cyclicMap);
+		Map<String, Object> context = new LinkedHashMap<>();
+		context.put("details", cyclicMap);
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
+				context, List.of());
+
+		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cyclic Cedar value at context.details.self refers back to context.details");
+
+		List<Object> selfYieldingCollection = new ArrayList<>();
+		selfYieldingCollection.add(selfYieldingCollection);
+		assertThatThrownBy(() -> attributeValue(selfYieldingCollection)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cyclic Cedar value at attribute[0] refers back to attribute");
+
+		Object[] cyclicArray = new Object[1];
+		cyclicArray[0] = cyclicArray;
+		assertThatThrownBy(() -> attributeValue(cyclicArray)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cyclic Cedar value at attribute[0] refers back to attribute");
+	}
+
+	@Test
+	void rejectsIndirectContainerCyclesAndAcceptsSharedAcyclicValues() {
+		Map<String, Object> map = new LinkedHashMap<>();
+		List<Object> list = new ArrayList<>();
+		map.put("items", list);
+		list.add(map);
+
+		assertThatThrownBy(() -> attributeValue(map)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cyclic Cedar value at attribute.items[0] refers back to attribute");
+
+		Map<String, Object> shared = Map.of("level", 3);
+		Map<String, Object> acyclic = new LinkedHashMap<>();
+		acyclic.put("first", shared);
+		acyclic.put("second", shared);
+		AttributeValue sharedRecord = AttributeValue.fromRecord(Map.of("level", AttributeValue.fromLongValue(3L)));
+		assertThat(attributeValue(acyclic))
+				.isEqualTo(AttributeValue.fromRecord(Map.of("first", sharedRecord, "second", sharedRecord)));
 	}
 
 	@Test
@@ -127,7 +170,12 @@ class VerifiedPermissionsRequestFactoryTests {
 
 		assertThat(sdkRequest.accessToken()).isEqualTo("jwt");
 		assertThat(sdkRequest.identityToken()).isNull();
+		assertThat(sdkRequest.action().actionType()).isEqualTo("PhotoFlash::Action");
 		assertThat(sdkRequest.resource()).isEqualTo(id("PhotoFlash::Photo", "42"));
+
+		AuthorizationRequest explicitRootAction = new AuthorizationRequest(PrincipalSource.accessToken("jwt"),
+				"ViewPhoto", new EntityRef("Photo", "42"), Map.of(), List.of(), "Action");
+		assertThat(factory.isAuthorizedWithToken(target, explicitRootAction).action().actionType()).isEqualTo("Action");
 	}
 
 	@Test
@@ -168,6 +216,36 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void mergesCanonicalCedarSetsAndDeduplicatesParentAliases() {
+		Entity plain = new Entity(new EntityRef("Photo", "42"), Map.of("tags", List.of("a", "b", "a")),
+				Set.of(new EntityRef("Album", "a1")));
+		Entity qualified = new Entity(new EntityRef("PhotoFlash::Photo", "42"),
+				Map.of("tags",
+						AttributeValue
+								.fromSet(List.of(AttributeValue.fromString("b"), AttributeValue.fromString("a")))),
+				Set.of(new EntityRef("PhotoFlash::Album", "a1")));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
+				List.of(plain, qualified));
+
+		EntityItem photo = factory.isAuthorized(target, request).entities().entityList().stream()
+				.filter(item -> item.identifier().equals(id("PhotoFlash::Photo", "42"))).findFirst().orElseThrow();
+
+		assertThat(photo.parents()).containsExactly(id("PhotoFlash::Album", "a1"));
+	}
+
+	@Test
+	void keepsExplicitSdkEntityNamespacesWhenComparingDuplicates() {
+		Entity plain = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
+		Entity rawSdk = Entity.of(new EntityRef("PhotoFlash::Photo", "42"),
+				Map.of("owner", AttributeValue.fromEntityIdentifier(id("User", "alice"))));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
+				List.of(plain, rawSdk));
+
+		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Conflicting definitions");
+	}
+
+	@Test
 	void splitsBatchesIntoChunksOfThirty() {
 		List<BatchAuthorizationRequest.Item> items = IntStream.range(0, 65)
 				.mapToObj(i -> BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "p" + i)))
@@ -182,14 +260,19 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void batchUsesCustomActionType() {
-		BatchAuthorizationRequest.Item item = new BatchAuthorizationRequest.Item("ViewPhoto",
-				new EntityRef("Photo", "1"), Map.of(), List.of(), "Custom::Action");
+	void batchKeepsExplicitActionTypesAndDefaultsNull() {
+		List<BatchAuthorizationRequest.Item> items = List.of(
+				BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "1")),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "2"), Map.of(), List.of(),
+						"Action"),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "3"), Map.of(), List.of(),
+						"Other::Action"));
 
 		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
-				new BatchAuthorizationRequest(alice, List.of(item), List.of()));
+				new BatchAuthorizationRequest(alice, items, List.of()));
 
-		assertThat(requests.get(0).requests().get(0).action().actionType()).isEqualTo("Custom::Action");
+		assertThat(requests.get(0).requests()).extracting(item -> item.action().actionType())
+				.containsExactly("PhotoFlash::Action", "Action", "Other::Action");
 	}
 
 	@Test
@@ -232,6 +315,22 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThat(requests.get(0).requests()).hasSize(2);
 		assertThat(requests.get(0).entities().entityList()).extracting(EntityItem::identifier)
 				.containsExactly(id("PhotoFlash::Album", "a1"), id("PhotoFlash::Album", "a2"));
+	}
+
+	@Test
+	void tokenBatchKeepsExplicitActionTypesAndDefaultsNull() {
+		List<BatchAuthorizationRequest.Item> items = List.of(
+				BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "1")),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "2"), Map.of(), List.of(),
+						"Action"),
+				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "3"), Map.of(), List.of(),
+						"Other::Action"));
+
+		List<BatchIsAuthorizedWithTokenRequest> requests = factory.batchIsAuthorizedWithToken(target,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"), items, List.of()));
+
+		assertThat(requests.get(0).requests()).extracting(item -> item.action().actionType())
+				.containsExactly("PhotoFlash::Action", "Action", "Other::Action");
 	}
 
 	@Test
@@ -294,10 +393,57 @@ class VerifiedPermissionsRequestFactoryTests {
 
 	@Test
 	void rejectsUnsafeRecordKeysAndDecimals() {
-		assertThatThrownBy(() -> factory.attributeValue(Map.of(1, "number")))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("nonblank Strings");
-		assertThatThrownBy(() -> factory.attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
+		assertThatThrownBy(() -> attributeValue(Map.of(1, "number"))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("nonblank Strings");
+		assertThatThrownBy(() -> attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("finite");
+	}
+
+	@Test
+	void formatsDecimalsTheWayCedarAccepts() {
+		assertThat(attributeValue(0.1f)).isEqualTo(AttributeValue.fromDecimal("0.1"));
+		assertThat(attributeValue(2.5d)).isEqualTo(AttributeValue.fromDecimal("2.5"));
+		assertThat(attributeValue(0.1 + 0.2)).isEqualTo(AttributeValue.fromDecimal("0.3"));
+		assertThat(attributeValue(1.23455d)).isEqualTo(AttributeValue.fromDecimal("1.2346"));
+		assertThat(attributeValue(new BigDecimal("1.50000"))).isEqualTo(AttributeValue.fromDecimal("1.5"));
+		assertThat(attributeValue(new BigDecimal("100"))).isEqualTo(AttributeValue.fromDecimal("100.0"));
+		assertThat(attributeValue(new BigDecimal("-0.1234"))).isEqualTo(AttributeValue.fromDecimal("-0.1234"));
+		assertThat(attributeValue(new BigDecimal("922337203685477.5807")))
+				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5807"));
+	}
+
+	@Test
+	void rejectsDecimalsCedarCannotRepresent() {
+		assertThatThrownBy(() -> attributeValue(new BigDecimal("1.23456"))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("at most 4 fraction digits");
+		assertThatThrownBy(() -> attributeValue(new BigDecimal("922337203685477.5808")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the Cedar decimal range");
+		assertThatThrownBy(() -> attributeValue(1e20)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("outside the Cedar decimal range");
+	}
+
+	@Test
+	void rejectsTokenContextKeyNextToAnAccessToken() {
+		AuthorizationRequest request = new AuthorizationRequest(PrincipalSource.accessToken("header.payload.sig"),
+				"ViewPhoto", new EntityRef("Photo", "1"), Map.of("token", Map.of("scope", "admin")), List.of());
+
+		assertThatThrownBy(() -> factory.isAuthorizedWithToken(target, request))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("'token' is reserved");
+		assertThatThrownBy(() -> factory.batchIsAuthorizedWithToken(target,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("header.payload.sig"),
+						List.of(new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"),
+								Map.of("token", "forged"), List.of())),
+						List.of())))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("'token' is reserved");
+		assertThat(factory
+				.isAuthorizedWithToken(target,
+						new AuthorizationRequest(PrincipalSource.identityToken("header.payload.sig"), "ViewPhoto",
+								new EntityRef("Photo", "1"), Map.of("token", "allowed with an ID token"), List.of()))
+				.context().contextMap()).containsKey("token");
+	}
+
+	private AttributeValue attributeValue(Object value) {
+		return factory.attributeValue(new PolicyStoreTarget("unused", null), value, "attribute");
 	}
 
 	private static EntityIdentifier id(String type, String id) {

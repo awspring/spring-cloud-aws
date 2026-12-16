@@ -16,7 +16,7 @@
 package io.awspring.cloud.verifiedpermissions.cache;
 
 import io.awspring.cloud.verifiedpermissions.AuthorizationOutcome;
-import java.time.Instant;
+import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -33,7 +33,7 @@ public final class NoOpDecisionCache implements DecisionCache {
 	}
 
 	@Override
-	public void put(DecisionCacheKey key, AuthorizationOutcome outcome, Instant expiresAt) {
+	public void put(DecisionCacheKey key, AuthorizationOutcome outcome, Duration ttl) {
 	}
 
 	@Override

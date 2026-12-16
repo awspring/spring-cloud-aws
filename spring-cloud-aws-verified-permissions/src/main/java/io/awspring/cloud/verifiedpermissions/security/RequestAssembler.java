@@ -16,7 +16,6 @@
 package io.awspring.cloud.verifiedpermissions.security;
 
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
-import io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
@@ -27,7 +26,6 @@ import io.awspring.cloud.verifiedpermissions.mapping.EntityLoadContext;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +52,7 @@ final class RequestAssembler {
 	private final List<EntityLoader> entityLoaders;
 	private final EntityGraphResolver graphResolver;
 	private final List<ContextProvider> contextProviders;
+	private final ThreadLocal<Set<RequestEntityKey>> loading = new ThreadLocal<>();
 
 	public RequestAssembler(PrincipalResolver principalResolver, List<PrincipalEntityContributor> principalContributors,
 			List<EntityResolver> entityResolvers, List<EntityLoader> entityLoaders, EntityGraphResolver graphResolver,
@@ -125,17 +124,18 @@ final class RequestAssembler {
 			Entity entity = map(resource);
 			return expand(entity.ref(), entity, target, call);
 		}
-		EntityLoader loader = loaderFor(ref);
-		if (loader == null) {
+		LoaderSelection selection = loaderFor(target, ref);
+		if (selection == null) {
 			return new Resource(ref, List.of(), true);
 		}
 		RequestEntityKey key = RequestEntityKey.of(target, ref, call.authentication());
 		CompletableFuture<Optional<Entity>> cached = state.entities().get(key);
 		if (cached == null) {
-			load(loader, List.of(ref), new EntityLoadContext(target, call), state);
-			cached = state.entities().get(key);
+			cached = load(selection.loader(), List.of(selection.ref()), new EntityLoadContext(target, call), state)
+					.get(key);
+			Assert.state(cached != null, "Entity load did not create request state for " + ref);
 		}
-		return join(cached).map(entity -> expand(ref, entity, target, call))
+		return join(key, cached).map(entity -> expand(ref, entity, target, call))
 				.orElseGet(() -> new Resource(ref, List.of(), false));
 	}
 
@@ -152,10 +152,10 @@ final class RequestAssembler {
 					.containsKey(RequestEntityKey.of(root.target(), ref, root.call().authentication()))) {
 				continue;
 			}
-			EntityLoader loader = loaderFor(ref);
-			if (loader != null) {
-				LoadGroup group = new LoadGroup(loader, root.target(), root.call().authentication());
-				groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(ref);
+			LoaderSelection selection = loaderFor(root.target(), ref);
+			if (selection != null) {
+				LoadGroup group = new LoadGroup(selection.loader(), root.target(), root.call().authentication());
+				groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(selection.ref());
 				calls.computeIfAbsent(group, ignored -> new ArrayList<>()).add(root.call());
 			}
 		}
@@ -164,28 +164,42 @@ final class RequestAssembler {
 	}
 
 	@Nullable
-	private EntityLoader loaderFor(EntityRef ref) {
-		return entityLoaders.stream().filter(candidate -> candidate.supports(ref)).findFirst().orElse(null);
+	private LoaderSelection loaderFor(PolicyStoreTarget target, EntityRef ref) {
+		EntityRef unqualified = target.unqualify(ref);
+		for (EntityLoader loader : entityLoaders) {
+			if (loader.supports(unqualified)) {
+				return new LoaderSelection(loader, unqualified);
+			}
+		}
+		return null;
 	}
 
-	private static void load(EntityLoader loader, List<EntityRef> refs, EntityLoadContext context,
-			RequestAuthorizationState state) {
+	private Map<RequestEntityKey, CompletableFuture<Optional<Entity>>> load(EntityLoader loader, List<EntityRef> refs,
+			EntityLoadContext context, RequestAuthorizationState state) {
 		Map<RequestEntityKey, EntityRef> owned = new LinkedHashMap<>();
 		Map<RequestEntityKey, CompletableFuture<Optional<Entity>>> futures = new LinkedHashMap<>();
 		for (EntityRef ref : refs) {
 			RequestEntityKey key = RequestEntityKey.of(context.target(), ref, context.call().authentication());
-			if (owned.containsKey(key)) {
+			if (futures.containsKey(key)) {
 				continue;
 			}
-			CompletableFuture<Optional<Entity>> future = new CompletableFuture<>();
-			if (state.entities().putIfAbsent(key, future) == null) {
+			CompletableFuture<Optional<Entity>> candidate = new CompletableFuture<>();
+			CompletableFuture<Optional<Entity>> existing = state.entities().putIfAbsent(key, candidate);
+			CompletableFuture<Optional<Entity>> future = existing == null ? candidate : existing;
+			futures.put(key, future);
+			if (existing == null) {
 				owned.put(key, ref);
-				futures.put(key, future);
 			}
 		}
 		if (owned.isEmpty()) {
-			return;
+			return futures;
 		}
+		Set<RequestEntityKey> currentLoads = loading.get();
+		if (currentLoads == null) {
+			currentLoads = new LinkedHashSet<>();
+			loading.set(currentLoads);
+		}
+		currentLoads.addAll(owned.keySet());
 		try {
 			Set<EntityRef> requested = Set.copyOf(owned.values());
 			Map<EntityRef, Entity> loaded = loader.loadAll(requested, context);
@@ -196,16 +210,30 @@ final class RequestAssembler {
 			});
 			owned.forEach((key, ref) -> futures.get(key).complete(Optional.ofNullable(loaded.get(ref))));
 		}
-		catch (RuntimeException | Error e) {
-			futures.forEach((key, future) -> {
+		catch (Throwable ex) {
+			// Throwable, not RuntimeException: an undeclared checked exception from a loader must not leave pending
+			// futures that later callers in the same request would wait on forever
+			owned.forEach((key, ref) -> {
+				CompletableFuture<Optional<Entity>> future = futures.get(key);
+				future.completeExceptionally(ex);
 				state.entities().remove(key, future);
-				future.completeExceptionally(e);
 			});
-			throw e;
+			throw ex;
 		}
+		finally {
+			currentLoads.removeAll(owned.keySet());
+			if (currentLoads.isEmpty()) {
+				loading.remove();
+			}
+		}
+		return futures;
 	}
 
-	private static Optional<Entity> join(CompletableFuture<Optional<Entity>> future) {
+	private Optional<Entity> join(RequestEntityKey key, CompletableFuture<Optional<Entity>> future) {
+		Set<RequestEntityKey> currentLoads = loading.get();
+		if (!future.isDone() && currentLoads != null && currentLoads.contains(key)) {
+			throw new IllegalStateException("EntityLoader re-entered loading for " + key.ref());
+		}
 		try {
 			return future.join();
 		}
@@ -229,10 +257,6 @@ final class RequestAssembler {
 		throw new IllegalArgumentException("Cannot map " + resource.getClass().getName()
 				+ " to a Verified Permissions entity. Annotate it with @AvpEntity, register an EntityResolver bean,"
 				+ " or pass an EntityRef.");
-	}
-
-	public Map<String, @Nullable Object> context(AuthorizationCall call, Map<String, ?> annotationContext) {
-		return context(call, annotationContext, null);
 	}
 
 	/**
@@ -265,30 +289,9 @@ final class RequestAssembler {
 		return result;
 	}
 
-	public AuthorizationRequest request(PrincipalSource principal, String action, Resource resource,
-			Map<String, @Nullable Object> context) {
-		return request(principal, action, null, resource, context);
-	}
-
 	public AuthorizationRequest request(PrincipalSource principal, String action, @Nullable String actionType,
 			Resource resource, Map<String, @Nullable Object> context) {
 		return new AuthorizationRequest(principal, action, resource.ref(), context, resource.entities(), actionType);
-	}
-
-	public BatchAuthorizationRequest sameResource(PrincipalSource principal, Resource resource,
-			Collection<String> actions, Map<String, @Nullable Object> context) {
-		List<BatchAuthorizationRequest.Item> items = actions.stream()
-				.map(action -> new BatchAuthorizationRequest.Item(action, resource.ref(), context, resource.entities()))
-				.toList();
-		return new BatchAuthorizationRequest(principal, items, List.of());
-	}
-
-	public BatchAuthorizationRequest sameAction(PrincipalSource principal, String action, List<Resource> resources,
-			Map<String, @Nullable Object> context) {
-		List<BatchAuthorizationRequest.Item> items = resources.stream().map(
-				resource -> new BatchAuthorizationRequest.Item(action, resource.ref(), context, resource.entities()))
-				.toList();
-		return new BatchAuthorizationRequest(principal, items, List.of());
 	}
 
 	private static void validateKey(String key) {
@@ -316,6 +319,9 @@ final class RequestAssembler {
 	 * A resource to preload, with the policy store and call it is authorized for.
 	 */
 	public record Root(Object resource, PolicyStoreTarget target, AuthorizationCall call) {
+	}
+
+	private record LoaderSelection(EntityLoader loader, EntityRef ref) {
 	}
 
 	private record LoadGroup(EntityLoader loader, PolicyStoreTarget target, @Nullable Authentication authentication) {

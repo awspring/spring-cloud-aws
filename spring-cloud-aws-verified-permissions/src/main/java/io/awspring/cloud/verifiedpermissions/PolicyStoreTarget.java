@@ -58,4 +58,15 @@ public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace
 		String type = qualifyType(ref.type());
 		return type.equals(ref.type()) ? ref : new EntityRef(type, ref.id());
 	}
+
+	/**
+	 * Returns the reference with this target's namespace removed from its type, the form entity loaders are asked
+	 * about. Types in other namespaces are returned unchanged.
+	 */
+	public EntityRef unqualify(EntityRef ref) {
+		if (namespace != null && ref.type().startsWith(namespace + "::")) {
+			return new EntityRef(ref.type().substring(namespace.length() + 2), ref.id());
+		}
+		return ref;
+	}
 }

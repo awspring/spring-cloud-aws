@@ -17,6 +17,7 @@ package io.awspring.cloud.verifiedpermissions.security;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.ClassUtils;
@@ -29,8 +30,10 @@ import org.springframework.util.ClassUtils;
  */
 final class RequestAuthorizationStateStore {
 
-	private static final String ATTRIBUTE = RequestAuthorizationStateStore.class.getName() + ".STATE";
+	private static final String ATTRIBUTE_PREFIX = RequestAuthorizationStateStore.class.getName() + ".STATE.";
+	private static final AtomicLong STORE_IDS = new AtomicLong();
 	private static final ServletRequestAccess SERVLET = ServletRequestAccess.create();
+	private final String attribute = ATTRIBUTE_PREFIX + STORE_IDS.incrementAndGet();
 	private final ThreadLocal<StateDepth> local = new ThreadLocal<>();
 
 	public <T> T within(Supplier<T> operation) {
@@ -66,10 +69,16 @@ final class RequestAuthorizationStateStore {
 	public RequestAuthorizationState current() {
 		Object request = SERVLET.current();
 		if (request != null) {
-			RequestAuthorizationState state = SERVLET.get(request);
+			RequestAuthorizationState state = SERVLET.get(request, attribute);
 			if (state == null) {
-				state = new RequestAuthorizationState();
-				SERVLET.set(request, state);
+				Object servletRequest = SERVLET.request(request);
+				synchronized (servletRequest != null ? servletRequest : request) {
+					state = SERVLET.get(request, attribute);
+					if (state == null) {
+						state = new RequestAuthorizationState();
+						SERVLET.set(request, attribute, state);
+					}
+				}
 			}
 			return state;
 		}
@@ -130,8 +139,8 @@ final class RequestAuthorizationStateStore {
 		}
 
 		@Nullable
-		RequestAuthorizationState get(Object request) {
-			return (RequestAuthorizationState) invoke(get, request, ATTRIBUTE, 0);
+		RequestAuthorizationState get(Object request, String attribute) {
+			return (RequestAuthorizationState) invoke(get, request, attribute, 0);
 		}
 
 		@Nullable
@@ -140,8 +149,8 @@ final class RequestAuthorizationStateStore {
 					: null;
 		}
 
-		void set(Object request, RequestAuthorizationState state) {
-			invoke(set, request, ATTRIBUTE, state, 0);
+		void set(Object request, String attribute, RequestAuthorizationState state) {
+			invoke(set, request, attribute, state, 0);
 		}
 
 		@Nullable

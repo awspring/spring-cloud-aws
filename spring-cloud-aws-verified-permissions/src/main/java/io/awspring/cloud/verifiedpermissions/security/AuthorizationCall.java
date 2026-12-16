@@ -19,6 +19,7 @@ import io.awspring.cloud.verifiedpermissions.EntityRef;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
 import org.springframework.security.core.Authentication;
+import org.springframework.util.Assert;
 
 /**
  * Metadata available while resolving one authorization call.
@@ -30,12 +31,30 @@ import org.springframework.security.core.Authentication;
  * @param returnObject the method return value, if any
  * @param tokenModeOverride token mode override supplied by the annotation
  * @param actionType the action type, if one was supplied
+ * @param maxDepth related-entity traversal depth for this call, or {@link #DEFAULT_MAX_DEPTH} to use the configured
+ * {@code entity-loading.max-depth}
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record AuthorizationCall(@Nullable Authentication authentication, String action, EntityRef resource,
 		@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject,
-		TokenModeOverride tokenModeOverride, @Nullable String actionType) {
+		TokenModeOverride tokenModeOverride, @Nullable String actionType, int maxDepth) {
+
+	/**
+	 * Marker for "use the configured {@code entity-loading.max-depth}".
+	 */
+	public static final int DEFAULT_MAX_DEPTH = -1;
+
+	public AuthorizationCall {
+		Assert.isTrue(maxDepth >= DEFAULT_MAX_DEPTH, "maxDepth must be -1 (configured default) or not negative");
+	}
+
+	public AuthorizationCall(@Nullable Authentication authentication, String action, EntityRef resource,
+			@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject,
+			TokenModeOverride tokenModeOverride, @Nullable String actionType) {
+		this(authentication, action, resource, methodInvocation, returnObject, tokenModeOverride, actionType,
+				DEFAULT_MAX_DEPTH);
+	}
 
 	public AuthorizationCall(@Nullable Authentication authentication, String action, EntityRef resource,
 			@Nullable MethodInvocation methodInvocation, @Nullable Object returnObject,

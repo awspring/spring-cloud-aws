@@ -21,11 +21,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
+import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
+import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
 import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
+import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
+import io.awspring.cloud.verifiedpermissions.security.AuthorizationCall;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
+import io.awspring.cloud.verifiedpermissions.security.TokenMode;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationHandler;
@@ -34,6 +40,9 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +57,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.Advisor;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.ApplicationContext;
@@ -55,6 +66,7 @@ import org.springframework.context.annotation.AnnotationConfigApplicationContext
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
+import org.springframework.core.annotation.AnnotationConfigurationException;
 import org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
@@ -77,6 +89,8 @@ class AvpMethodSecurityTests {
 
 	private static final List<Observation.Context> observationScopes = new CopyOnWriteArrayList<>();
 
+	private static final List<Integer> resolvedDepths = new CopyOnWriteArrayList<>();
+
 	private AnnotationConfigApplicationContext context;
 
 	private PhotoService service;
@@ -86,6 +100,7 @@ class AvpMethodSecurityTests {
 		authorizationEvents.clear();
 		observations.clear();
 		observationScopes.clear();
+		resolvedDepths.clear();
 		context = new AnnotationConfigApplicationContext();
 		context.registerBean(PolicyStub.class, () -> policies);
 		context.register(Config.class);
@@ -99,6 +114,78 @@ class AvpMethodSecurityTests {
 	void tearDown() {
 		SecurityContextHolder.clearContext();
 		context.close();
+	}
+
+	@Test
+	void annotationMaxDepthIsPassedToEntityGraphResolution() {
+		service.viewDeep("1");
+		assertThat(resolvedDepths).isNotEmpty().containsOnly(3);
+
+		resolvedDepths.clear();
+		service.albumShallow(List.of(new Photo("1", "alice")));
+		assertThat(resolvedDepths).isNotEmpty().containsOnly(0);
+
+		resolvedDepths.clear();
+		service.findDeep("1");
+		assertThat(resolvedDepths).isNotEmpty().containsOnly(1);
+
+		resolvedDepths.clear();
+		service.view(new Photo("1", "alice"));
+		assertThat(resolvedDepths).isNotEmpty().containsOnly(AuthorizationCall.DEFAULT_MAX_DEPTH);
+	}
+
+	@Test
+	void queryDepthTakesPrecedenceOverAnnotationDepth() {
+		service.viewWithQueryAndAnnotationDepth("1");
+		assertThat(resolvedDepths).as("the query sets no depth, so the annotation's applies").isNotEmpty()
+				.containsOnly(2);
+
+		resolvedDepths.clear();
+		service.viewWithDeepQuery("1");
+		assertThat(resolvedDepths).isNotEmpty().containsOnly(4);
+	}
+
+	@Test
+	void rejectsAnnotationDepthBelowTheDefaultMarker() {
+		assertThatThrownBy(() -> service.invalidDepth("1")).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("maxDepth -2");
+	}
+
+	@Test
+	void classLevelAnnotationOnAProxiedRepositoryInterfaceIsEnforced() {
+		PhotoRepository repository = context.getBean(PhotoRepository.class);
+
+		assertThat(repository.findById("1")).isEqualTo("photo 1");
+		assertThatThrownBy(() -> repository.findById("2")).isInstanceOf(AuthorizationDeniedException.class);
+		assertThat(policies.requests).extracting(AuthorizationRequest::resource)
+				.containsExactly(EntityRef.of("Photo", "1"), EntityRef.of("Photo", "2"));
+	}
+
+	@Test
+	void classLevelAnnotationAppliesToInheritedMethods() {
+		AlbumService albums = context.getBean(AlbumService.class);
+
+		assertThat(albums.open("1")).isEqualTo("opened 1");
+		assertThatThrownBy(() -> albums.open("2")).isInstanceOf(AuthorizationDeniedException.class);
+	}
+
+	@Test
+	void rejectsTwoAnnotationsOfTheSameTypeOnOneMethod() {
+		assertThatThrownBy(() -> service.deleteAndView("1")).isInstanceOf(AnnotationConfigurationException.class);
+		assertThat(policies.requests).isEmpty();
+	}
+
+	@Test
+	void postFilterKeepsTheDeclaredCollectionTypeAndDuplicates() {
+		Photo one = new Photo("1", "alice");
+		Photo two = new Photo("2", "bob");
+		Photo three = new Photo("3", "carol");
+
+		ArrayDeque<Photo> deque = service.albumDeque(new ArrayDeque<>(List.of(one, two, three)));
+		Collection<Photo> collection = service.albumCollection(new ArrayDeque<>(List.of(one, one, two)));
+
+		assertThat(deque).isInstanceOf(ArrayDeque.class).containsExactly(one, three);
+		assertThat(collection).containsExactly(one, one);
 	}
 
 	@Test
@@ -188,6 +275,13 @@ class AvpMethodSecurityTests {
 		assertThat(service.find("1").id()).isEqualTo("1");
 		assertThatThrownBy(() -> service.find("2")).isInstanceOf(AuthorizationDeniedException.class);
 		assertThatThrownBy(service::findNothing).isInstanceOf(AuthorizationDeniedException.class);
+		assertThatThrownBy(service::findNothingById).isInstanceOf(AuthorizationDeniedException.class);
+	}
+
+	@Test
+	void preAuthorizeRejectsNullResourceId() {
+		assertThatThrownBy(() -> service.deletePhoto(null)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("resourceId expression").hasMessageContaining("evaluated to null");
 	}
 
 	@Test
@@ -256,6 +350,8 @@ class AvpMethodSecurityTests {
 				.hasMessageContaining("Collection, array, Map, Optional and Stream");
 		assertThatThrownBy(() -> service.unsupportedIterable()).isInstanceOf(IllegalStateException.class)
 				.hasMessageContaining("Collection, array, Map, Optional and Stream");
+		assertThatThrownBy(() -> service.unsupportedStreamSubtype()).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining(PhotoStream.class.getName());
 		assertThat(service.unsupportedCalled).isFalse();
 	}
 
@@ -324,8 +420,15 @@ class AvpMethodSecurityTests {
 
 		@Bean
 		VerifiedPermissionsAuthorizer avp(PolicyStub policies) {
+			DefaultEntityGraphResolver graph = new DefaultEntityGraphResolver(List.of(), 2);
+			EntityGraphResolver recording = (roots, loadContext) -> {
+				resolvedDepths.add(loadContext.call().maxDepth());
+				return graph.resolve(roots, loadContext);
+			};
 			return new VerifiedPermissionsAuthorizer(policies.blocking(), new DefaultPrincipalResolver(),
-					List.of(new AnnotatedEntityResolver()));
+					List.of(new AnnotatedEntityResolver()), List.of(), recording, List.of(), List.of(),
+					call -> new PolicyStoreTarget("default", null), call -> TokenMode.ENTITY, new NoOpDecisionCache(),
+					Duration.ofSeconds(10), Duration.ofSeconds(5), true);
 		}
 
 		@Bean
@@ -336,6 +439,32 @@ class AvpMethodSecurityTests {
 		@Bean
 		PhotoAuthorization photoAuthorization() {
 			return new PhotoAuthorization();
+		}
+
+		@Bean
+		AlbumService albumService() {
+			return new AlbumService();
+		}
+
+		/**
+		 * Mimics a Spring Data repository: the bean is a JDK proxy whose target does not implement the annotated
+		 * interface, and the method-security proxy is created around it.
+		 */
+		@Bean
+		FactoryBean<PhotoRepository> photoRepository() {
+			return new FactoryBean<>() {
+				@Override
+				public PhotoRepository getObject() {
+					ProxyFactory factory = new ProxyFactory(new BaseRepositoryImpl());
+					factory.addInterface(PhotoRepository.class);
+					return (PhotoRepository) factory.getProxy();
+				}
+
+				@Override
+				public Class<?> getObjectType() {
+					return PhotoRepository.class;
+				}
+			};
 		}
 
 		@Bean
@@ -398,6 +527,37 @@ class AvpMethodSecurityTests {
 	@interface CanDeletePhoto {
 	}
 
+	@Target({ ElementType.METHOD, ElementType.TYPE })
+	@Retention(RetentionPolicy.RUNTIME)
+	@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+	@interface CanViewPhoto {
+	}
+
+	public interface BaseRepository<ID> {
+		String findById(ID id);
+	}
+
+	public static class BaseRepositoryImpl implements BaseRepository<String> {
+		@Override
+		public String findById(String id) {
+			return "photo " + id;
+		}
+	}
+
+	public static class BaseAlbumService {
+		public String open(String id) {
+			return "opened " + id;
+		}
+	}
+
+	@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+	public static class AlbumService extends BaseAlbumService {
+	}
+
+	@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+	public interface PhotoRepository extends BaseRepository<String> {
+	}
+
 	public static class PhotoAuthorization {
 
 		public AuthorizationQuery viewQuery(String id) {
@@ -428,6 +588,13 @@ class AvpMethodSecurityTests {
 		public AuthorizationQuery commonResourceQuery() {
 			return new AuthorizationQuery("ViewPhoto", EntityRef.of("Album", "a1"), Map.of(), null);
 		}
+
+		public AuthorizationQuery deepViewQuery(String id) {
+			return viewQuery(id).withMaxDepth(4);
+		}
+	}
+
+	public interface PhotoStream extends Stream<Photo> {
 	}
 
 	static class PhotoService {
@@ -466,6 +633,22 @@ class AvpMethodSecurityTests {
 			return "deleted " + id;
 		}
 
+		@CanDeletePhoto
+		@CanViewPhoto
+		public String deleteAndView(String id) {
+			return "deleted " + id;
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public ArrayDeque<Photo> albumDeque(ArrayDeque<Photo> photos) {
+			return photos;
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public Collection<Photo> albumCollection(Collection<Photo> photos) {
+			return photos;
+		}
+
 		@AvpPreAuthorize(resourceType = "Album", resourceId = "#albumId", context = "{'query': #query}")
 		public void search(String albumId, String query) {
 		}
@@ -482,6 +665,11 @@ class AvpMethodSecurityTests {
 
 		@AvpPostAuthorize(action = "ViewPhoto")
 		public Photo findNothing() {
+			return null;
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "returnObject?.id")
+		public Photo findNothingById() {
 			return null;
 		}
 
@@ -537,9 +725,41 @@ class AvpMethodSecurityTests {
 			return () -> List.of(new Photo("1", "alice")).iterator();
 		}
 
+		@AvpPostFilter(action = "ViewPhoto")
+		public PhotoStream unsupportedStreamSubtype() {
+			this.unsupportedCalled = true;
+			return null;
+		}
+
 		@PreAuthorize("@avp.authorize('ViewPhoto', 'Photo', #id)")
 		public String viewWithSpel(String id) {
 			return "viewed " + id;
+		}
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id", maxDepth = 3)
+		public void viewDeep(String id) {
+		}
+
+		@AvpPreAuthorize(query = "@photoAuthorization.viewQuery(#id)", maxDepth = 2)
+		public void viewWithQueryAndAnnotationDepth(String id) {
+		}
+
+		@AvpPreAuthorize(query = "@photoAuthorization.deepViewQuery(#id)", maxDepth = 1)
+		public void viewWithDeepQuery(String id) {
+		}
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id", maxDepth = -2)
+		public void invalidDepth(String id) {
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto", maxDepth = 1)
+		public Photo findDeep(String id) {
+			return new Photo(id, "bob");
+		}
+
+		@AvpPostFilter(action = "ViewPhoto", maxDepth = 0)
+		public List<Photo> albumShallow(List<Photo> photos) {
+			return photos;
 		}
 	}
 }

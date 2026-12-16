@@ -99,6 +99,7 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		}
 		List<Field> idFields = new ArrayList<>();
 		List<AttributeField> attributes = new ArrayList<>();
+		Map<String, Field> attributeFields = new LinkedHashMap<>();
 		List<ParentField> parents = new ArrayList<>();
 		ReflectionUtils.doWithFields(type, field -> {
 			// record component annotations are propagated to the backing field
@@ -108,8 +109,14 @@ public class AnnotatedEntityResolver implements EntityResolver {
 			AvpAttribute attribute = field.getAnnotation(AvpAttribute.class);
 			if (attribute != null) {
 				ReflectionUtils.makeAccessible(field);
-				attributes.add(new AttributeField(field,
-						StringUtils.hasText(attribute.value()) ? attribute.value() : field.getName(),
+				String name = StringUtils.hasText(attribute.value()) ? attribute.value() : field.getName();
+				Field existing = attributeFields.putIfAbsent(name, field);
+				if (existing != null) {
+					throw new IllegalStateException(type.getName() + " has duplicate @AvpAttribute name '" + name
+							+ "' on " + existing.getDeclaringClass().getName() + "." + existing.getName() + " and "
+							+ field.getDeclaringClass().getName() + "." + field.getName());
+				}
+				attributes.add(new AttributeField(field, name,
 						StringUtils.hasText(attribute.entityType()) ? attribute.entityType() : null));
 			}
 			AvpParent parent = field.getAnnotation(AvpParent.class);

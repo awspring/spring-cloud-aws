@@ -34,20 +34,30 @@ import org.springframework.util.Assert;
  * @param resource an {@code EntityRef}, an {@code Entity}, or an object an entity resolver can map
  * @param context annotation or caller context for this query
  * @param returnObject the method return value the query belongs to, if any
- * @param entities additional entities the policies need
+ * @param entities additional entities the policies need; they cannot redefine the authenticated principal, its related
+ * entities or the groups they belong to
  * @param actionType Cedar action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
  * configured namespace's {@code Action} type. Verified Permissions validates this value.
+ * @param maxDepth related-entity traversal depth for this query, or {@link AuthorizationCall#DEFAULT_MAX_DEPTH} to use
+ * the configured {@code entity-loading.max-depth}
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record AuthorizationQuery(String action, Object resource, Map<String, ?> context,
-		@Nullable Object returnObject, List<Entity> entities, @Nullable String actionType) {
+		@Nullable Object returnObject, List<Entity> entities, @Nullable String actionType, int maxDepth) {
 
 	public AuthorizationQuery {
 		Assert.hasText(action, "action must not be empty");
 		Assert.notNull(resource, "resource must not be null");
+		Assert.isTrue(maxDepth >= AuthorizationCall.DEFAULT_MAX_DEPTH,
+				"maxDepth must be -1 (configured default) or not negative");
 		context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
 		entities = List.copyOf(entities);
+	}
+
+	public AuthorizationQuery(String action, Object resource, Map<String, ?> context, @Nullable Object returnObject,
+			List<Entity> entities, @Nullable String actionType) {
+		this(action, resource, context, returnObject, entities, actionType, AuthorizationCall.DEFAULT_MAX_DEPTH);
 	}
 
 	public AuthorizationQuery(String action, Object resource, Map<String, ?> context,
@@ -62,6 +72,17 @@ public record AuthorizationQuery(String action, Object resource, Map<String, ?> 
 	 */
 	public AuthorizationQuery withReturnObject(@Nullable Object returnObject) {
 		return new AuthorizationQuery(this.action, this.resource, this.context, returnObject, this.entities,
-				this.actionType);
+				this.actionType, this.maxDepth);
+	}
+
+	/**
+	 * Returns a copy of this query with the given related-entity traversal depth.
+	 * @param maxDepth the depth, or {@link AuthorizationCall#DEFAULT_MAX_DEPTH} to use the configured
+	 * {@code entity-loading.max-depth}
+	 * @return the copy
+	 */
+	public AuthorizationQuery withMaxDepth(int maxDepth) {
+		return new AuthorizationQuery(this.action, this.resource, this.context, this.returnObject, this.entities,
+				this.actionType, maxDepth);
 	}
 }

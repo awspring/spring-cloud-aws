@@ -35,7 +35,9 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 
 	public static final String PREFIX = "spring.cloud.aws.verified-permissions";
 
-	/** Policy store id or alias. */
+	/**
+	 * Policy store id or alias. Required unless the application declares its own PolicyStoreResolver bean.
+	 */
 	@Nullable
 	private String policyStoreId;
 	/** Cedar namespace added to unqualified types. */
@@ -128,9 +130,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	@Override
 	public void validate(Object target, Errors errors) {
 		VerifiedPermissionsProperties properties = (VerifiedPermissionsProperties) target;
-		if (!StringUtils.hasText(properties.getPolicyStoreId())) {
-			errors.rejectValue("policyStoreId", "required", "Policy store id must be provided");
-		}
 		if (properties.getTokenMode() == null) {
 			errors.rejectValue("tokenMode", "required", "Token mode must be provided");
 		}
@@ -148,18 +147,11 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 					"Entity loading max depth must not be negative");
 		}
 		Cache cache = properties.getCache();
-		if (cache.getStrategy() == null) {
-			errors.rejectValue("cache.strategy", "required", "Cache strategy must be provided");
-		}
 		if (cache.getTtl() == null || cache.getTtl().isZero() || cache.getTtl().isNegative()) {
 			errors.rejectValue("cache.ttl", "positive", "Cache TTL must be positive");
 		}
 		if (cache.getMaxSize() <= 0) {
 			errors.rejectValue("cache.maxSize", "positive", "Cache max size must be positive");
-		}
-		if (cache.getStrategy() == CacheStrategy.CONCURRENT && cache.getMaxSize() > Integer.MAX_VALUE) {
-			errors.rejectValue("cache.maxSize", "tooLarge",
-					"Concurrent cache max size must not exceed " + Integer.MAX_VALUE);
 		}
 		if (cache.getTokenExpirySkew() == null || cache.getTokenExpirySkew().isNegative()) {
 			errors.rejectValue("cache.tokenExpirySkew", "positiveOrZero",
@@ -191,7 +183,10 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	}
 
 	public static class EntityLoading {
-		/** Maximum related-entity traversal depth; must not be negative. */
+		/**
+		 * Default related-entity traversal depth; must not be negative. The maxDepth annotation attribute and
+		 * AuthorizationQuery.withMaxDepth override it per call.
+		 */
 		private int maxDepth = 2;
 
 		public int getMaxDepth() {
@@ -220,10 +215,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	public static class Cache {
 		/** Whether cross-request decision caching is enabled. */
 		private boolean enabled;
-		/**
-		 * Built-in cache strategy. Caffeine is the production default; concurrent is for tests and small applications.
-		 */
-		private CacheStrategy strategy = CacheStrategy.CAFFEINE;
 		/** Maximum decision lifetime; must be positive. */
 		private Duration ttl = Duration.ofSeconds(10);
 		/** Maximum number of cached decisions; must be positive. */
@@ -237,14 +228,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 
 		public void setEnabled(boolean enabled) {
 			this.enabled = enabled;
-		}
-
-		public CacheStrategy getStrategy() {
-			return strategy;
-		}
-
-		public void setStrategy(CacheStrategy strategy) {
-			this.strategy = strategy;
 		}
 
 		public Duration getTtl() {
@@ -270,9 +253,5 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		public void setTokenExpirySkew(Duration tokenExpirySkew) {
 			this.tokenExpirySkew = tokenExpirySkew;
 		}
-	}
-
-	public enum CacheStrategy {
-		CONCURRENT, CAFFEINE
 	}
 }

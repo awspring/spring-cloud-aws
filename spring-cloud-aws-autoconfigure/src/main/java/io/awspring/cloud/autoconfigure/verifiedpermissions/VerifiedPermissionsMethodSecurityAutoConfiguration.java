@@ -26,8 +26,8 @@ import org.springframework.aop.Advisor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -39,6 +39,8 @@ import org.springframework.security.authorization.AuthorizationEventPublisher;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.ObservationAuthorizationManager;
 import org.springframework.security.authorization.SpringAuthorizationEventPublisher;
+import org.springframework.security.authorization.method.AuthorizationAdvisor;
+import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.authorization.method.MethodInvocationResult;
@@ -53,15 +55,22 @@ import org.springframework.util.function.SingletonSupplier;
  */
 @AutoConfiguration(after = { VerifiedPermissionsAutoConfiguration.class,
 		VerifiedPermissionsSecurityAutoConfiguration.class })
-@ConditionalOnClass(name = { "org.springframework.security.authorization.AuthorizationManager",
+@ConditionalOnClass(name = {
+		"io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorizeAuthorizationManager",
+		"org.springframework.security.authorization.AuthorizationManager",
 		"org.springframework.security.access.expression.method.MethodSecurityExpressionHandler",
 		"org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler",
 		"org.springframework.security.core.context.SecurityContextHolderStrategy", "org.springframework.aop.Advisor",
 		"org.aopalliance.intercept.MethodInvocation" })
-@ConditionalOnProperty(name = "spring.cloud.aws.verified-permissions.enabled", havingValue = "true", matchIfMissing = true)
-@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-		+ ".method-security", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = { "enabled",
+		"method-security.enabled" }, matchIfMissing = true)
 public class VerifiedPermissionsMethodSecurityAutoConfiguration {
+
+	private static final String PRE_AUTHORIZE_ADVISOR = "preAuthorizeAuthorizationMethodInterceptor";
+
+	private static final String POST_AUTHORIZE_ADVISOR = "postAuthorizeAuthorizationMethodInterceptor";
+
+	private static final String POST_FILTER_ADVISOR = "postFilterAuthorizationMethodInterceptor";
 
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
@@ -76,6 +85,8 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		manager = new ObservationAuthorizationManager<>(registry, manager);
 		AuthorizationManagerBeforeMethodInterceptor interceptor = AvpPreAuthorizeAuthorizationManager
 				.interceptor(manager);
+		interceptor.setOrder(
+				advisorOrder(context, PRE_AUTHORIZE_ADVISOR, AuthorizationInterceptorsOrder.PRE_AUTHORIZE) + 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 		interceptor.setAuthorizationEventPublisher(
 				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
@@ -97,6 +108,8 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		manager = new ObservationAuthorizationManager<>(registry, manager);
 		AuthorizationManagerAfterMethodInterceptor interceptor = AvpPostAuthorizeAuthorizationManager
 				.interceptor(manager);
+		interceptor.setOrder(
+				advisorOrder(context, POST_AUTHORIZE_ADVISOR, AuthorizationInterceptorsOrder.POST_AUTHORIZE) - 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 		interceptor.setAuthorizationEventPublisher(
 				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
@@ -112,11 +125,20 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy, ApplicationContext context) {
 		AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(
 				SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
+		interceptor
+				.setOrder(advisorOrder(context, POST_FILTER_ADVISOR, AuthorizationInterceptorsOrder.POST_FILTER) - 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 		interceptor.setObservationRegistry(observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP));
 		interceptor.setAuthorizationEventPublisher(
 				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
 		return interceptor;
+	}
+
+	private static int advisorOrder(ApplicationContext context, String advisorBeanName,
+			AuthorizationInterceptorsOrder fallback) {
+		return context.containsBean(advisorBeanName)
+				? context.getBean(advisorBeanName, AuthorizationAdvisor.class).getOrder()
+				: fallback.getOrder();
 	}
 
 	static Supplier<MethodSecurityExpressionHandler> expressionHandler(

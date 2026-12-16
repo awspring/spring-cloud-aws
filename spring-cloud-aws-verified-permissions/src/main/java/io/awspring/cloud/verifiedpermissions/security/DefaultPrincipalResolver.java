@@ -61,8 +61,6 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 			"org.springframework.security.oauth2.core.oidc.user.OidcUser",
 			DefaultPrincipalResolver.class.getClassLoader());
 
-	private final TokenMode tokenMode;
-
 	private final String principalEntityType;
 
 	private final String groupEntityType;
@@ -70,24 +68,16 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	private final String rolePrefix;
 
 	public DefaultPrincipalResolver() {
-		this(TokenMode.ENTITY, "User", "Role", "ROLE_");
+		this("User", "Role", "ROLE_");
 	}
 
-	public DefaultPrincipalResolver(TokenMode tokenMode, String principalEntityType, String groupEntityType,
-			String rolePrefix) {
-		Assert.notNull(tokenMode, "tokenMode must not be null");
+	public DefaultPrincipalResolver(String principalEntityType, String groupEntityType, String rolePrefix) {
 		Assert.hasText(principalEntityType, "principalEntityType must not be empty");
 		Assert.hasText(groupEntityType, "groupEntityType must not be empty");
 		Assert.notNull(rolePrefix, "rolePrefix must not be null");
-		this.tokenMode = tokenMode;
 		this.principalEntityType = principalEntityType;
 		this.groupEntityType = groupEntityType;
 		this.rolePrefix = rolePrefix;
-	}
-
-	@Nullable
-	public PrincipalSource resolve(@Nullable Authentication authentication) {
-		return resolve(authentication, tokenMode);
 	}
 
 	@Override

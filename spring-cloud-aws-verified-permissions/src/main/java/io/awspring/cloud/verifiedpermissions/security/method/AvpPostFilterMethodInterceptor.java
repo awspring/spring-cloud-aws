@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.Set;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.function.Function;
@@ -125,19 +126,20 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		Function<Object, AuthorizationQuery> query = attributes.query() != null
 				? element -> evaluator.evaluateFilterQuery(attributes, () -> authentication, invocation, element)
 				: element -> new AuthorizationQuery(attributes.action(), resource.apply(element),
-						evaluator.evaluateFilterContext(attributes, () -> authentication, invocation, element),
-						element);
+						evaluator.evaluateFilterContext(attributes, () -> authentication, invocation, element), element,
+						List.of(), null, attributes.maxDepth());
 		Function<List<Object>, List<Object>> filter = elements -> filterQueries(elements, query, authorizer,
 				authentication, invocation, attributes.tokenMode());
+		Class<?> returnType = invocation.getMethod().getReturnType();
 		if (result instanceof Collection<?> collection) {
 			List<Object> allowed = filter.apply(new ArrayList<>(collection));
-			Collection<Object> filtered = CollectionFactory.createApproximateCollection(collection, allowed.size());
+			Collection<Object> filtered = filteredCollection(collection, returnType, allowed.size());
 			filtered.addAll(allowed);
 			return filtered;
 		}
 		if (result instanceof Map<?, ?> map) {
 			List<Object> allowed = filter.apply(new ArrayList<>(map.entrySet()));
-			Map<Object, Object> filtered = CollectionFactory.createApproximateMap(map, allowed.size());
+			Map<Object, Object> filtered = filteredMap(map, returnType, allowed.size());
 			for (Object element : allowed) {
 				Map.Entry<?, ?> entry = (Map.Entry<?, ?>) element;
 				filtered.put(entry.getKey(), entry.getValue());
@@ -169,10 +171,51 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		throw unsupported(result.getClass());
 	}
 
+	/**
+	 * Creates the collection for the allowed elements. Sets keep their kind (including a sorted set's comparator);
+	 * every other collection becomes a list so that order and duplicates survive. When that does not fit the declared
+	 * return type, for example {@code ArrayDeque}, a new instance of the returned collection's class is used.
+	 */
+	private static Collection<Object> filteredCollection(Collection<?> source, Class<?> returnType, int size) {
+		Collection<Object> filtered = source instanceof Set
+				? CollectionFactory.createApproximateCollection(source, size)
+				: new ArrayList<>(size);
+		return returnType.isInstance(filtered) ? filtered : newInstance(source.getClass(), returnType, size);
+	}
+
+	private static Map<Object, Object> filteredMap(Map<?, ?> source, Class<?> returnType, int size) {
+		Map<Object, Object> filtered = CollectionFactory.createApproximateMap(source, size);
+		if (returnType.isInstance(filtered)) {
+			return filtered;
+		}
+		try {
+			return CollectionFactory.createMap(source.getClass(), size);
+		}
+		catch (IllegalArgumentException ex) {
+			throw cannotCreate(source.getClass(), returnType, ex);
+		}
+	}
+
+	private static Collection<Object> newInstance(Class<?> type, Class<?> returnType, int size) {
+		try {
+			return CollectionFactory.createCollection(type, size);
+		}
+		catch (IllegalArgumentException ex) {
+			throw cannotCreate(type, returnType, ex);
+		}
+	}
+
+	private static IllegalStateException cannotCreate(Class<?> type, Class<?> returnType, Exception cause) {
+		return new IllegalStateException(
+				"@AvpPostFilter cannot create a filtered " + type.getName() + " for the declared return type "
+						+ returnType.getName() + ". Declare an interface such as List, Set, Collection or Map instead.",
+				cause);
+	}
+
 	private static boolean isSupported(Class<?> type) {
 		return type == Object.class || type.isArray() || Collection.class.isAssignableFrom(type)
 				|| Map.class.isAssignableFrom(type) || Optional.class.isAssignableFrom(type)
-				|| Stream.class.isAssignableFrom(type);
+				|| type.isAssignableFrom(Stream.class);
 	}
 
 	private static IllegalStateException unsupported(Class<?> type) {
