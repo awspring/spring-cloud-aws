@@ -15,6 +15,8 @@
  */
 package io.awspring.cloud.autoconfigure.sqs;
 
+import com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient;
+import com.amazon.sqs.javamessaging.ExtendedAsyncClientConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.awspring.cloud.autoconfigure.AwsAsyncClientCustomizer;
 import io.awspring.cloud.autoconfigure.core.AwsClientBuilderConfigurer;
@@ -52,9 +54,13 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClas
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.PropertyMapper;
+import org.springframework.boot.thread.Threading;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.Environment;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
+import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import tools.jackson.databind.json.JsonMapper;
@@ -67,6 +73,7 @@ import tools.jackson.databind.json.JsonMapper;
  * @author Wei Jiang
  * @author Dongha Kim
  * @author Jeongmin Kim
+ * @author Matej Nedic
  * @since 3.0
  */
 @AutoConfiguration
@@ -83,16 +90,68 @@ public class SqsAutoConfiguration {
 		this.sqsProperties = sqsProperties;
 	}
 
-	@ConditionalOnMissingBean
-	@Bean
-	public SqsAsyncClient sqsAsyncClient(AwsClientBuilderConfigurer awsClientBuilderConfigurer,
+	static SqsAsyncClient createSqsAsyncClient(SqsProperties sqsProperties,
+			AwsClientBuilderConfigurer awsClientBuilderConfigurer,
 			ObjectProvider<AwsConnectionDetails> connectionDetails,
 			ObjectProvider<SqsAsyncClientCustomizer> sqsAsyncClientCustomizers,
 			ObjectProvider<AwsAsyncClientCustomizer> awsAsyncClientCustomizers) {
 		return awsClientBuilderConfigurer
-				.configureAsyncClient(SqsAsyncClient.builder(), this.sqsProperties, connectionDetails.getIfAvailable(),
+				.configureAsyncClient(SqsAsyncClient.builder(), sqsProperties, connectionDetails.getIfAvailable(),
 						sqsAsyncClientCustomizers.orderedStream(), awsAsyncClientCustomizers.orderedStream())
 				.build();
+	}
+
+	@ConditionalOnMissingClass(value = "com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient")
+	@Configuration
+	static class SqsClientConfiguration {
+
+		private final SqsProperties sqsProperties;
+
+		SqsClientConfiguration(SqsProperties sqsProperties) {
+			this.sqsProperties = sqsProperties;
+		}
+
+		@ConditionalOnMissingBean
+		@Bean
+		public SqsAsyncClient sqsAsyncClient(AwsClientBuilderConfigurer awsClientBuilderConfigurer,
+				ObjectProvider<AwsConnectionDetails> connectionDetails,
+				ObjectProvider<SqsAsyncClientCustomizer> sqsAsyncClientCustomizers,
+				ObjectProvider<AwsAsyncClientCustomizer> awsAsyncClientCustomizers) {
+			return createSqsAsyncClient(this.sqsProperties, awsClientBuilderConfigurer, connectionDetails,
+					sqsAsyncClientCustomizers, awsAsyncClientCustomizers);
+		}
+
+	}
+
+	@ConditionalOnClass(name = "com.amazon.sqs.javamessaging.AmazonSQSExtendedAsyncClient")
+	@ConditionalOnProperty(prefix = "spring.cloud.aws.sqs.extended", name = "bucket")
+	@Configuration
+	static class SqsExtendedClientConfiguration {
+
+		private final SqsProperties sqsProperties;
+
+		SqsExtendedClientConfiguration(SqsProperties sqsProperties) {
+			this.sqsProperties = sqsProperties;
+		}
+
+		@ConditionalOnMissingBean
+		@Bean
+		public SqsAsyncClient sqsAsyncClient(AwsClientBuilderConfigurer awsClientBuilderConfigurer,
+				ObjectProvider<AwsConnectionDetails> connectionDetails,
+				ObjectProvider<SqsAsyncClientCustomizer> sqsAsyncClientCustomizers,
+				ObjectProvider<AwsAsyncClientCustomizer> awsAsyncClientCustomizers, S3AsyncClient s3AsyncClient) {
+			SqsAsyncClient sqsAsyncClient = createSqsAsyncClient(this.sqsProperties, awsClientBuilderConfigurer,
+					connectionDetails, sqsAsyncClientCustomizers, awsAsyncClientCustomizers);
+			SqsExtendedClientProperties props = this.sqsProperties.getExtended();
+			ExtendedAsyncClientConfiguration extendedConfig = new ExtendedAsyncClientConfiguration()
+					.withPayloadSupportEnabled(s3AsyncClient, props.getBucket(), props.isCleanupS3Payload())
+					.withIgnorePayloadNotFound(props.isIgnorePayloadNotFound()).withS3KeyPrefix(props.getS3KeyPrefix());
+			if (!props.isUseLegacyReservedAttributeName()) {
+				extendedConfig = extendedConfig.withLegacyReservedAttributeNameDisabled();
+			}
+			return new AmazonSQSExtendedAsyncClient(sqsAsyncClient, extendedConfig);
+		}
+
 	}
 
 	@ConditionalOnMissingBean
@@ -130,7 +189,7 @@ public class SqsAutoConfiguration {
 			ObjectProvider<AcknowledgementResultCallback<Object>> acknowledgementResultCallback,
 			ObjectProvider<AsyncAcknowledgementResultCallback<Object>> asyncAcknowledgementResultCallback,
 			ObjectProvider<JacksonMessageConverterMigration> messageConverterFactory,
-			MessagingMessageConverter<?> messagingMessageConverter) {
+			MessagingMessageConverter<?> messagingMessageConverter, Environment environment) {
 
 		SqsMessageListenerContainerFactory<Object> factory = new SqsMessageListenerContainerFactory<>();
 		factory.configure(this::configureProperties);
@@ -147,6 +206,18 @@ public class SqsAutoConfiguration {
 					.ifAvailable(registry -> factory.configure(options -> options.observationRegistry(registry)));
 			observationConventionProvider
 					.ifAvailable(convention -> factory.configure(options -> options.observationConvention(convention)));
+		}
+		// Threading.VIRTUAL checks both spring.threads.virtual.enabled and that the JVM is Java 21+,
+		// so on older JVMs this is a no-op and the container keeps its default platform-thread executors.
+		// spring.cloud.aws.sqs.listener.virtual-threads-enabled=false keeps platform threads for SQS listeners.
+		if (Threading.VIRTUAL.isActive(environment) && this.sqsProperties.getListener().isVirtualThreadsEnabled()) {
+			SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor("sqs-listener-");
+			executor.setVirtualThreads(true);
+			factory.configure(options -> options.componentsTaskExecutor(executor));
+
+			SimpleAsyncTaskExecutor ackExecutor = new SimpleAsyncTaskExecutor("sqs-ack-");
+			ackExecutor.setVirtualThreads(true);
+			factory.configure(options -> options.acknowledgementResultTaskExecutor(ackExecutor));
 		}
 		factory.configure(options -> options.messageConverter(messagingMessageConverter));
 		return factory;

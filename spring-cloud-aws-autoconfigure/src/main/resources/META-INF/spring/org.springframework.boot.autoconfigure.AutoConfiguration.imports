@@ -4,6 +4,10 @@ io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration
 io.awspring.cloud.autoconfigure.imds.ImdsAutoConfiguration
 io.awspring.cloud.autoconfigure.metrics.CloudWatchExportAutoConfiguration
 io.awspring.cloud.autoconfigure.ses.SesAutoConfiguration
+io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsAutoConfiguration
+io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsSecurityAutoConfiguration
+io.awspring.cloud.autoconfigure.verifiedpermissions.VerifiedPermissionsMethodSecurityAutoConfiguration
+io.awspring.cloud.autoconfigure.sesv2.SesV2AutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3TransferManagerAutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3AutoConfiguration
 io.awspring.cloud.autoconfigure.s3.S3CrtAsyncClientAutoConfiguration
@@ -17,3 +21,4 @@ io.awspring.cloud.autoconfigure.config.parameterstore.ParameterStoreReloadAutoCo
 io.awspring.cloud.autoconfigure.config.parameterstore.ParameterStoreAutoConfiguration
 io.awspring.cloud.autoconfigure.config.appconfig.AppConfigReloadAutoConfiguration
 io.awspring.cloud.autoconfigure.config.s3.S3ReloadAutoConfiguration
+io.awspring.cloud.autoconfigure.kinesis.KinesisAutoConfiguration

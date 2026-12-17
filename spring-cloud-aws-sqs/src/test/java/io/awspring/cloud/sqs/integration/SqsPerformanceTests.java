@@ -39,13 +39,13 @@ import software.amazon.awssdk.services.sqs.SqsAsyncClient;
  *
  * <p>
  * By default tests run against LocalStack. To run against AWS, set {@code useLocalStackClient = false} in
- * {@link BaseSqsIntegrationTest}.
+ * {@link BaseSqsIntegrationTests}.
  *
  * @author Tomaz Fernandes
  * @since 4.1.0
  */
 @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "performance", matches = "true")
-class SqsPerformanceTests extends BaseSqsIntegrationTest {
+class SqsPerformanceTests extends BaseSqsIntegrationTests {
 
 	private static final String Q = "perf-test-";
 

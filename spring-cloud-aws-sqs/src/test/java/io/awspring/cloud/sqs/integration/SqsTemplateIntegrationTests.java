@@ -44,7 +44,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * @author Dongha Kim
  */
 @SpringBootTest
-public class SqsTemplateIntegrationTests extends BaseSqsIntegrationTest {
+public class SqsTemplateIntegrationTests extends BaseSqsIntegrationTests {
 
 	private static final String SENDS_AND_RECEIVES_MESSAGE_QUEUE_NAME = "send-receive-message-queue";
 

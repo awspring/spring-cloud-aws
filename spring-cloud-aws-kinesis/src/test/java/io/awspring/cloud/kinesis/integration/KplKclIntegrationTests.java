@@ -32,6 +32,7 @@ import org.springframework.integration.annotation.ServiceActivator;
 import org.springframework.integration.channel.QueueChannel;
 import org.springframework.integration.config.EnableIntegration;
 import org.springframework.integration.support.MessageBuilder;
+import org.springframework.integration.support.json.EmbeddedHeadersJsonMessageMapper;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.MessageHandler;
@@ -92,9 +93,7 @@ class KplKclIntegrationTests implements LocalstackContainerTest {
 		DYNAMO_DB = LocalstackContainerTest.dynamoDbClient();
 		CLOUD_WATCH = LocalstackContainerTest.cloudWatchClient();
 
-		AMAZON_KINESIS.createStream(request -> request.streamName(TEST_STREAM).shardCount(1)).thenCompose(
-				result -> AMAZON_KINESIS.waiter().waitUntilStreamExists(request -> request.streamName(TEST_STREAM)))
-				.join();
+		LocalstackContainerTest.createStream(AMAZON_KINESIS, TEST_STREAM, 1).join();
 
 		initializeLeaseTable();
 	}
@@ -150,7 +149,8 @@ class KplKclIntegrationTests implements LocalstackContainerTest {
 
 		receive = this.kinesisReceiveChannel.receive(30_000);
 		assertThat(receive).isNotNull();
-		assertThat(receive.getHeaders()).containsEntry(KinesisHeaders.RECEIVED_SEQUENCE_NUMBER, String.class);
+		assertThat(receive.getHeaders()).extractingByKey(KinesisHeaders.RECEIVED_SEQUENCE_NUMBER)
+				.isInstanceOf(String.class);
 
 		receive = this.kinesisReceiveChannel.receive(10);
 		assertThat(receive).isNull();
@@ -180,8 +180,7 @@ class KplKclIntegrationTests implements LocalstackContainerTest {
 			KplMessageHandler kinesisMessageHandler = new KplMessageHandler(
 					new KinesisProducer(kinesisProducerConfiguration));
 			kinesisMessageHandler.setPartitionKey("1");
-			kinesisMessageHandler.setEmbeddedHeadersMapper(
-					new org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper("test_header"));
+			kinesisMessageHandler.setEmbeddedHeadersMapper(new EmbeddedHeadersJsonMessageMapper("test_header"));
 			return kinesisMessageHandler;
 		}
 
@@ -195,15 +194,19 @@ class KplKclIntegrationTests implements LocalstackContainerTest {
 			adapter.setOutputChannel(kinesisReceiveChannel);
 			adapter.setErrorChannel(errorChannel);
 			adapter.setErrorMessageStrategy(new KinesisMessageHeaderErrorMessageStrategy());
-			adapter.setEmbeddedHeadersMapper(
-					new org.springframework.integration.support.json.EmbeddedJsonHeadersMessageMapper("test_header"));
+			adapter.setEmbeddedHeadersMapper(new EmbeddedHeadersJsonMessageMapper("test_header"));
 			adapter.setStreamInitialSequence(
 					InitialPositionInStreamExtended.newInitialPosition(InitialPositionInStream.TRIM_HORIZON));
 			adapter.setBindSourceRecord(true);
 			adapter.setMetricsLevel(MetricsLevel.NONE);
 			adapter.setLeaseManagementConfigCustomizer(
 					leaseManagementConfig -> leaseManagementConfig.maxLeasesForWorker(10).shardSyncIntervalMillis(0)
+							.failoverTimeMillis(1000).leaseAssignmentIntervalMillis(1000L)
 							.workerUtilizationAwareAssignmentConfig().disableWorkerMetrics(true));
+			adapter.setLifecycleConfigCustomizer(lifecycleConfig -> lifecycleConfig.taskBackoffTimeMillis(100L));
+			adapter.setCoordinatorConfigCustomizer(
+					coordinatorConfig -> coordinatorConfig.shardConsumerDispatchPollIntervalMillis(500L)
+							.parentShardPollIntervalMillis(1000L).schedulerInitializationBackoffTimeMillis(200L));
 			return adapter;
 		}
 

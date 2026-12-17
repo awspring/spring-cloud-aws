@@ -46,7 +46,7 @@ import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
  * @author Adrian Stoelken
  */
 @SpringBootTest(classes = SqsBootstrapConfiguration.class)
-class QueueAttributesResolverIntegrationTests extends BaseSqsIntegrationTest {
+class QueueAttributesResolverIntegrationTests extends BaseSqsIntegrationTests {
 
 	// @formatter:off
 	@Test
@@ -108,8 +108,29 @@ class QueueAttributesResolverIntegrationTests extends BaseSqsIntegrationTest {
 		assertThatThrownBy(() -> resolver.resolveQueueAttributes().join())
 			.isInstanceOf(CompletionException.class)
 			.extracting(Throwable::getCause)
-			.isInstanceOf(QueueAttributesResolvingException.class)
+			.isInstanceOfSatisfying(QueueAttributesResolvingException.class,
+				qare -> assertThat(qare.isQueueIgnored()).isFalse())
 			.extracting(Throwable::getCause)
+			.isInstanceOf(QueueDoesNotExistException.class);
+	}
+
+	@Test
+	void shouldIgnoreQueueWhenStrategyIsIgnore() {
+		String queueName = "testQueueName-" + UUID.randomUUID();
+		SqsAsyncClient client = createAsyncClient();
+		QueueAttributesResolver resolver = QueueAttributesResolver
+			.builder()
+			.queueAttributeNames(Collections.emptyList())
+			.sqsAsyncClient(client)
+			.queueName(queueName)
+			.queueNotFoundStrategy(QueueNotFoundStrategy.IGNORE)
+			.build();
+		assertThatThrownBy(() -> resolver.resolveQueueAttributes().join())
+			.isInstanceOf(CompletionException.class)
+			.cause()
+			.isInstanceOfSatisfying(QueueAttributesResolvingException.class,
+				qare -> assertThat(qare.isQueueIgnored()).isTrue())
+			.cause()
 			.isInstanceOf(QueueDoesNotExistException.class);
 	}
 

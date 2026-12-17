@@ -20,6 +20,7 @@ import io.awspring.cloud.sqs.listener.QueueNotFoundStrategy;
 import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.NestedConfigurationProperty;
 
 /**
  * Properties related to AWS SQS.
@@ -58,6 +59,9 @@ public class SqsProperties extends AwsClientProperties {
 	 */
 	private Boolean convertMessageIdToUuid = true;
 
+	@NestedConfigurationProperty
+	private SqsExtendedClientProperties extended = new SqsExtendedClientProperties();
+
 	public Boolean getConvertMessageIdToUuid() {
 		return convertMessageIdToUuid;
 	}
@@ -89,6 +93,14 @@ public class SqsProperties extends AwsClientProperties {
 
 	public void setObservationEnabled(Boolean observationEnabled) {
 		this.observationEnabled = observationEnabled;
+	}
+
+	public SqsExtendedClientProperties getExtended() {
+		return extended;
+	}
+
+	public void setExtended(SqsExtendedClientProperties extended) {
+		this.extended = extended;
 	}
 
 	public static class Listener {
@@ -123,6 +135,13 @@ public class SqsProperties extends AwsClientProperties {
 		 */
 		@Nullable
 		private Boolean autoStartup;
+
+		/**
+		 * Whether the auto-configured listener container factory uses virtual threads when
+		 * spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for SQS
+		 * listeners.
+		 */
+		private boolean virtualThreadsEnabled = true;
 
 		@Nullable
 		public Integer getMaxConcurrentMessages() {
@@ -167,6 +186,14 @@ public class SqsProperties extends AwsClientProperties {
 
 		public void setAutoStartup(Boolean autoStartup) {
 			this.autoStartup = autoStartup;
+		}
+
+		public boolean isVirtualThreadsEnabled() {
+			return this.virtualThreadsEnabled;
+		}
+
+		public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+			this.virtualThreadsEnabled = virtualThreadsEnabled;
 		}
 	}
 

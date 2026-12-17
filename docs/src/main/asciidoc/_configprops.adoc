@@ -44,6 +44,32 @@
 |spring.cloud.aws.dynamodb.table-suffix |  | The suffix used to resolve table names.
 |spring.cloud.aws.endpoint |  | Overrides the default endpoint for all auto-configured AWS clients.
 |spring.cloud.aws.fips-enabled |  | Configure whether the SDK should use the AWS fips endpoints.
+|spring.cloud.aws.kinesis.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
+|spring.cloud.aws.kinesis.dynamodb-streams.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
+|spring.cloud.aws.kinesis.dynamodb-streams.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.kinesis.dynamodb-streams.region |  | Overrides the default region.
+|spring.cloud.aws.kinesis.embedded-headers | `+++false+++` | Whether records are read and written with headers embedded in the record data in the {@code EmbeddedHeadersJsonMessageMapper} format used by the Kinesis binder and the Spring Integration {@code KinesisMessageHandler}. Requires {@code spring-integration-core} on the classpath.
+|spring.cloud.aws.kinesis.enabled | `+++true+++` | Enables Kinesis integration.
+|spring.cloud.aws.kinesis.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.kinesis.listener.auto-startup |  | 
+|spring.cloud.aws.kinesis.listener.billing-mode |  | 
+|spring.cloud.aws.kinesis.listener.checkpoint-interval |  | 
+|spring.cloud.aws.kinesis.listener.checkpoint-mode |  | 
+|spring.cloud.aws.kinesis.listener.checkpoint-record-count |  | 
+|spring.cloud.aws.kinesis.listener.content-type |  | 
+|spring.cloud.aws.kinesis.listener.former-streams-lease-deletion-delay |  | 
+|spring.cloud.aws.kinesis.listener.graceful-shutdown-timeout |  | 
+|spring.cloud.aws.kinesis.listener.halted-shard-release-delay |  | 
+|spring.cloud.aws.kinesis.listener.idle-time-between-reads |  | 
+|spring.cloud.aws.kinesis.listener.initial-position |  | 
+|spring.cloud.aws.kinesis.listener.initial-position-timestamp |  | 
+|spring.cloud.aws.kinesis.listener.max-records |  | 
+|spring.cloud.aws.kinesis.listener.metrics-level |  | 
+|spring.cloud.aws.kinesis.listener.metrics-namespace |  | 
+|spring.cloud.aws.kinesis.listener.phase |  | 
+|spring.cloud.aws.kinesis.listener.retrieval-mode |  | 
+|spring.cloud.aws.kinesis.observation-enabled | `+++false+++` | Whether {@code KinesisTemplate} send operations are recorded as Micrometer observations.
+|spring.cloud.aws.kinesis.region |  | Overrides the default region.
 |spring.cloud.aws.parameterstore.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
 |spring.cloud.aws.parameterstore.enabled | `+++true+++` | Enables ParameterStore integration.
 |spring.cloud.aws.parameterstore.endpoint |  | Overrides the default endpoint.
@@ -97,6 +123,12 @@
 |spring.cloud.aws.ses.from-arn |  | Configures from ARN. Only applies to SendRawEmail operation.
 |spring.cloud.aws.ses.region |  | Overrides the default region.
 |spring.cloud.aws.ses.source-arn |  | Configures source ARN. Used only for sending authorization.
+|spring.cloud.aws.sesv2.configuration-set-name |  | Configures configuration set name.
+|spring.cloud.aws.sesv2.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
+|spring.cloud.aws.sesv2.enabled | `+++true+++` | Enables Simple Email Service V2 integration.
+|spring.cloud.aws.sesv2.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.sesv2.identity-arn |  | Configures identity ARN. Used only for sending authorization.
+|spring.cloud.aws.sesv2.region |  | Overrides the default region.
 |spring.cloud.aws.sns.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
 |spring.cloud.aws.sns.enabled | `+++true+++` | Enables SNS integration.
 |spring.cloud.aws.sns.endpoint |  | Overrides the default endpoint.
@@ -106,13 +138,37 @@
 |spring.cloud.aws.sqs.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
 |spring.cloud.aws.sqs.enabled | `+++true+++` | Enables SQS integration.
 |spring.cloud.aws.sqs.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.sqs.extended.bucket |  | Name of the S3 bucket used to store large message payloads. Required to enable payload offloading.
+|spring.cloud.aws.sqs.extended.cleanup-s3-payload | `+++true+++` | Whether to delete the payload object from S3 when the corresponding message is deleted from the queue.
+|spring.cloud.aws.sqs.extended.ignore-payload-not-found | `+++false+++` | Whether messages whose payload is not found in S3 should be silently deleted from the queue instead of failing.
+|spring.cloud.aws.sqs.extended.s3-key-prefix |  | Prefix prepended to the S3 keys under which message payloads are stored.
+|spring.cloud.aws.sqs.extended.use-legacy-reserved-attribute-name | `+++true+++` | Whether to use the legacy reserved message attribute name ({@code SQSLargePayloadSize}) when sending large-payload messages. Set to {@code false} to use the current reserved attribute name.
 |spring.cloud.aws.sqs.listener.auto-startup |  | Defines whether SQS listeners will start automatically or not.
 |spring.cloud.aws.sqs.listener.max-concurrent-messages |  | The maximum concurrent messages that can be processed simultaneously for each queue. Note that if acknowledgement batching is being used, the actual maximum number of messages inflight might be higher.
 |spring.cloud.aws.sqs.listener.max-delay-between-polls |  | The maximum amount of time to wait between consecutive polls to SQS.
 |spring.cloud.aws.sqs.listener.max-messages-per-poll |  | The maximum number of messages to be retrieved in a single poll to SQS.
 |spring.cloud.aws.sqs.listener.poll-timeout |  | The maximum amount of time for a poll to SQS.
+|spring.cloud.aws.sqs.listener.virtual-threads-enabled | `+++true+++` | Whether the auto-configured listener container factory uses virtual threads when spring.threads.virtual.enabled is true on JDK 21 or later. Set to false to keep platform threads for SQS listeners.
 |spring.cloud.aws.sqs.observation-enabled | `+++false+++` | 
 |spring.cloud.aws.sqs.queue-not-found-strategy |  | 
 |spring.cloud.aws.sqs.region |  | Overrides the default region.
+|spring.cloud.aws.verified-permissions.cache.enabled | `+++false+++` | Whether cross-request decision caching is enabled.
+|spring.cloud.aws.verified-permissions.cache.max-size | `+++10000+++` | Maximum number of cached decisions; must be positive.
+|spring.cloud.aws.verified-permissions.cache.strategy | `+++caffeine+++` | Built-in cache strategy. Caffeine is the production default; concurrent is for tests and small applications.
+|spring.cloud.aws.verified-permissions.cache.token-expiry-skew | `+++5s+++` | Safety margin subtracted from trusted token expiry; must not be negative.
+|spring.cloud.aws.verified-permissions.cache.ttl | `+++10s+++` | Maximum decision lifetime; must be positive.
+|spring.cloud.aws.verified-permissions.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
+|spring.cloud.aws.verified-permissions.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.verified-permissions.entity-loading.max-depth | `+++2+++` | Maximum related-entity traversal depth; must not be negative.
+|spring.cloud.aws.verified-permissions.group-entity-type | `+++Role+++` | Parent type used for mapped authorities.
+|spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource | `+++true+++` | Whether a null post-authorization resource is denied instead of skipped.
+|spring.cloud.aws.verified-permissions.method-security.enabled | `+++true+++` | Whether AVP method-security advisors are registered.
+|spring.cloud.aws.verified-permissions.namespace |  | Cedar namespace added to unqualified types.
+|spring.cloud.aws.verified-permissions.policy-store-id |  | Policy store id or alias.
+|spring.cloud.aws.verified-permissions.principal-entity-type | `+++User+++` | Entity type used for entity principals.
+|spring.cloud.aws.verified-permissions.region |  | Overrides the default region.
+|spring.cloud.aws.verified-permissions.request-deduplication.enabled | `+++true+++` | Whether request-local entity and decision deduplication is enabled.
+|spring.cloud.aws.verified-permissions.role-prefix | `+++ROLE_+++` | Prefix removed from authorities mapped to groups.
+|spring.cloud.aws.verified-permissions.token-mode | `+++entity+++` | Default principal mode.
 
 |===
