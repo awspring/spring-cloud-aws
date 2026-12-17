@@ -220,6 +220,8 @@ public class SqsContainerOptions extends AbstractContainerOptions<SqsContainerOp
 			this.messageAttributeNames = builder.messageAttributeNames;
 			this.messageSystemAttributeNames = builder.messageSystemAttributeNames;
 			this.messageVisibility = builder.messageVisibility;
+			this.messageVisibilityHeartbeatInterval = builder.messageVisibilityHeartbeatInterval;
+			this.messageVisibilityHeartbeatTimeout = builder.messageVisibilityHeartbeatTimeout;
 			this.fifoBatchGroupingStrategy = builder.fifoBatchGroupingStrategy;
 			this.queueNotFoundStrategy = builder.queueNotFoundStrategy;
 			this.convertMessageIdToUuid = builder.convertMessageIdToUuid;
@@ -326,6 +328,8 @@ public class SqsContainerOptions extends AbstractContainerOptions<SqsContainerOp
 			this.messageAttributeNames = source.messageAttributeNames;
 			this.messageSystemAttributeNames = source.messageSystemAttributeNames;
 			this.messageVisibility = source.messageVisibility;
+			this.messageVisibilityHeartbeatInterval = source.messageVisibilityHeartbeatInterval;
+			this.messageVisibilityHeartbeatTimeout = source.messageVisibilityHeartbeatTimeout;
 			this.fifoBatchGroupingStrategy = source.fifoBatchGroupingStrategy;
 			this.queueNotFoundStrategy = source.queueNotFoundStrategy;
 			this.convertMessageIdToUuid = source.convertMessageIdToUuid;
