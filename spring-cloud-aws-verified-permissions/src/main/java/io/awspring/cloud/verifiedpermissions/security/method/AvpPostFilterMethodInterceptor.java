@@ -24,6 +24,7 @@ import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthori
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import java.lang.reflect.Array;
+import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -96,6 +97,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	public AvpPostFilterMethodInterceptor(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler) {
 		Assert.notNull(authorizer, "authorizer must not be null");
+		Assert.notNull(expressionHandler, "expressionHandler must not be null");
 		this.authorizer = authorizer;
 		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
 	}
@@ -134,15 +136,17 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		Function<List<Object>, List<Object>> filter = elements -> filterQueries(elements, query, authorizer,
 				authentication, invocation, attributes.tokenMode());
 		Class<?> returnType = invocation.getMethod().getReturnType();
+		boolean preserveRuntimeType = invocation.getMethod().getGenericReturnType() instanceof TypeVariable<?>;
 		if (result instanceof Collection<?> collection) {
 			List<Object> allowed = filter.apply(new ArrayList<>(collection));
-			Collection<Object> filtered = filteredCollection(collection, returnType, allowed.size());
+			Collection<Object> filtered = filteredCollection(collection, returnType, allowed.size(),
+					preserveRuntimeType);
 			filtered.addAll(allowed);
 			return filtered;
 		}
 		if (result instanceof Map<?, ?> map) {
 			List<Object> allowed = filter.apply(new ArrayList<>(map.entrySet()));
-			Map<Object, Object> filtered = filteredMap(map, returnType, allowed.size());
+			Map<Object, Object> filtered = filteredMap(map, returnType, allowed.size(), preserveRuntimeType);
 			for (Object element : allowed) {
 				Map.Entry<?, ?> entry = (Map.Entry<?, ?>) element;
 				filtered.put(entry.getKey(), entry.getValue());
@@ -169,6 +173,11 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			return allowed.isEmpty() ? Optional.empty() : Optional.of(allowed.get(0));
 		}
 		if (result instanceof Stream<?> stream) {
+			if (preserveRuntimeType) {
+				throw new IllegalStateException(
+						"@AvpPostFilter cannot preserve the concrete Stream type of generic return "
+								+ invocation.getMethod() + ". Declare Stream as the return type.");
+			}
 			return lazilyFiltered(stream, filter);
 		}
 		throw unsupported(result.getClass());
@@ -179,16 +188,22 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	 * every other collection becomes a list so that order and duplicates survive. When that does not fit the declared
 	 * return type, for example {@code ArrayDeque}, a new instance of the returned collection's class is used.
 	 */
-	private static Collection<Object> filteredCollection(Collection<?> source, Class<?> returnType, int size) {
+	private static Collection<Object> filteredCollection(Collection<?> source, Class<?> returnType, int size,
+			boolean preserveRuntimeType) {
 		Collection<Object> filtered = source instanceof Set
 				? CollectionFactory.createApproximateCollection(source, size)
 				: new ArrayList<>(size);
+		if (preserveRuntimeType && !source.getClass().isInstance(filtered)) {
+			filtered = newInstance(source.getClass(), returnType, size);
+		}
 		return returnType.isInstance(filtered) ? filtered : newInstance(source.getClass(), returnType, size);
 	}
 
-	private static Map<Object, Object> filteredMap(Map<?, ?> source, Class<?> returnType, int size) {
+	private static Map<Object, Object> filteredMap(Map<?, ?> source, Class<?> returnType, int size,
+			boolean preserveRuntimeType) {
 		Map<Object, Object> filtered = CollectionFactory.createApproximateMap(source, size);
-		if (returnType.isInstance(filtered)) {
+		if ((!preserveRuntimeType && returnType.isInstance(filtered))
+				|| (preserveRuntimeType && source.getClass().isInstance(filtered))) {
 			return filtered;
 		}
 		try {
@@ -267,7 +282,6 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	private List<Object> filterQueries(List<Object> elements, Function<Object, AuthorizationQuery> query,
 			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation,
 			TokenModeOverride tokenMode) {
-		List<AuthorizationQuery> queries = elements.stream().map(query).toList();
 		MethodInvocationResult observationObject = new MethodInvocationResult(invocation, elements);
 		AuthorizationObservationContext<MethodInvocationResult> observationContext = new AuthorizationObservationContext<>(
 				observationObject);
@@ -276,6 +290,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 				() -> observationContext, this.observationRegistry).start();
 		Observation.Scope scope = observation.openScope();
 		try {
+			List<AuthorizationQuery> queries = elements.stream().map(query).toList();
 			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries, invocation,
 					tokenMode);
 			List<Object> allowed = new ArrayList<>();

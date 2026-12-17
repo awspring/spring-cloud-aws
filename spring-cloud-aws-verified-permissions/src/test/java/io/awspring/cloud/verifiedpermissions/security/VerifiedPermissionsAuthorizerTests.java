@@ -28,7 +28,10 @@ import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCacheKey;
+import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
 import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityGraph;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoadContext;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
@@ -78,7 +81,62 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
-	void singleCallsUseIsAuthorizedAndBatchesOfOneStayBatched() {
+	void passesBlankActionThrough() {
+		List<String> actions = new ArrayList<>();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				actions.add(request.action());
+				return AuthorizationOutcome.allow("policy");
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
+				new TestDecisionCache());
+
+		authorizer.authorize(alice, new AuthorizationQuery("", EntityRef.of("Photo", "1"), Map.of(), null), null,
+				TokenModeOverride.DEFAULT);
+
+		assertThat(actions).containsExactly("");
+	}
+
+	@Test
+	void disabledRequestDeduplicationKeepsDuplicateQueryOutcomesIndependent() {
+		AtomicInteger batchItems = new AtomicInteger();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				throw new UnsupportedOperationException();
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				batchItems.set(request.items().size());
+				return List.of(AuthorizationOutcome.allow("first"), AuthorizationOutcome.deny());
+			}
+		};
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations,
+				new DefaultPrincipalResolver(), List.of(), List.of(), new DefaultEntityGraphResolver(List.of(), 2),
+				List.of(), List.of(), call -> new PolicyStoreTarget("store", null), call -> TokenMode.ENTITY,
+				new NoOpDecisionCache(), Duration.ofSeconds(10), Duration.ofSeconds(5), false);
+		AuthorizationQuery first = new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null);
+		AuthorizationQuery second = new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null);
+
+		List<AvpAuthorizationResult> results = authorizer.authorizeAll(alice, List.of(first, second), null,
+				TokenModeOverride.DEFAULT);
+
+		assertThat(results).extracting(AvpAuthorizationResult::isGranted).containsExactly(true, false);
+		assertThat(batchItems).hasValue(2);
+	}
+
+	@Test
+	void decisionsLeftToMakeChooseTheOperation() {
 		List<String> operationsCalled = new ArrayList<>();
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
 			@Override
@@ -99,8 +157,15 @@ class VerifiedPermissionsAuthorizerTests {
 
 		authorizer.authorize(alice, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of());
 		authorizer.filterAllowed(alice, List.of(EntityRef.of("Photo", "2")), "ViewPhoto");
+		authorizer.filterAllowed(alice, List.of(EntityRef.of("Photo", "2"), EntityRef.of("Photo", "3")), "ViewPhoto");
 
-		assertThat(operationsCalled).containsExactly("IsAuthorized Photo::\"1\"", "BatchIsAuthorized 1");
+		assertThat(operationsCalled).containsExactly("IsAuthorized Photo::\"1\"", "IsAuthorized Photo::\"2\"",
+				"IsAuthorized Photo::\"3\"");
+
+		operationsCalled.clear();
+		authorizer.filterAllowed(alice, List.of(EntityRef.of("Photo", "4"), EntityRef.of("Photo", "5")), "ViewPhoto");
+
+		assertThat(operationsCalled).containsExactly("BatchIsAuthorized 2");
 	}
 
 	@Test
@@ -210,19 +275,19 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
-	void differentEntityScopesAreEvaluatedInSeparateBatches() {
-		List<BatchAuthorizationRequest> batches = new ArrayList<>();
+	void differentEntityScopesAreEvaluatedSeparately() {
+		List<AuthorizationRequest> requests = new ArrayList<>();
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
-				throw new UnsupportedOperationException();
+				requests.add(request);
+				return AuthorizationOutcome.allow("policy");
 			}
 
 			@Override
 			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
 					BatchAuthorizationRequest request) {
-				batches.add(request);
-				return request.items().stream().map(item -> AuthorizationOutcome.allow("policy")).toList();
+				throw new UnsupportedOperationException();
 			}
 		};
 		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
@@ -234,29 +299,25 @@ class VerifiedPermissionsAuthorizerTests {
 
 		authorizer.authorizeAll(alice, List.of(first, second), null, TokenModeOverride.DEFAULT);
 
-		assertThat(batches).hasSize(2);
-		assertThat(batches.get(0).items()).hasSize(1);
-		assertThat(batches.get(0).items().get(0).entities()).extracting(Entity::ref)
-				.containsExactly(EntityRef.of("Album", "a1"));
-		assertThat(batches.get(1).items()).hasSize(1);
-		assertThat(batches.get(1).items().get(0).entities()).extracting(Entity::ref)
-				.containsExactly(EntityRef.of("Album", "a2"));
+		assertThat(requests).hasSize(2);
+		assertThat(requests.get(0).entities()).extracting(Entity::ref).containsExactly(EntityRef.of("Album", "a1"));
+		assertThat(requests.get(1).entities()).extracting(Entity::ref).containsExactly(EntityRef.of("Album", "a2"));
 	}
 
 	@Test
 	void cacheKeysIncludeTheEntityScope() {
-		List<BatchAuthorizationRequest> batches = new ArrayList<>();
+		List<AuthorizationRequest> requests = new ArrayList<>();
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
-				throw new UnsupportedOperationException();
+				requests.add(request);
+				return AuthorizationOutcome.allow("policy");
 			}
 
 			@Override
 			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
 					BatchAuthorizationRequest request) {
-				batches.add(request);
-				return request.items().stream().map(item -> AuthorizationOutcome.allow("policy")).toList();
+				throw new UnsupportedOperationException();
 			}
 		};
 		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
@@ -270,9 +331,9 @@ class VerifiedPermissionsAuthorizerTests {
 		authorizer.authorizeAll(alice, List.of(aliceAlbum), null, TokenModeOverride.DEFAULT);
 		authorizer.authorizeAll(alice, List.of(bobAlbum), null, TokenModeOverride.DEFAULT);
 
-		assertThat(batches).hasSize(2);
-		assertThat(batches.get(0).items().get(0).entities().get(0).attributes()).containsEntry("owner", "alice");
-		assertThat(batches.get(1).items().get(0).entities().get(0).attributes()).containsEntry("owner", "bob");
+		assertThat(requests).hasSize(2);
+		assertThat(requests.get(0).entities().get(0).attributes()).containsEntry("owner", "alice");
+		assertThat(requests.get(1).entities().get(0).attributes()).containsEntry("owner", "bob");
 	}
 
 	@Test
@@ -436,6 +497,38 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
+	void resourceEntitiesCannotRedefineThePrincipalOrItsGroups() {
+		AtomicInteger calls = new AtomicInteger();
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations(calls), List.of(), List.of(),
+				new TestDecisionCache());
+		AuthorizationQuery principalResource = new AuthorizationQuery("ViewPhoto",
+				new Entity(EntityRef.of("User", "alice"), Map.of(), Set.of(EntityRef.of("Role", "ADMIN"))), Map.of(),
+				null);
+		AuthorizationQuery groupResource = new AuthorizationQuery("ViewPhoto",
+				new Entity(EntityRef.of("Role", "USER"), Map.of("level", "admin"), Set.of()), Map.of(), null);
+
+		assertThatThrownBy(() -> authorizer.authorize(alice, principalResource, null, TokenModeOverride.DEFAULT))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("authenticated principal")
+				.hasMessageContaining("resource graph or query");
+		assertThatThrownBy(() -> authorizer.authorize(alice, groupResource, null, TokenModeOverride.DEFAULT))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("authenticated principal");
+		assertThat(calls).hasValue(0);
+	}
+
+	@Test
+	void identifierOnlyResourceMayReferToThePrincipal() {
+		AtomicInteger calls = new AtomicInteger();
+		VerifiedPermissionsAuthorizer authorizer = authorizer(operations(calls), List.of(), List.of(),
+				new TestDecisionCache());
+
+		AvpAuthorizationResult result = authorizer.authorize(alice, "ViewUser", EntityRef.of("User", "alice"),
+				Map.of());
+
+		assertThat(result.isGranted()).isTrue();
+		assertThat(calls).hasValue(1);
+	}
+
+	@Test
 	void filterAllowedReadsTheInputOnlyOnce() {
 		VerifiedPermissionsAuthorizer authorizer = authorizer(allowOnly(EntityRef.of("Photo", "1")), List.of(),
 				List.of(), new TestDecisionCache());
@@ -498,7 +591,7 @@ class VerifiedPermissionsAuthorizerTests {
 
 		assertThatThrownBy(() -> first.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(IllegalStateException.class)
 				.rootCause().hasMessageContaining("Authorization re-entered an incomplete decision")
-				.hasMessageContaining("action=ViewPhoto").hasMessageContaining("Photo");
+				.hasMessageContaining("DecisionCacheKey[partition=store]");
 		assertThat(inRequest(request, call).isGranted()).isTrue();
 		assertThat(calls).hasValue(2);
 	}
@@ -508,7 +601,9 @@ class VerifiedPermissionsAuthorizerTests {
 		AtomicInteger calls = new AtomicInteger();
 		AtomicBoolean reenter = new AtomicBoolean(true);
 		VerifiedPermissionsAuthorizer[] holder = new VerifiedPermissionsAuthorizer[1];
-		AuthorizationQuery query = new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null);
+		List<AuthorizationQuery> queries = List.of(
+				new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null),
+				new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "2"), Map.of(), null));
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
@@ -520,14 +615,14 @@ class VerifiedPermissionsAuthorizerTests {
 					BatchAuthorizationRequest request) {
 				calls.incrementAndGet();
 				if (reenter.getAndSet(false)) {
-					holder[0].authorizeAll(alice, List.of(query), null, TokenModeOverride.DEFAULT);
+					holder[0].authorizeAll(alice, queries, null, TokenModeOverride.DEFAULT);
 				}
-				return List.of(AuthorizationOutcome.allow("policy"));
+				return request.items().stream().map(item -> AuthorizationOutcome.allow("policy")).toList();
 			}
 		};
 		holder[0] = authorizer(operations, List.of(), List.of(), new TestDecisionCache());
 		ServletRequestAttributes request = new ServletRequestAttributes(new MockHttpServletRequest());
-		Supplier<List<AvpAuthorizationResult>> call = () -> holder[0].authorizeAll(alice, List.of(query), null,
+		Supplier<List<AvpAuthorizationResult>> call = () -> holder[0].authorizeAll(alice, queries, null,
 				TokenModeOverride.DEFAULT);
 
 		CompletableFuture<List<AvpAuthorizationResult>> first = CompletableFuture
@@ -535,8 +630,8 @@ class VerifiedPermissionsAuthorizerTests {
 
 		assertThatThrownBy(() -> first.get(10, TimeUnit.SECONDS)).hasRootCauseInstanceOf(IllegalStateException.class)
 				.rootCause().hasMessageContaining("Authorization re-entered an incomplete decision")
-				.hasMessageContaining("action=ViewPhoto").hasMessageContaining("Photo");
-		assertThat(inRequest(request, call)).extracting(AvpAuthorizationResult::isGranted).containsExactly(true);
+				.hasMessageContaining("DecisionCacheKey[partition=store]");
+		assertThat(inRequest(request, call)).extracting(AvpAuthorizationResult::isGranted).containsExactly(true, true);
 		assertThat(calls).hasValue(2);
 	}
 
@@ -620,8 +715,9 @@ class VerifiedPermissionsAuthorizerTests {
 		};
 		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(), List.of(),
 				new TestDecisionCache());
-		List<AuthorizationQuery> queries = List
-				.of(new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null));
+		List<AuthorizationQuery> queries = List.of(
+				new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null),
+				new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "2"), Map.of(), null));
 		ServletRequestAttributes request = new ServletRequestAttributes(new MockHttpServletRequest());
 		Supplier<List<AvpAuthorizationResult>> call = () -> authorizer.authorizeAll(alice, queries, null,
 				TokenModeOverride.DEFAULT);
@@ -643,7 +739,7 @@ class VerifiedPermissionsAuthorizerTests {
 		failing.set(false);
 		List<AvpAuthorizationResult> retried = inRequest(request, call);
 
-		assertThat(retried).extracting(AvpAuthorizationResult::isGranted).containsExactly(true);
+		assertThat(retried).extracting(AvpAuthorizationResult::isGranted).containsExactly(true, true);
 		assertThat(calls).hasValue(2);
 	}
 
@@ -862,19 +958,44 @@ class VerifiedPermissionsAuthorizerTests {
 	}
 
 	@Test
+	void principalGraphIsSharedAcrossCallsWithTheSameTargetModeAndDepth() {
+		AtomicInteger resolutions = new AtomicInteger();
+		List<String> resolverActions = new ArrayList<>();
+		EntityGraphResolver resolver = (roots, context) -> {
+			resolutions.incrementAndGet();
+			resolverActions.add(context.call().action());
+			Map<EntityRef, Entity> entities = new LinkedHashMap<>();
+			roots.forEach(entity -> entities.put(entity.ref(), entity));
+			return new EntityGraph(entities, Set.of());
+		};
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations(new AtomicInteger()),
+				new DefaultPrincipalResolver(), List.of(), List.of(), resolver, List.of(), List.of(),
+				call -> new PolicyStoreTarget("store", null), call -> TokenMode.ENTITY, new NoOpDecisionCache(),
+				Duration.ofSeconds(10), Duration.ofSeconds(5), true);
+		List<AuthorizationQuery> queries = List.of(
+				new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null),
+				new AuthorizationQuery("EditPhoto", EntityRef.of("Photo", "2"), Map.of(), null));
+
+		authorizer.authorizeAll(alice, queries, null, TokenModeOverride.DEFAULT);
+
+		assertThat(resolutions).hasValue(1);
+		assertThat(resolverActions).containsExactly("ViewPhoto");
+	}
+
+	@Test
 	void principalGraphIsResolvedPerDepthWithinABatch() {
-		List<BatchAuthorizationRequest> batches = new ArrayList<>();
+		List<AuthorizationRequest> requests = new ArrayList<>();
 		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
-				throw new UnsupportedOperationException();
+				requests.add(request);
+				return AuthorizationOutcome.allow("policy");
 			}
 
 			@Override
 			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
 					BatchAuthorizationRequest request) {
-				batches.add(request);
-				return request.items().stream().map(item -> AuthorizationOutcome.allow("policy")).toList();
+				throw new UnsupportedOperationException();
 			}
 		};
 		VerifiedPermissionsAuthorizer authorizer = authorizer(operations, List.of(hierarchy()), List.of(),
@@ -885,9 +1006,9 @@ class VerifiedPermissionsAuthorizerTests {
 
 		authorizer.authorizeAll(alice, List.of(shallow, deep), null, TokenModeOverride.DEFAULT);
 
-		assertThat(batches).hasSize(2);
-		assertThat(((PrincipalSource.EntityPrincipal) batches.get(0).principal()).relatedEntities()).isEmpty();
-		assertThat(((PrincipalSource.EntityPrincipal) batches.get(1).principal()).relatedEntities())
+		assertThat(requests).hasSize(2);
+		assertThat(((PrincipalSource.EntityPrincipal) requests.get(0).principal()).relatedEntities()).isEmpty();
+		assertThat(((PrincipalSource.EntityPrincipal) requests.get(1).principal()).relatedEntities())
 				.extracting(Entity::ref)
 				.containsExactlyInAnyOrder(EntityRef.of("Role", "USER"), EntityRef.of("Group", "staff"));
 	}

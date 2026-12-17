@@ -48,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
@@ -114,6 +115,18 @@ class AvpMethodSecurityTests {
 	void tearDown() {
 		SecurityContextHolder.clearContext();
 		context.close();
+	}
+
+	@Test
+	void methodSecurityComponentsRejectMissingExpressionHandler() {
+		Supplier<VerifiedPermissionsAuthorizer> authorizer = () -> null;
+
+		assertThatThrownBy(() -> new AvpPreAuthorizeAuthorizationManager(authorizer, null))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("expressionHandler");
+		assertThatThrownBy(() -> new AvpPostAuthorizeAuthorizationManager(authorizer, null))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("expressionHandler");
+		assertThatThrownBy(() -> new AvpPostFilterMethodInterceptor(authorizer, null))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("expressionHandler");
 	}
 
 	@Test
@@ -189,6 +202,17 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void postFilterPreservesGenericCollectionRuntimeType() {
+		Photo one = new Photo("1", "alice");
+		Photo two = new Photo("2", "bob");
+		ArrayDeque<Photo> source = new ArrayDeque<>(List.of(one, two));
+
+		ArrayDeque<Photo> filtered = service.genericAlbum(source);
+
+		assertThat(filtered).isInstanceOf(ArrayDeque.class).containsExactly(one);
+	}
+
+	@Test
 	void preAuthorizeWithDomainObject() {
 		assertThat(service.view(new Photo("1", "alice"))).isEqualTo("viewed 1");
 
@@ -217,7 +241,7 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void contextExpressionsMustEvaluateToAMapWithStringKeys() {
+	void contextExpressionsEvaluateToAMapWithStringKeysOrNull() {
 		service.viewWithContext("1", null);
 		assertThat(policies.requests.get(0).context()).isEmpty();
 		assertThatThrownBy(() -> service.viewWithContext("1", "tenant")).isInstanceOf(IllegalArgumentException.class)
@@ -228,9 +252,9 @@ class AvpMethodSecurityTests {
 
 		List<Photo> photos = List.of(new Photo("1", "alice"));
 		assertThat(service.albumWithContext(photos, Map.of("tenant", "a"))).containsExactly(photos.get(0));
-		assertThat(policies.batchRequests.get(0).items().get(0).context()).containsEntry("tenant", "a");
-		assertThatThrownBy(() -> service.albumWithContext(photos, null)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessage("context expression '#context' must evaluate to a Map");
+		assertThat(policies.requests.get(1).context()).containsEntry("tenant", "a");
+		assertThat(service.albumWithContext(photos, null)).containsExactly(photos.get(0));
+		assertThat(policies.requests.get(2).context()).isEmpty();
 		assertThatThrownBy(() -> service.albumWithContext(photos, "tenant"))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("context expression '#context' must evaluate to a Map, got java.lang.String");
@@ -308,19 +332,27 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
+	void postAuthorizeRejectsAsynchronousReturnValues() {
+		assertThatThrownBy(() -> service.findAsync("1")).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("blocking return values only").hasMessageContaining("CompletableFuture");
+		assertThat(policies.requests).isEmpty();
+	}
+
+	@Test
 	void postAuthorizeQueryCanUseReturnedObject() {
 		assertThat(service.findWithQuery("1").id()).isEqualTo("1");
 		assertThatThrownBy(() -> service.findWithQuery("2")).isInstanceOf(AuthorizationDeniedException.class);
 	}
 
 	@Test
-	void postFilterUsesBatchCalls() {
+	void postFilterAuthorizesEveryElementWithItsOwnEntity() {
 		List<Photo> photos = IntStream.rangeClosed(1, 40).mapToObj(i -> new Photo(String.valueOf(i), "bob")).toList();
 
 		assertThat(service.album(photos)).extracting(Photo::id).containsExactly("1", "3");
 		assertThat(service.albumArray(photos.toArray(Photo[]::new))).extracting(Photo::id).containsExactly("1", "3");
 		assertThat(service.albumSet(Set.copyOf(photos))).extracting(Photo::id).containsExactlyInAnyOrder("1", "3");
-		assertThat(policies.batchCalls).hasValue(120);
+		assertThat(policies.requests).hasSize(120);
+		assertThat(policies.batchCalls).hasValue(0);
 	}
 
 	@Test
@@ -328,11 +360,8 @@ class AvpMethodSecurityTests {
 		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
 
 		assertThat(service.albumWithQuery(photos)).extracting(Photo::id).containsExactly("1");
-		assertThat(policies.batchRequests).hasSize(2);
-		assertThat(policies.batchRequests).allSatisfy(request -> {
-			assertThat(request.items()).hasSize(1);
-			assertThat(request.items().get(0).entities()).extracting(Entity::ref).contains(EntityRef.of("Album", "a1"));
-		});
+		assertThat(policies.requests).hasSize(2).allSatisfy(request -> assertThat(request.entities())
+				.extracting(Entity::ref).contains(EntityRef.of("Album", "a1")));
 	}
 
 	@Test
@@ -340,7 +369,7 @@ class AvpMethodSecurityTests {
 		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
 
 		assertThat(service.albumWithCommonResource(photos)).hasSize(2);
-		assertThat(policies.batchRequests.get(0).items()).extracting(item -> item.resource())
+		assertThat(policies.requests).extracting(AuthorizationRequest::resource)
 				.containsOnly(EntityRef.of("Album", "a1"));
 	}
 
@@ -365,6 +394,18 @@ class AvpMethodSecurityTests {
 		assertThat(observations).hasSize(1);
 		assertThat(observationScopes).containsExactlyElementsOf(observations);
 		assertThat(observations.get(0).getError()).isNull();
+	}
+
+	@Test
+	void postFilterObservesQueryEvaluationFailures() {
+		List<Photo> photos = List.of(new Photo("1", "alice"));
+
+		assertThatThrownBy(() -> service.albumWithContext(photos, "tenant"))
+				.isInstanceOf(IllegalArgumentException.class);
+
+		assertThat(observations).hasSize(1);
+		assertThat(observations.get(0).getError()).isInstanceOf(IllegalArgumentException.class);
+		assertThat(observationScopes).containsExactlyElementsOf(observations);
 	}
 
 	@Test
@@ -418,7 +459,7 @@ class AvpMethodSecurityTests {
 			assertThat(filtered.limit(2)).extracting(Photo::id).containsExactly("1", "3");
 		}
 
-		assertThat(policies.batchCalls).hasValue(30);
+		assertThat(policies.requests).hasSize(30);
 		assertThat(closed).isTrue();
 	}
 
@@ -672,6 +713,11 @@ class AvpMethodSecurityTests {
 			return photos;
 		}
 
+		@AvpPostFilter(action = "ViewPhoto")
+		public <T extends Collection<Photo>> T genericAlbum(T photos) {
+			return photos;
+		}
+
 		@AvpPreAuthorize(resourceType = "Album", resourceId = "#albumId", context = "{'query': #query}")
 		public void search(String albumId, String query) {
 		}
@@ -679,6 +725,11 @@ class AvpMethodSecurityTests {
 		@AvpPostAuthorize(action = "ViewPhoto")
 		public Photo find(String id) {
 			return new Photo(id, "bob");
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto")
+		public CompletableFuture<Photo> findAsync(String id) {
+			return CompletableFuture.completedFuture(new Photo(id, "bob"));
 		}
 
 		@AvpPostAuthorize(query = "@photoAuthorization.returnedPhotoQuery(returnObject)")

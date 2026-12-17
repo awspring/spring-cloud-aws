@@ -88,10 +88,16 @@ final class RequestAssembler {
 		roots.add(principal);
 		roots.addAll(related);
 		EntityGraph graph = graphResolver.resolve(roots, new EntityLoadContext(target, call));
-		Entity resolvedPrincipal = graph.entities().getOrDefault(principal.ref(), principal);
+		EntityRef qualifiedPrincipal = target.qualify(principal.ref());
+		for (Entity entity : graph.entities().values()) {
+			if (target.qualify(entity.ref()).equals(qualifiedPrincipal) && !entity.equals(principal)) {
+				throw new IllegalStateException(
+						"EntityGraphResolver must not change the authenticated principal " + principal.ref());
+			}
+		}
 		List<Entity> resolvedRelated = graph.entities().values().stream()
-				.filter(entity -> !entity.ref().equals(resolvedPrincipal.ref())).toList();
-		return new PrincipalSource.EntityPrincipal(resolvedPrincipal, resolvedRelated);
+				.filter(entity -> !target.qualify(entity.ref()).equals(qualifiedPrincipal)).toList();
+		return new PrincipalSource.EntityPrincipal(principal, resolvedRelated);
 	}
 
 	/**

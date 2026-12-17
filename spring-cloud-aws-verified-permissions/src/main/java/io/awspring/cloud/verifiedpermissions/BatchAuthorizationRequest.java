@@ -29,7 +29,7 @@ import org.springframework.util.Assert;
  *
  * @param principal principal shared by all items
  * @param items authorization questions with item-local entity graphs; the AWS batch API evaluates a request against the
-	 * union of these graphs, so callers must supply the same graph for every item when decisions must be independent
+ * union of these graphs, so callers must supply the same graph for every item when decisions must be independent
  * @param sharedEntities entities needed by every item
  * @author Matej Nedic
  * @since 4.3.0
@@ -41,7 +41,7 @@ public BatchAuthorizationRequest{Assert.notNull(principal,"principal must not be
 /**
  * Creates a builder with the shared principal.
  * @param principal principal shared by all items
-	 * @return a new builder
+ * @return a new builder
  */
 public static Builder builder(PrincipalSource principal){return new Builder(principal);}
 
@@ -110,13 +110,14 @@ public static final class Builder {
 	 * @param resource resource identifier
 	 * @param context Cedar context
 	 * @param entities entities needed by this item
-	 * @param actionType action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
-		 * configured namespace's {@code Action} type. Verified Permissions validates this value.
+	 * @param actionType action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the configured
+	 * namespace's {@code Action} type. Verified Permissions validates this value.
 	 */
 	public record Item(String action, EntityRef resource, Map<String, @Nullable Object> context, List<Entity> entities,
 			@Nullable String actionType) {
+
 		public Item {
-			Assert.hasText(action, "action must not be empty");
+			Assert.notNull(action, "action must not be null");
 			Assert.notNull(resource, "resource must not be null");
 			context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
 			entities = List.copyOf(entities);

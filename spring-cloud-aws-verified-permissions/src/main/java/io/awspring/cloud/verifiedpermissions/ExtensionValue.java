@@ -30,7 +30,7 @@ public record ExtensionValue(Kind kind, String value) {
 
 	public ExtensionValue {
 		Assert.notNull(kind, "kind must not be null");
-		Assert.hasText(value, "value must not be empty");
+		Assert.notNull(value, "value must not be null");
 	}
 
 	public static ExtensionValue ipaddr(String value) {

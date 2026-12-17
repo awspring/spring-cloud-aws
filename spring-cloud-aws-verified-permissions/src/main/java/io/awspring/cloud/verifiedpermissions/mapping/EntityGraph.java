@@ -17,18 +17,24 @@ package io.awspring.cloud.verifiedpermissions.mapping;
 
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.util.Assert;
 
 /**
- * Resolved entity graph and references without loaded bodies.
+ * Resolved entity graph and references without loaded bodies. Both collections preserve resolver encounter order.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record EntityGraph(Map<EntityRef, Entity> entities, Set<EntityRef> unresolvedReferences) {
 	public EntityGraph {
-		entities = Map.copyOf(entities);
-		unresolvedReferences = Set.copyOf(unresolvedReferences);
+		entities.forEach((ref, entity) -> Assert.isTrue(ref.equals(entity.ref()),
+				() -> "EntityGraph key " + ref + " does not match entity reference " + entity.ref()));
+		entities = Collections.unmodifiableMap(new LinkedHashMap<>(entities));
+		unresolvedReferences = Collections.unmodifiableSet(new LinkedHashSet<>(unresolvedReferences));
 	}
 }

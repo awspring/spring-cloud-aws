@@ -46,6 +46,7 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 	public AvpPreAuthorizeAuthorizationManager(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler) {
 		Assert.notNull(authorizer, "authorizer must not be null");
+		Assert.notNull(expressionHandler, "expressionHandler must not be null");
 		this.authorizer = authorizer;
 		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
 	}

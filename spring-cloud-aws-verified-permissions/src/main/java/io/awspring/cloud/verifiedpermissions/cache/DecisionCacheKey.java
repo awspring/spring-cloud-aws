@@ -16,7 +16,6 @@
 package io.awspring.cloud.verifiedpermissions.cache;
 
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
-import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
@@ -53,38 +52,29 @@ import software.amazon.awssdk.core.util.SdkAutoConstructMap;
  */
 public final class DecisionCacheKey {
 
+	private static final VerifiedPermissionsRequestFactory REQUEST_FACTORY = new VerifiedPermissionsRequestFactory();
+
 	private final String cachePartition;
-	private final String policyStoreId;
-	private final String action;
-	private final EntityRef resource;
 	private final String requestDigest;
 
-	DecisionCacheKey(String cachePartition, String policyStoreId, String action, EntityRef resource,
-			String requestDigest) {
+	DecisionCacheKey(String cachePartition, String requestDigest) {
 		this.cachePartition = cachePartition;
-		this.policyStoreId = policyStoreId;
-		this.action = action;
-		this.resource = resource;
 		this.requestDigest = requestDigest;
 	}
 
 	/**
-	 * Creates the key of one authorization decision from the request the given factory would send for it.
+	 * Creates the key of one authorization decision from the request that would be sent for it.
 	 * @param target the policy store target
 	 * @param request the authorization request
-	 * @param requestFactory the factory that translates the request for Verified Permissions
 	 * @return the key
 	 */
-	public static DecisionCacheKey of(PolicyStoreTarget target, AuthorizationRequest request,
-			VerifiedPermissionsRequestFactory requestFactory) {
+	public static DecisionCacheKey of(PolicyStoreTarget target, AuthorizationRequest request) {
 		Assert.notNull(target, "target must not be null");
 		Assert.notNull(request, "request must not be null");
-		Assert.notNull(requestFactory, "requestFactory must not be null");
 		SdkPojo sdkRequest = request.principal() instanceof PrincipalSource.EntityPrincipal
-				? requestFactory.isAuthorized(target, request)
-				: requestFactory.isAuthorizedWithToken(target, request);
-		return new DecisionCacheKey(target.cachePartition(), target.policyStoreId(), request.action(),
-				request.resource(), digest(sdkRequest));
+				? REQUEST_FACTORY.isAuthorized(target, request)
+				: REQUEST_FACTORY.isAuthorizedWithToken(target, request);
+		return new DecisionCacheKey(target.cachePartition(), digest(sdkRequest));
 	}
 
 	/**
@@ -92,18 +82,6 @@ public final class DecisionCacheKey {
 	 */
 	public String cachePartition() {
 		return cachePartition;
-	}
-
-	public String policyStoreId() {
-		return policyStoreId;
-	}
-
-	public String action() {
-		return action;
-	}
-
-	public EntityRef resource() {
-		return resource;
 	}
 
 	@Override
@@ -119,8 +97,7 @@ public final class DecisionCacheKey {
 
 	@Override
 	public String toString() {
-		return "DecisionCacheKey[partition=" + cachePartition + ", policyStore=" + policyStoreId + ", action=" + action
-				+ ", resource=" + resource + "]";
+		return "DecisionCacheKey[partition=" + cachePartition + "]";
 	}
 
 	static String digest(SdkPojo request) {

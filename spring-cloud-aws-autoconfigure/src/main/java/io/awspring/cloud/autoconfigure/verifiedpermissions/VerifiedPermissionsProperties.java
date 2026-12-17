@@ -20,12 +20,12 @@ import io.awspring.cloud.verifiedpermissions.security.TokenMode;
 import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.util.StringUtils;
 import org.springframework.validation.Errors;
 import org.springframework.validation.Validator;
 
 /**
- * Properties for Amazon Verified Permissions.
+ * Properties for the experimental Amazon Verified Permissions integration. APIs, configuration, and behavior may change
+ * before the integration is declared stable.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -132,12 +132,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		VerifiedPermissionsProperties properties = (VerifiedPermissionsProperties) target;
 		if (properties.getTokenMode() == null) {
 			errors.rejectValue("tokenMode", "required", "Token mode must be provided");
-		}
-		if (!StringUtils.hasText(properties.getPrincipalEntityType())) {
-			errors.rejectValue("principalEntityType", "required", "Principal entity type must be provided");
-		}
-		if (!StringUtils.hasText(properties.getGroupEntityType())) {
-			errors.rejectValue("groupEntityType", "required", "Group entity type must be provided");
 		}
 		if (properties.getRolePrefix() == null) {
 			errors.rejectValue("rolePrefix", "required", "Role prefix must not be null");

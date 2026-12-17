@@ -23,11 +23,12 @@ import org.springframework.util.Assert;
  * <ul>
  * <li>{@link EntityPrincipal}: the application describes the principal. Uses {@code IsAuthorized} and
  * {@code BatchIsAuthorized}.</li>
- * <li>{@link IdentityToken} / {@link AccessToken}: Verified Permissions validates the JWT against the policy store's
+ * <li>{@link IdentityToken} / {@link AccessToken}: Verified Permissions validates the token against the policy store's
  * identity source and builds the principal from it. Uses {@code IsAuthorizedWithToken} and
  * {@code BatchIsAuthorizedWithToken}. ID token claims become principal attributes; access token claims are placed in
  * {@code context.token}.</li>
  * </ul>
+ * Token contents are passed through without local validation.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -68,13 +69,13 @@ permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalS
 	}
 
 	/**
-	 * A principal taken from an OIDC ID token.
+	 * A principal taken from a value sent in the OIDC identity-token field.
 	 *
-	 * @param token the raw JWT
+	 * @param token the raw token; Verified Permissions validates its format and contents
 	 */
 	record IdentityToken(String token) implements PrincipalSource {
 		public IdentityToken {
-			Assert.hasText(token, "token must not be empty");
+			Assert.notNull(token, "token must not be null");
 		}
 
 	@Override
@@ -83,13 +84,13 @@ permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalS
 		}}
 
 	/**
-	 * A principal taken from an OAuth2 access token.
+	 * A principal taken from a value sent in the OAuth2 access-token field.
 	 *
-	 * @param token the raw JWT
+	 * @param token the raw token; Verified Permissions validates its format and contents
 	 */
 	record AccessToken(String token) implements PrincipalSource {
 		public AccessToken {
-			Assert.hasText(token, "token must not be empty");
+			Assert.notNull(token, "token must not be null");
 		}
 
 	@Override

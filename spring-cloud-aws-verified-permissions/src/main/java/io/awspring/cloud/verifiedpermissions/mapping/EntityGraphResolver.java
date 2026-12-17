@@ -19,7 +19,13 @@ import io.awspring.cloud.verifiedpermissions.Entity;
 import java.util.Collection;
 
 /**
- * Expands loaded entities into a bounded related-entity graph.
+ * Expands loaded entities into a bounded related-entity graph. Implementations must preserve every root definition and
+ * may only add definitions for related entities.
+ * <p>
+ * Implementations are singleton collaborators and must be thread-safe. A result may depend only on the roots, policy
+ * store target, authentication, and effective traversal depth. It must not vary by action, resource, method invocation,
+ * return object, token-mode override, or action type because a principal graph can be shared by several authorization
+ * calls with the same target, token mode, and depth.
  *
  * @author Matej Nedic
  * @since 4.3.0

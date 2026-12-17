@@ -22,6 +22,7 @@ import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationCall;
 import java.lang.reflect.Array;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -35,7 +36,9 @@ import org.springframework.util.Assert;
 /**
  * Batch-first {@link EntityGraphResolver} that follows related entities up to a maximum depth. The depth of a call
  * ({@code AuthorizationCall#maxDepth()}, set from an annotation or an {@code AuthorizationQuery}) takes precedence over
- * the default depth given to the constructor.
+ * the default depth given to the constructor. References are discovered from Java {@link EntityRef} and {@link Entity}
+ * values and supported Java containers. SDK {@code AttributeValue} instances are opaque wire values and are not
+ * traversed; callers using them must include any referenced entity definitions explicitly.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -46,26 +49,14 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 
 	private final int maxDepth;
 
-	private final VerifiedPermissionsRequestFactory requestFactory;
+	private final VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
 
 	public DefaultEntityGraphResolver(List<EntityLoader> loaders, int maxDepth) {
-		this(loaders, maxDepth, new VerifiedPermissionsRequestFactory());
-	}
-
-	/**
-	 * Creates a resolver that detects conflicting entity definitions with the given request factory, so attribute
-	 * values are compared the same way they are sent.
-	 * @param loaders the entity loaders, in order
-	 * @param maxDepth the default traversal depth
-	 * @param requestFactory the request factory that converts attribute values
-	 */
-	public DefaultEntityGraphResolver(List<EntityLoader> loaders, int maxDepth,
-			VerifiedPermissionsRequestFactory requestFactory) {
-		Assert.notNull(requestFactory, "requestFactory must not be null");
+		Assert.notNull(loaders, "loaders must not be null");
+		Assert.noNullElements(loaders, "loaders must not contain null elements");
 		this.loaders = List.copyOf(loaders);
 		Assert.isTrue(maxDepth >= 0, "maxDepth must not be negative");
 		this.maxDepth = maxDepth;
-		this.requestFactory = requestFactory;
 	}
 
 	@Override
@@ -109,7 +100,8 @@ public class DefaultEntityGraphResolver implements EntityGraphResolver {
 		}
 		Map<EntityRef, Entity> loaded = new LinkedHashMap<>();
 		groups.forEach((loader, supported) -> {
-			Map<EntityRef, Entity> result = loader.loadAll(Set.copyOf(supported), context);
+			Map<EntityRef, Entity> result = loader.loadAll(Collections.unmodifiableSet(new LinkedHashSet<>(supported)),
+					context);
 			result.forEach((ref, entity) -> {
 				if (!ref.equals(entity.ref()) || !supported.contains(ref)) {
 					throw new IllegalStateException("EntityLoader returned unexpected entity " + ref);

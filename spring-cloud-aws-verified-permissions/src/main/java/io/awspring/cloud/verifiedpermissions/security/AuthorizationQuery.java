@@ -47,7 +47,7 @@ public record AuthorizationQuery(String action, Object resource, Map<String, ?> 
 		@Nullable Object returnObject, List<Entity> entities, @Nullable String actionType, int maxDepth) {
 
 	public AuthorizationQuery {
-		Assert.hasText(action, "action must not be empty");
+		Assert.notNull(action, "action must not be null");
 		Assert.notNull(resource, "resource must not be null");
 		Assert.isTrue(maxDepth >= AuthorizationCall.DEFAULT_MAX_DEPTH,
 				"maxDepth must be -1 (configured default) or not negative");

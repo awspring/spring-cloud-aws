@@ -23,7 +23,6 @@ import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
-import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +31,6 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 
 class DecisionCacheKeyTests {
-
-	private static final VerifiedPermissionsRequestFactory FACTORY = new VerifiedPermissionsRequestFactory();
 
 	private static final PolicyStoreTarget TARGET = new PolicyStoreTarget("store", null);
 
@@ -140,37 +137,31 @@ class DecisionCacheKeyTests {
 
 	@Test
 	void loneSurrogateDoesNotCollideWithQuestionMark() {
-		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "?")),
-				FACTORY))
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "?"))))
 				.isNotEqualTo(DecisionCacheKey.of(TARGET,
-						AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "\uD800")), FACTORY));
+						AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "\uD800"))));
 		assertThat(key(Map.of("v", "?"))).isNotEqualTo(key(Map.of("v", "\uDC00")));
 	}
 
 	@Test
 	void partitionStoreAndNamespaceArePartOfTheKey() {
 		AuthorizationRequest request = AuthorizationRequest.of(PRINCIPAL, "View", PHOTO);
-		DecisionCacheKey base = DecisionCacheKey.of(TARGET, request, FACTORY);
+		DecisionCacheKey base = DecisionCacheKey.of(TARGET, request);
 
-		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", null, "other"), request, FACTORY))
-				.isNotEqualTo(base);
-		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("other", null, "store"), request, FACTORY))
-				.isNotEqualTo(base);
-		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", "App"), request, FACTORY)).isNotEqualTo(base);
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", null, "other"), request)).isNotEqualTo(base);
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("other", null, "store"), request)).isNotEqualTo(base);
+		assertThat(DecisionCacheKey.of(new PolicyStoreTarget("store", "App"), request)).isNotEqualTo(base);
 	}
 
 	@Test
 	void actionAndResourceArePartOfTheKey() {
-		DecisionCacheKey view = DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", PHOTO), FACTORY);
+		DecisionCacheKey view = DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", PHOTO));
 
-		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "Edit", PHOTO), FACTORY))
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "Edit", PHOTO))).isNotEqualTo(view);
+		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "2"))))
 				.isNotEqualTo(view);
-		assertThat(DecisionCacheKey.of(TARGET, AuthorizationRequest.of(PRINCIPAL, "View", EntityRef.of("Photo", "2")),
-				FACTORY)).isNotEqualTo(view);
 		assertThat(view.cachePartition()).isEqualTo("store");
-		assertThat(view.policyStoreId()).isEqualTo("store");
-		assertThat(view.action()).isEqualTo("View");
-		assertThat(view.resource()).isEqualTo(PHOTO);
+		assertThat(view.toString()).isEqualTo("DecisionCacheKey[partition=store]").doesNotContain("View", "Photo", "1");
 	}
 
 	@Test
@@ -207,7 +198,6 @@ class DecisionCacheKeyTests {
 
 	private static DecisionCacheKey key(PrincipalSource principal, Map<String, ?> context, List<Entity> entities) {
 		return DecisionCacheKey.of(TARGET,
-				AuthorizationRequest.builder(principal, "View", PHOTO).context(context).entities(entities).build(),
-				FACTORY);
+				AuthorizationRequest.builder(principal, "View", PHOTO).context(context).entities(entities).build());
 	}
 }

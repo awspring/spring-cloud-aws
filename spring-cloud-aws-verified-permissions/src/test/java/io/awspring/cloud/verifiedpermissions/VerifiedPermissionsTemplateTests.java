@@ -40,8 +40,6 @@ import software.amazon.awssdk.services.verifiedpermissions.model.ThrottlingExcep
 
 class VerifiedPermissionsTemplateTests {
 
-	private final VerifiedPermissionsRequestFactory factory = new VerifiedPermissionsRequestFactory();
-
 	private final PolicyStoreTarget target = new PolicyStoreTarget("ps", null);
 
 	private final PrincipalSource alice = PrincipalSource.entity(new EntityRef("User", "alice"));
@@ -55,7 +53,7 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
 
-		assertThat(new VerifiedPermissionsTemplate(client, factory).authorize(target, viewPhoto).allowed()).isTrue();
+		assertThat(new VerifiedPermissionsTemplate(client).authorize(target, viewPhoto).allowed()).isTrue();
 	}
 
 	@Test
@@ -64,9 +62,8 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorizedWithToken(any(IsAuthorizedWithTokenRequest.class)))
 				.thenReturn(IsAuthorizedWithTokenResponse.builder().decision(Decision.DENY).build());
 
-		AuthorizationOutcome outcome = new VerifiedPermissionsTemplate(client, factory).authorize(target,
-				AuthorizationRequest.of(PrincipalSource.identityToken("jwt"), "ViewPhoto",
-						new EntityRef("Photo", "1")));
+		AuthorizationOutcome outcome = new VerifiedPermissionsTemplate(client).authorize(target, AuthorizationRequest
+				.of(PrincipalSource.identityToken("jwt"), "ViewPhoto", new EntityRef("Photo", "1")));
 
 		assertThat(outcome.allowed()).isFalse();
 		ArgumentCaptor<IsAuthorizedWithTokenRequest> captor = ArgumentCaptor
@@ -81,7 +78,7 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenThrow(ThrottlingException.builder().message("slow down").build());
 
-		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client, factory).authorize(target, viewPhoto))
+		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client).authorize(target, viewPhoto))
 				.isInstanceOf(VerifiedPermissionsException.class).hasMessageContaining("IsAuthorized")
 				.hasCauseInstanceOf(ThrottlingException.class);
 	}
@@ -97,8 +94,7 @@ class VerifiedPermissionsTemplateTests {
 						.toList(),
 				List.of());
 
-		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client, factory).authorizeAll(target,
-				request);
+		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client).authorizeAll(target, request);
 
 		assertThat(outcomes).hasSize(31).allMatch(AuthorizationOutcome::allowed);
 		verify(client, times(2)).batchIsAuthorized(any(BatchIsAuthorizedRequest.class));

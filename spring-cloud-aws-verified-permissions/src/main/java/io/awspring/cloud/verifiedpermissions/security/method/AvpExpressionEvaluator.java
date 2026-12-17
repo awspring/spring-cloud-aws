@@ -107,13 +107,9 @@ final class AvpExpressionEvaluator {
 		else if (attributes.resource() != null) {
 			resource = attributes.resource().getValue(context);
 		}
-		Map<String, @Nullable Object> cedarContext = new LinkedHashMap<>();
-		if (attributes.context() != null) {
-			Object value = attributes.context().getValue(context);
-			if (value != null) {
-				cedarContext = toContext(attributes.context(), value);
-			}
-		}
+		Map<String, @Nullable Object> cedarContext = attributes.context() != null
+				? toContext(attributes.context(), attributes.context().getValue(context))
+				: new LinkedHashMap<>();
 		return new Target(attributes.action(), resource, cedarContext, attributes.tokenMode(), null);
 	}
 
@@ -141,24 +137,22 @@ final class AvpExpressionEvaluator {
 			return Map.of();
 		}
 		EvaluationContext context = filterContext(authentication, invocation, filterObject);
-		Object value = attributes.context().getValue(context);
-		if (value == null) {
-			throw new IllegalArgumentException(
-					"context expression '" + attributes.context().getExpressionString() + "' must evaluate to a Map");
-		}
-		return toContext(attributes.context(), value);
+		return toContext(attributes.context(), attributes.context().getValue(context));
 	}
 
 	/**
-	 * Copies the value of a {@code context} expression into a Cedar context, checking that it is a Map with String
-	 * keys.
+	 * Copies the value of a {@code context} expression into a Cedar context. {@code null} means no context; any other
+	 * value must be a Map with String keys.
 	 */
-	private static Map<String, @Nullable Object> toContext(Expression expression, Object value) {
+	private static Map<String, @Nullable Object> toContext(Expression expression, @Nullable Object value) {
+		Map<String, @Nullable Object> result = new LinkedHashMap<>();
+		if (value == null) {
+			return result;
+		}
 		if (!(value instanceof Map<?, ?> map)) {
 			throw new IllegalArgumentException("context expression '" + expression.getExpressionString()
 					+ "' must evaluate to a Map, got " + value.getClass().getName());
 		}
-		Map<String, @Nullable Object> result = new LinkedHashMap<>();
 		map.forEach((key, element) -> {
 			if (!(key instanceof String text)) {
 				throw new IllegalArgumentException("context expression keys must be Strings, got " + key);

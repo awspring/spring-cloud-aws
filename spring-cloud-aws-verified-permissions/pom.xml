@@ -10,7 +10,7 @@
 	<modelVersion>4.0.0</modelVersion>
 
 	<artifactId>spring-cloud-aws-verified-permissions</artifactId>
-	<name>Spring Cloud AWS Verified Permissions Integration</name>
+	<name>Spring Cloud AWS Verified Permissions Integration (Experimental)</name>
 
 	<dependencies>
 		<dependency>

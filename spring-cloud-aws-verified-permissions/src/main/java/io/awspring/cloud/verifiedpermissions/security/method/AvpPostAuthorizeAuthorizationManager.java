@@ -18,8 +18,10 @@ package io.awspring.cloud.verifiedpermissions.security.method;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.ReactiveAdapterRegistry;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.AuthorizationResult;
@@ -37,6 +39,8 @@ import org.springframework.util.Assert;
  */
 public final class AvpPostAuthorizeAuthorizationManager implements AuthorizationManager<MethodInvocationResult> {
 
+	private static final ReactiveAdapterRegistry REACTIVE_ADAPTERS = ReactiveAdapterRegistry.getSharedInstance();
+
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
 	private final AvpExpressionEvaluator evaluator;
@@ -51,6 +55,7 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 	public AvpPostAuthorizeAuthorizationManager(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler, boolean denyNullResource) {
 		Assert.notNull(authorizer, "authorizer must not be null");
+		Assert.notNull(expressionHandler, "expressionHandler must not be null");
 		this.authorizer = authorizer;
 		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
 		this.denyNullResource = denyNullResource;
@@ -75,6 +80,7 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 		if (attributes == null) {
 			return null;
 		}
+		rejectAsynchronousReturn(result);
 		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication,
 				result.getMethodInvocation(), result.getResult(), true);
 		if (target.query() != null) {
@@ -90,5 +96,16 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 		return authorizer.get().authorize(authentication.get(),
 				evaluator.query(attributes, target, target.resource(), result.getResult()),
 				result.getMethodInvocation(), target.tokenMode());
+	}
+
+	private static void rejectAsynchronousReturn(MethodInvocationResult result) {
+		Class<?> declaredType = result.getMethodInvocation().getMethod().getReturnType();
+		Object value = result.getResult();
+		if (CompletionStage.class.isAssignableFrom(declaredType) || REACTIVE_ADAPTERS.getAdapter(declaredType) != null
+				|| value != null && (value instanceof CompletionStage<?>
+						|| REACTIVE_ADAPTERS.getAdapter(value.getClass()) != null)) {
+			throw new IllegalStateException("@AvpPostAuthorize supports blocking return values only, got "
+					+ declaredType.getName() + " on " + result.getMethodInvocation().getMethod());
+		}
 	}
 }

@@ -21,7 +21,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Batch-loads entity attributes for supported references.
+ * Batch-loads entity attributes for supported references. Loaders are considered in Spring order, and the first loader
+ * whose {@link #supports(EntityRef)} method returns {@code true} owns that reference; a missing result does not fall
+ * through to another loader. {@link #loadAll(Set, EntityLoadContext)} must return only requested keys, and every
+ * value's reference must equal its map key.
+ * <p>
+ * Implementations are singleton collaborators and must be thread-safe. A loaded entity must depend only on the
+ * reference, policy-store target, and authentication. It must not vary by action, resource, method invocation, or
+ * return object because loads and principal graphs can be shared by several authorization calls. Implementations must
+ * not re-enter the authorizer while loading.
  *
  * @author Matej Nedic
  * @since 4.3.0

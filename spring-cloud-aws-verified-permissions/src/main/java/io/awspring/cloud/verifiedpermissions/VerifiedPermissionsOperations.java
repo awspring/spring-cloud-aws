@@ -23,6 +23,13 @@ import java.util.List;
  * This low-level API supports trusted backend and non-web authorization checks. It does not authenticate the supplied
  * principal; callers are responsible for establishing it. For authenticated web and application calls, use the Spring
  * Security authorizer instead.
+ * <p>
+ * This integration is experimental. Its APIs and behavior may change before it is declared stable.
+ * <p>
+ * Implementations used with the Spring Security authorizer must preserve the request semantics defined by
+ * {@link VerifiedPermissionsRequestFactory}. The authorizer derives request-deduplication and decision-cache keys from
+ * that conversion. An implementation with different request semantics must be used with request deduplication disabled
+ * and a no-op decision cache. Implementations must not re-enter the authorizer while an operation is in progress.
  *
  * @author Matej Nedic
  * @since 4.3.0

@@ -44,8 +44,10 @@ import org.springframework.util.ClassUtils;
  * <li>{@link TokenMode#ACCESS_TOKEN}: the raw access token of a resource server authentication (for example
  * {@code JwtAuthenticationToken}) is sent. Its claims are placed in {@code context.token}.</li>
  * </ul>
- * Tokens are sent as they are; Verified Permissions validates them and rejects tokens it cannot verify, such as opaque
- * tokens. Anonymous and unauthenticated callers resolve to {@code null}.
+ * Tokens are sent as they are; the selected mode determines which Verified Permissions token field receives the value,
+ * but the resolver does not validate the token source or {@code token_use}. Verified Permissions validates the token
+ * and rejects values it cannot verify, such as opaque tokens or a resource-server access token selected as an identity
+ * token. Anonymous and unauthenticated callers resolve to {@code null}.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -73,8 +75,8 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	}
 
 	public DefaultPrincipalResolver(String principalEntityType, String groupEntityType, String rolePrefix) {
-		Assert.hasText(principalEntityType, "principalEntityType must not be empty");
-		Assert.hasText(groupEntityType, "groupEntityType must not be empty");
+		Assert.notNull(principalEntityType, "principalEntityType must not be null");
+		Assert.notNull(groupEntityType, "groupEntityType must not be null");
 		Assert.notNull(rolePrefix, "rolePrefix must not be null");
 		this.principalEntityType = principalEntityType;
 		this.groupEntityType = groupEntityType;

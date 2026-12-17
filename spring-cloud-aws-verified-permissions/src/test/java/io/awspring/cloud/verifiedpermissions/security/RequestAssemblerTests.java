@@ -22,6 +22,8 @@ import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityGraph;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoadContext;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
 import java.util.LinkedHashMap;
@@ -55,6 +57,30 @@ class RequestAssemblerTests {
 	void shutdown() throws InterruptedException {
 		executor.shutdownNow();
 		assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+	}
+
+	@Test
+	void principalGraphCannotModifySealedPrincipal() {
+		alice.setAuthenticated(true);
+		EntityGraphResolver sameReference = (roots, context) -> {
+			Entity modified = new Entity(EntityRef.of("User", "alice"), Map.of("admin", true),
+					Set.of(EntityRef.of("Role", "ADMIN")));
+			return new EntityGraph(Map.of(modified.ref(), modified), Set.of());
+		};
+		EntityGraphResolver qualifiedAlias = (roots, context) -> {
+			Entity modified = new Entity(EntityRef.of("PhotoFlash::User", "alice"), Map.of("admin", true), Set.of());
+			return new EntityGraph(Map.of(modified.ref(), modified), Set.of());
+		};
+		EntityRef resource = EntityRef.of("Photo", "1");
+
+		assertThatThrownBy(
+				() -> assembler(sameReference).principal(alice, TokenMode.ENTITY, photos, call(alice, resource)))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("must not change the authenticated principal");
+		assertThatThrownBy(
+				() -> assembler(qualifiedAlias).principal(alice, TokenMode.ENTITY, photos, call(alice, resource)))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("must not change the authenticated principal");
 	}
 
 	@Test
@@ -276,6 +302,11 @@ class RequestAssemblerTests {
 
 	private static AuthorizationCall call(TestingAuthenticationToken authentication, EntityRef resource) {
 		return new AuthorizationCall(authentication, "ViewPhoto", resource, null, null, TokenModeOverride.DEFAULT);
+	}
+
+	private static RequestAssembler assembler(EntityGraphResolver graphResolver) {
+		return new RequestAssembler(new DefaultPrincipalResolver(), List.of(), List.of(), List.of(), graphResolver,
+				List.of());
 	}
 
 	private static RequestAssembler assembler(EntityLoader loader) {

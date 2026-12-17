@@ -14,6 +14,6 @@
  * limitations under the License.
  */
 
-/** Authorization decision caching. */
+/** Experimental authorization decision caching for the Amazon Verified Permissions integration. */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.verifiedpermissions.cache;

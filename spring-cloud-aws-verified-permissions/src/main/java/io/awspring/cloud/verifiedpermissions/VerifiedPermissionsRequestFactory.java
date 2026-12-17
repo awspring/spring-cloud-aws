@@ -18,7 +18,6 @@ package io.awspring.cloud.verifiedpermissions;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
-import java.math.RoundingMode;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
@@ -62,16 +61,16 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenResponse;
 
 /**
- * Stateless translator for Verified Permissions authorization requests and responses.
+ * Stateless translator for Verified Permissions authorization requests and responses. It is not an extension point:
+ * {@link VerifiedPermissionsTemplate}, the decision cache keys and the entity graph all use the same conversion. To
+ * send a value it does not convert, pass an SDK {@code AttributeValue} or an {@link ExtensionValue}.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
-public class VerifiedPermissionsRequestFactory {
+public final class VerifiedPermissionsRequestFactory {
 
 	public static final int MAX_BATCH_SIZE = 30;
-
-	private static final int DECIMAL_FRACTION_DIGITS = 4;
 
 	private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
 			.withZone(ZoneOffset.UTC);
@@ -236,8 +235,9 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	/**
-	 * Merges two definitions of the same entity. Attributes and parents are combined; an attribute both define must
-	 * convert to the same Cedar value, and {@code first}'s value is kept.
+	 * Merges two definitions of the same entity. Attributes and parents are combined; an attribute both define with
+	 * non-null Cedar values must convert to the same value, and {@code first}'s value is kept. Null values are absent
+	 * from the wire entity, so a non-null value replaces a null definition.
 	 * @param target the policy store target used to qualify types and convert values
 	 * @param first the definition seen first
 	 * @param second the definition seen second
@@ -251,7 +251,12 @@ public class VerifiedPermissionsRequestFactory {
 				String path = "entity " + first.ref() + "." + entry.getKey();
 				AttributeValue firstValue = attributeValue(target, first.attributes().get(entry.getKey()), path);
 				AttributeValue secondValue = attributeValue(target, entry.getValue(), path);
-				if (!equivalent(firstValue, secondValue)) {
+				if (firstValue == null) {
+					if (secondValue != null) {
+						attributes.put(entry.getKey(), entry.getValue());
+					}
+				}
+				else if (secondValue != null && !equivalent(firstValue, secondValue)) {
 					throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref()
 							+ ": attribute " + entry.getKey() + " has different values");
 				}
@@ -359,7 +364,7 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromLongValue(integer.longValueExact());
 		}
 		if (value instanceof BigDecimal || value instanceof Double || value instanceof Float) {
-			return AttributeValue.fromDecimal(decimal(value, path));
+			return AttributeValue.fromDecimal(decimal(value));
 		}
 		if (value instanceof EntityRef ref) {
 			return AttributeValue.fromEntityIdentifier(identifier(target, ref));
@@ -449,32 +454,21 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	/**
-	 * Formats a number as a Cedar {@code decimal} string, always with a fraction part. {@code double} and {@code float}
-	 * values are binary approximations, so they are rounded half even to four fraction digits ({@code 0.1 + 0.2}
-	 * becomes {@code 0.3}). A {@code BigDecimal} is sent exactly, without trailing zeros; Verified Permissions rejects
-	 * one that Cedar cannot represent.
+	 * Formats a number for Cedar without checking its range or precision. A {@link BigDecimal} keeps its supplied
+	 * decimal scale; an integral value gets the fraction part required to represent it as a Cedar decimal.
+	 * {@code double} and {@code float} use their standard Java string representation. Verified Permissions validates
+	 * whether the resulting value is a supported Cedar decimal.
 	 */
-	private static String decimal(Object value, String path) {
-		if (value instanceof Double doubleValue && !Double.isFinite(doubleValue)
-				|| value instanceof Float floatValue && !Float.isFinite(floatValue)) {
-			throw new IllegalArgumentException(path + " must be a finite decimal");
-		}
-		BigDecimal decimal;
+	private static String decimal(Object value) {
 		if (value instanceof BigDecimal number) {
-			decimal = number.stripTrailingZeros();
+			String decimal = number.toPlainString();
+			return number.scale() <= 0 ? decimal + ".0" : decimal;
 		}
-		else {
-			BigDecimal exact;
-			if (value instanceof Float floatValue) {
-				exact = new BigDecimal(Float.toString(floatValue));
-			}
-			else {
-				assert value instanceof Double;
-				exact = BigDecimal.valueOf((Double) value);
-			}
-			decimal = exact.setScale(DECIMAL_FRACTION_DIGITS, RoundingMode.HALF_EVEN).stripTrailingZeros();
+		if (value instanceof Float floatValue) {
+			return Float.toString(floatValue);
 		}
-		return (decimal.scale() <= 0 ? decimal.setScale(1) : decimal).toPlainString();
+		assert value instanceof Double;
+		return Double.toString((Double) value);
 	}
 
 	private record CanonicalValue(String type, Object value) {

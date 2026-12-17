@@ -34,14 +34,11 @@ public class VerifiedPermissionsTemplate implements VerifiedPermissionsOperation
 
 	private final VerifiedPermissionsClient client;
 
-	private final VerifiedPermissionsRequestFactory requestFactory;
+	private final VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
 
-	public VerifiedPermissionsTemplate(VerifiedPermissionsClient client,
-			VerifiedPermissionsRequestFactory requestFactory) {
+	public VerifiedPermissionsTemplate(VerifiedPermissionsClient client) {
 		Assert.notNull(client, "client must not be null");
-		Assert.notNull(requestFactory, "requestFactory must not be null");
 		this.client = client;
-		this.requestFactory = requestFactory;
 	}
 
 	@Override

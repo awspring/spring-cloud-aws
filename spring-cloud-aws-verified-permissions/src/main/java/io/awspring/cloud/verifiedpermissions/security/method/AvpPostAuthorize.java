@@ -24,7 +24,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Asks Verified Permissions after the method returned, using the returned object as the resource by default.
+ * Asks Verified Permissions after a blocking method returned, using the returned object as the resource by default.
+ * Reactive publishers and asynchronous wrappers are not supported because their eventual values are not available when
+ * post-authorization runs.
  *
  * <pre class="code">
  * &#64;AvpPostAuthorize(action = "ViewPhoto")

@@ -21,13 +21,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
-import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationCall;
 import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -39,6 +38,15 @@ class DefaultEntityGraphResolverTests {
 	private final PolicyStoreTarget target = new PolicyStoreTarget("store", "PhotoFlash");
 	private final AuthorizationCall call = new AuthorizationCall(null, "ViewPhoto", EntityRef.of("Photo", "1"), null,
 			null, TokenModeOverride.DEFAULT);
+
+	@Test
+	void rejectsGraphEntriesWhoseKeysDoNotMatchEntityReferences() {
+		EntityRef alice = EntityRef.of("User", "alice");
+		Entity admin = Entity.of(EntityRef.of("User", "admin"));
+
+		assertThatThrownBy(() -> new EntityGraph(Map.of(alice, admin), Set.of()))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("does not match entity reference");
+	}
 
 	@Test
 	void loadsRelatedEntitiesByDepth() {
@@ -73,25 +81,6 @@ class DefaultEntityGraphResolverTests {
 		assertThatThrownBy(() -> resolver.resolve(List.of(first, second), new EntityLoadContext(target, call)))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("Conflicting definitions for entity Photo::\"1\": attribute owner has different values");
-	}
-
-	@Test
-	void comparesDuplicateDefinitionsWithTheGivenRequestFactory() {
-		EntityRef photoRef = EntityRef.of("Photo", "1");
-		Entity first = new Entity(photoRef, Map.of("owner", "Alice"), Set.of());
-		Entity second = new Entity(photoRef, Map.of("owner", "alice"), Set.of());
-		VerifiedPermissionsRequestFactory caseInsensitive = new VerifiedPermissionsRequestFactory() {
-			@Override
-			public AttributeValue attributeValue(PolicyStoreTarget target, Object value, String path) {
-				return value instanceof String text ? AttributeValue.fromString(text.toLowerCase(Locale.ROOT))
-						: super.attributeValue(target, value, path);
-			}
-		};
-
-		EntityGraph graph = new DefaultEntityGraphResolver(List.of(), 0, caseInsensitive)
-				.resolve(List.of(first, second), new EntityLoadContext(target, call));
-
-		assertThat(graph.entities().get(photoRef).attributes()).containsEntry("owner", "Alice");
 	}
 
 	@Test
@@ -261,6 +250,94 @@ class DefaultEntityGraphResolverTests {
 	void callRejectsDepthBelowTheDefaultMarker() {
 		assertThatThrownBy(() -> callWithDepth(-2)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("maxDepth");
+	}
+
+	@Test
+	void preservesEntityAndUnresolvedReferenceEncounterOrder() {
+		Entity first = new Entity(EntityRef.of("Photo", "2"), Map.of(),
+				new LinkedHashSet<>(List.of(EntityRef.of("Album", "b"), EntityRef.of("Album", "a"))));
+		Entity second = Entity.of(EntityRef.of("Photo", "1"));
+
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(), 0).resolve(List.of(first, second),
+				new EntityLoadContext(target, call));
+
+		assertThat(graph.entities().keySet()).containsExactly(first.ref(), second.ref());
+		assertThat(graph.unresolvedReferences()).containsExactly(EntityRef.of("Album", "b"),
+				EntityRef.of("Album", "a"));
+	}
+
+	@Test
+	void sdkAttributeValuesAreOpaqueToGraphDiscovery() {
+		List<Set<EntityRef>> requests = new ArrayList<>();
+		AttributeValue owner = AttributeValue.fromEntityIdentifier(
+				EntityIdentifier.builder().entityType("PhotoFlash::User").entityId("alice").build());
+		Entity photo = Entity.of(EntityRef.of("Photo", "1"), Map.of("owner", owner));
+
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(recordingLoader("User", requests)), 1)
+				.resolve(List.of(photo), new EntityLoadContext(target, call));
+
+		assertThat(requests).isEmpty();
+		assertThat(graph.entities()).containsOnlyKeys(photo.ref());
+		assertThat(graph.unresolvedReferences()).isEmpty();
+	}
+
+	@Test
+	void firstSupportingLoaderOwnsMissingReferencesWithoutFallback() {
+		List<Set<EntityRef>> firstRequests = new ArrayList<>();
+		List<Set<EntityRef>> secondRequests = new ArrayList<>();
+		EntityLoader first = new EntityLoader() {
+			@Override
+			public boolean supports(EntityRef ref) {
+				return true;
+			}
+
+			@Override
+			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
+				firstRequests.add(refs);
+				return Map.of();
+			}
+		};
+		Entity photo = new Entity(EntityRef.of("Photo", "1"), Map.of(), Set.of(EntityRef.of("Album", "a1")));
+
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(first, recordingLoader("Album", secondRequests)), 1)
+				.resolve(List.of(photo), new EntityLoadContext(target, call));
+
+		assertThat(firstRequests).containsExactly(Set.of(EntityRef.of("Album", "a1")));
+		assertThat(secondRequests).isEmpty();
+		assertThat(graph.unresolvedReferences()).containsExactly(EntityRef.of("Album", "a1"));
+	}
+
+	@Test
+	void entityReferenceCyclesLoadEachEntityOnce() {
+		List<Set<EntityRef>> requests = new ArrayList<>();
+		EntityLoader loader = new EntityLoader() {
+			@Override
+			public boolean supports(EntityRef ref) {
+				return true;
+			}
+
+			@Override
+			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
+				requests.add(refs);
+				Map<EntityRef, Entity> result = new LinkedHashMap<>();
+				for (EntityRef ref : refs) {
+					EntityRef parent = ref.type().equals("Album") ? EntityRef.of("Account", "a1")
+							: EntityRef.of("Album", "a1");
+					result.put(ref, new Entity(ref, Map.of(), Set.of(parent)));
+				}
+				return result;
+			}
+		};
+		Entity photo = new Entity(EntityRef.of("Photo", "1"), Map.of(), Set.of(EntityRef.of("Album", "a1")));
+
+		EntityGraph graph = new DefaultEntityGraphResolver(List.of(loader), 5).resolve(List.of(photo),
+				new EntityLoadContext(target, call));
+
+		assertThat(requests).containsExactly(Set.of(EntityRef.of("Album", "a1")),
+				Set.of(EntityRef.of("Account", "a1")));
+		assertThat(graph.entities()).containsOnlyKeys(photo.ref(), EntityRef.of("Album", "a1"),
+				EntityRef.of("Account", "a1"));
+		assertThat(graph.unresolvedReferences()).isEmpty();
 	}
 
 	private static EntityLoader recordingLoader(String type, List<Set<EntityRef>> requests) {

@@ -15,7 +15,8 @@
  */
 
 /**
- * Mapping of domain objects to Verified Permissions entities.
+ * Experimental mapping of domain objects to Verified Permissions entities. APIs and behavior may change before the
+ * integration is declared stable.
  */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.verifiedpermissions.mapping;

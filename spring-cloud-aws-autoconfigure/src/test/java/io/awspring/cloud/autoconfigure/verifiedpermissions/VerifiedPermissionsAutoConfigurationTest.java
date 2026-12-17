@@ -56,7 +56,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -69,6 +68,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.core.Ordered;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDeniedException;
@@ -160,6 +160,19 @@ class VerifiedPermissionsAutoConfigurationTest {
 					assertThat(context).hasFailed();
 					assertThat(context.getStartupFailure()).rootCause()
 							.hasMessageContaining("spring.cloud.aws.verified-permissions.policy-store-id");
+				});
+	}
+
+	@Test
+	void passesConfiguredAwsDomainStringsThrough() {
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.policy-store-id=",
+				"spring.cloud.aws.verified-permissions.namespace= ",
+				"spring.cloud.aws.verified-permissions.principal-entity-type=",
+				"spring.cloud.aws.verified-permissions.group-entity-type=").run(context -> {
+					assertThat(context).hasNotFailed();
+					PolicyStoreTarget target = context.getBean(PolicyStoreResolver.class).resolve(null);
+					assertThat(target.policyStoreId()).isEmpty();
+					assertThat(target.namespace()).isEmpty();
 				});
 	}
 
@@ -350,6 +363,43 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
+	void customAuthorizerDoesNotRequireDefaultPolicyStoreConfiguration() {
+		VerifiedPermissionsAuthorizer custom = mock(VerifiedPermissionsAuthorizer.class);
+		new ApplicationContextRunner().withPropertyValues("spring.cloud.aws.region.static:eu-west-1")
+				.withConfiguration(CONFIGURATIONS)
+				.withBean("customAuthorizer", VerifiedPermissionsAuthorizer.class, () -> custom).run(context -> {
+					assertThat(context).hasNotFailed();
+					assertThat(context.getBean("avp")).isSameAs(custom);
+				});
+	}
+
+	@Test
+	void primaryCustomAuthorizerReceivesAvpAlias() {
+		contextRunner.withUserConfiguration(MultipleAuthorizersWithPrimary.class).run(context -> {
+			assertThat(context).hasNotFailed();
+			assertThat(context.getBean("avp")).isSameAs(context.getBean("primaryAuthorizer"));
+		});
+	}
+
+	@Test
+	void ambiguousCustomAuthorizersFailAtStartup() {
+		contextRunner.withUserConfiguration(AmbiguousAuthorizers.class).run(context -> {
+			assertThat(context).hasFailed();
+			assertThat(context.getStartupFailure()).hasMessageContaining("Multiple VerifiedPermissionsAuthorizer beans")
+					.hasMessageContaining("Name one 'avp' or mark exactly one @Primary");
+		});
+	}
+
+	@Test
+	void unrelatedAvpBeanFailsAtStartup() {
+		contextRunner.withUserConfiguration(UnrelatedAvpBean.class).run(context -> {
+			assertThat(context).hasFailed();
+			assertThat(context.getStartupFailure()).hasMessageContaining("Bean named 'avp' must be a")
+					.hasMessageContaining("VerifiedPermissionsAuthorizer");
+		});
+	}
+
+	@Test
 	void rejectsInvalidBounds() {
 		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.entity-loading.max-depth:-1")
 				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("maxDepth"));
@@ -423,28 +473,8 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void authorizerBuildsCacheKeysWithTheRequestFactoryBean() {
-		AtomicInteger requestsBuilt = new AtomicInteger();
-		VerifiedPermissionsRequestFactory factory = new VerifiedPermissionsRequestFactory() {
-			@Override
-			public IsAuthorizedRequest isAuthorized(PolicyStoreTarget target, AuthorizationRequest request) {
-				requestsBuilt.incrementAndGet();
-				return super.isAuthorized(target, request);
-			}
-		};
-		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
-		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
-				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
-		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
-				.withBean(VerifiedPermissionsRequestFactory.class, () -> factory).run(context -> {
-					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
-					alice.setAuthenticated(true);
-
-					context.getBean(VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
-							EntityRef.of("Photo", "1"), Map.of());
-
-					assertThat(requestsBuilt).as("once for the cache key, once for the call").hasValue(2);
-				});
+	void doesNotExposeTheRequestFactoryAsABean() {
+		contextRunner.run(context -> assertThat(context).doesNotHaveBean(VerifiedPermissionsRequestFactory.class));
 	}
 
 	@Test
@@ -517,6 +547,49 @@ class VerifiedPermissionsAutoConfigurationTest {
 			assertThat(context.getBean("avpPostFilterAdvisor", Ordered.class).getOrder())
 					.isEqualTo(context.getBean(POST_FILTER_ADVISOR, Ordered.class).getOrder() - 1);
 		});
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class UnrelatedAvpBean {
+
+		@Bean("avp")
+		Object unrelatedAvp() {
+			return new Object();
+		}
+
+		@Bean
+		VerifiedPermissionsAuthorizer customAuthorizer() {
+			return mock(VerifiedPermissionsAuthorizer.class);
+		}
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class MultipleAuthorizersWithPrimary {
+
+		@Bean
+		VerifiedPermissionsAuthorizer secondaryAuthorizer() {
+			return mock(VerifiedPermissionsAuthorizer.class);
+		}
+
+		@Bean
+		@Primary
+		VerifiedPermissionsAuthorizer primaryAuthorizer() {
+			return mock(VerifiedPermissionsAuthorizer.class);
+		}
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class AmbiguousAuthorizers {
+
+		@Bean
+		VerifiedPermissionsAuthorizer firstAuthorizer() {
+			return mock(VerifiedPermissionsAuthorizer.class);
+		}
+
+		@Bean
+		VerifiedPermissionsAuthorizer secondAuthorizer() {
+			return mock(VerifiedPermissionsAuthorizer.class);
+		}
 	}
 
 	@Configuration(proxyBeanMethods = false)

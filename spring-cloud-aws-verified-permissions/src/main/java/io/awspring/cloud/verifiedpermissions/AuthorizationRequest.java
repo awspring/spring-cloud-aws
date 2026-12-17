@@ -41,7 +41,7 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 
 	public AuthorizationRequest {
 		Assert.notNull(principal, "principal must not be null");
-		Assert.hasText(action, "action must not be empty");
+		Assert.notNull(action, "action must not be null");
 		Assert.notNull(resource, "resource must not be null");
 		context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
 		entities = List.copyOf(entities);

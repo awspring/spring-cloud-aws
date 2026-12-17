@@ -29,6 +29,8 @@ import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
+import org.springframework.security.oauth2.core.oidc.OidcIdToken;
+import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
@@ -45,6 +47,19 @@ class DefaultPrincipalResolverTests {
 		assertThat(source).isInstanceOfSatisfying(PrincipalSource.EntityPrincipal.class, principal -> {
 			assertThat(principal.principal().ref()).isEqualTo(new EntityRef("User", "alice"));
 			assertThat(principal.principal().parents()).containsExactly(new EntityRef("Role", "ADMIN"));
+		});
+	}
+
+	@Test
+	void passesBlankEntityTypesThrough() {
+		TestingAuthenticationToken authentication = new TestingAuthenticationToken("alice", "pw", "ROLE_ADMIN");
+		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver("", "", "ROLE_");
+
+		PrincipalSource source = resolver.resolve(authentication, TokenMode.ENTITY);
+
+		assertThat(source).isInstanceOfSatisfying(PrincipalSource.EntityPrincipal.class, principal -> {
+			assertThat(principal.principal().ref().type()).isEmpty();
+			assertThat(principal.principal().parents()).extracting(EntityRef::type).containsExactly("");
 		});
 	}
 
@@ -66,6 +81,31 @@ class DefaultPrincipalResolverTests {
 				TokenMode.ACCESS_TOKEN);
 
 		assertThat(source).isEqualTo(PrincipalSource.accessToken("raw.jwt.value"));
+	}
+
+	@Test
+	void selectedIdentityModePassesResourceServerTokenThroughForAwsValidation() {
+		Jwt jwt = Jwt.withTokenValue("raw.jwt.value").header("alg", "none").subject("alice").issuedAt(Instant.now())
+				.expiresAt(Instant.now().plusSeconds(60)).build();
+
+		PrincipalSource source = new DefaultPrincipalResolver().resolve(new JwtAuthenticationToken(jwt, List.of()),
+				TokenMode.IDENTITY_TOKEN);
+
+		assertThat(source).isEqualTo(PrincipalSource.identityToken("raw.jwt.value"));
+	}
+
+	@Test
+	void readsOidcIdTokenAndItsTrustedExpiry() {
+		Instant issuedAt = Instant.parse("2026-11-05T07:59:00Z");
+		Instant expiresAt = Instant.parse("2026-11-05T08:00:00Z");
+		OidcIdToken idToken = new OidcIdToken("raw.id.token", issuedAt, expiresAt, Map.of("sub", "alice"));
+		DefaultOidcUser user = new DefaultOidcUser(AuthorityUtils.createAuthorityList("ROLE_USER"), idToken);
+		TestingAuthenticationToken authentication = new TestingAuthenticationToken(user, null, List.of());
+
+		PrincipalSource source = new DefaultPrincipalResolver().resolve(authentication, TokenMode.IDENTITY_TOKEN);
+
+		assertThat(source).isEqualTo(PrincipalSource.identityToken("raw.id.token"));
+		assertThat(DefaultPrincipalResolver.tokenExpiry(authentication, "raw.id.token")).isEqualTo(expiresAt);
 	}
 
 	@Test

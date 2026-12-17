@@ -31,7 +31,7 @@ import org.springframework.util.Assert;
 public record EntityRef(String type, String id) {
 
 	public EntityRef {
-		Assert.hasText(type, "type must not be empty");
+		Assert.notNull(type, "type must not be null");
 		Assert.notNull(id, "id must not be null");
 	}
 

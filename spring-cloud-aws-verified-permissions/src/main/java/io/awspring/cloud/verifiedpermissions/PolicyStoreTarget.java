@@ -17,7 +17,6 @@ package io.awspring.cloud.verifiedpermissions;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
-import org.springframework.util.StringUtils;
 
 /**
  * Immutable destination and naming rules for one authorization call.
@@ -31,9 +30,8 @@ import org.springframework.util.StringUtils;
 public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace, String cachePartition) {
 
 	public PolicyStoreTarget {
-		Assert.hasText(policyStoreId, "policyStoreId must not be empty");
-		namespace = StringUtils.hasText(namespace) ? namespace : null;
-		Assert.hasText(cachePartition, "cachePartition must not be empty");
+		Assert.notNull(policyStoreId, "policyStoreId must not be null");
+		Assert.notNull(cachePartition, "cachePartition must not be null");
 	}
 
 	public PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {

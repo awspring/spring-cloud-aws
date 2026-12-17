@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedInputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedOutputItem;
@@ -89,6 +90,20 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void passesAwsDomainStringsThrough() {
+		PolicyStoreTarget unvalidatedTarget = new PolicyStoreTarget(" ", " ", "");
+		AuthorizationRequest request = AuthorizationRequest.of(alice, "", new EntityRef("", "42"));
+
+		IsAuthorizedRequest sdkRequest = factory.isAuthorized(unvalidatedTarget, request);
+
+		assertThat(sdkRequest.policyStoreId()).isEqualTo(" ");
+		assertThat(sdkRequest.action())
+				.isEqualTo(ActionIdentifier.builder().actionType(" ::Action").actionId("").build());
+		assertThat(sdkRequest.resource()).isEqualTo(id(" ::", "42"));
+		assertThat(unvalidatedTarget.namespace()).isEqualTo(" ");
+	}
+
+	@Test
 	void keepsTypesThatAlreadyHaveANamespace() {
 		assertThat(target.qualifyType("Other::Photo")).isEqualTo("Other::Photo");
 		assertThat(new PolicyStoreTarget("ps", null).qualifyType("Photo")).isEqualTo("Photo");
@@ -119,6 +134,21 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThatThrownBy(() -> factory.mergeEntities(target, first, Entity.of(first.ref(), Map.of("owner", "bob"))))
 				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("Conflicting definitions for entity Photo::\"42\": attribute owner has different values");
+	}
+
+	@Test
+	void nullAttributesDoNotConflictWithCedarValues() {
+		EntityRef ref = EntityRef.of("Photo", "42");
+		Map<String, Object> absentOwner = new LinkedHashMap<>();
+		absentOwner.put("owner", null);
+		Entity absent = Entity.of(ref, absentOwner);
+		Entity alsoAbsent = Entity.of(ref, new LinkedHashMap<>(absentOwner));
+		Entity defined = Entity.of(ref, Map.of("owner", "alice"));
+
+		assertThat(factory.mergeEntities(target, absent, defined).attributes()).containsEntry("owner", "alice");
+		assertThat(factory.mergeEntities(target, defined, absent).attributes()).containsEntry("owner", "alice");
+		Entity twoAbsent = factory.mergeEntities(target, absent, alsoAbsent);
+		assertThat(factory.mergeEntities(target, twoAbsent, defined).attributes()).containsEntry("owner", "alice");
 	}
 
 	@Test
@@ -203,6 +233,15 @@ class VerifiedPermissionsRequestFactoryTests {
 		AuthorizationRequest explicitRootAction = new AuthorizationRequest(PrincipalSource.accessToken("jwt"),
 				"ViewPhoto", new EntityRef("Photo", "42"), Map.of(), List.of(), "Action");
 		assertThat(factory.isAuthorizedWithToken(target, explicitRootAction).action().actionType()).isEqualTo("Action");
+	}
+
+	@Test
+	void passesBlankTokensAndExtensionValuesThrough() {
+		AuthorizationRequest request = AuthorizationRequest.of(PrincipalSource.identityToken(""), "ViewPhoto",
+				new EntityRef("Photo", "42"));
+
+		assertThat(factory.isAuthorizedWithToken(target, request).identityToken()).isEmpty();
+		assertThat(attributeValue(ExtensionValue.ipaddr(""))).isEqualTo(AttributeValue.fromIpaddr(""));
 	}
 
 	@Test
@@ -419,8 +458,6 @@ class VerifiedPermissionsRequestFactoryTests {
 	void rejectsValuesThatCannotBeConverted() {
 		assertThatThrownBy(() -> attributeValue(Map.of(1, "number"))).isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("attribute keys must be Strings, got 1");
-		assertThatThrownBy(() -> attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("finite");
 	}
 
 	@Test
@@ -430,12 +467,12 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void formatsDecimalsTheWayCedarAccepts() {
+	void formatsDecimalsWithoutChangingTheirValues() {
 		assertThat(attributeValue(0.1f)).isEqualTo(AttributeValue.fromDecimal("0.1"));
 		assertThat(attributeValue(2.5d)).isEqualTo(AttributeValue.fromDecimal("2.5"));
-		assertThat(attributeValue(0.1 + 0.2)).isEqualTo(AttributeValue.fromDecimal("0.3"));
-		assertThat(attributeValue(1.23455d)).isEqualTo(AttributeValue.fromDecimal("1.2346"));
-		assertThat(attributeValue(new BigDecimal("1.50000"))).isEqualTo(AttributeValue.fromDecimal("1.5"));
+		assertThat(attributeValue(0.1 + 0.2)).isEqualTo(AttributeValue.fromDecimal("0.30000000000000004"));
+		assertThat(attributeValue(1.23455d)).isEqualTo(AttributeValue.fromDecimal("1.23455"));
+		assertThat(attributeValue(new BigDecimal("1.50000"))).isEqualTo(AttributeValue.fromDecimal("1.50000"));
 		assertThat(attributeValue(new BigDecimal("100"))).isEqualTo(AttributeValue.fromDecimal("100.0"));
 		assertThat(attributeValue(new BigDecimal("-0.1234"))).isEqualTo(AttributeValue.fromDecimal("-0.1234"));
 		assertThat(attributeValue(new BigDecimal("922337203685477.5807")))
@@ -443,11 +480,13 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void leavesDecimalLimitsToVerifiedPermissions() {
+	void leavesDecimalValidationToVerifiedPermissions() {
 		assertThat(attributeValue(new BigDecimal("1.23456"))).isEqualTo(AttributeValue.fromDecimal("1.23456"));
 		assertThat(attributeValue(new BigDecimal("922337203685477.5808")))
 				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5808"));
-		assertThat(attributeValue(1e20)).isEqualTo(AttributeValue.fromDecimal("100000000000000000000.0"));
+		assertThat(attributeValue(1e20)).isEqualTo(AttributeValue.fromDecimal("1.0E20"));
+		assertThat(attributeValue(Double.NaN)).isEqualTo(AttributeValue.fromDecimal("NaN"));
+		assertThat(attributeValue(Double.POSITIVE_INFINITY)).isEqualTo(AttributeValue.fromDecimal("Infinity"));
 	}
 
 	@Test

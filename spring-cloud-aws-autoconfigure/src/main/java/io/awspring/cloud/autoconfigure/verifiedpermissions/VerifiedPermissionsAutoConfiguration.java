@@ -21,7 +21,6 @@ import io.awspring.cloud.autoconfigure.core.AwsConnectionDetails;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
-import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
 import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
 import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
@@ -67,16 +66,9 @@ public class VerifiedPermissionsAutoConfiguration {
 	}
 
 	@Bean
-	@ConditionalOnMissingBean
-	public VerifiedPermissionsRequestFactory verifiedPermissionsRequestFactory() {
-		return new VerifiedPermissionsRequestFactory();
-	}
-
-	@Bean
 	@ConditionalOnMissingBean(VerifiedPermissionsOperations.class)
-	public VerifiedPermissionsTemplate verifiedPermissionsTemplate(VerifiedPermissionsClient client,
-			VerifiedPermissionsRequestFactory requestFactory) {
-		return new VerifiedPermissionsTemplate(client, requestFactory);
+	public VerifiedPermissionsTemplate verifiedPermissionsTemplate(VerifiedPermissionsClient client) {
+		return new VerifiedPermissionsTemplate(client);
 	}
 
 	@Bean
@@ -88,9 +80,9 @@ public class VerifiedPermissionsAutoConfiguration {
 	@Bean
 	@ConditionalOnMissingBean
 	public EntityGraphResolver verifiedPermissionsEntityGraphResolver(ObjectProvider<EntityLoader> loaders,
-			VerifiedPermissionsProperties properties, VerifiedPermissionsRequestFactory requestFactory) {
+			VerifiedPermissionsProperties properties) {
 		return new DefaultEntityGraphResolver(loaders.orderedStream().toList(),
-				properties.getEntityLoading().getMaxDepth(), requestFactory);
+				properties.getEntityLoading().getMaxDepth());
 	}
 
 	@Configuration(proxyBeanMethods = false)
