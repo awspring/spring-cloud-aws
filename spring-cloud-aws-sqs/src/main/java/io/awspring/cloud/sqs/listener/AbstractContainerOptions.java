@@ -23,6 +23,8 @@ import io.awspring.cloud.sqs.listener.backpressure.BackPressureHandlerFactory;
 import io.awspring.cloud.sqs.support.converter.MessagingMessageConverter;
 import io.awspring.cloud.sqs.support.converter.SqsMessagingMessageConverter;
 import io.awspring.cloud.sqs.support.converter.legacy.LegacyJackson2SqsMessagingMessageConverter;
+import io.awspring.cloud.sqs.support.filter.DefaultMessageFilter;
+import io.awspring.cloud.sqs.support.filter.MessageFilter;
 import io.micrometer.observation.ObservationConvention;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
@@ -87,6 +89,8 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 
 	private final ObservationConvention<?> observationConvention;
 
+	private final MessageFilter<?> messageFilter;
+
 	protected AbstractContainerOptions(Builder<?, ?> builder) {
 		this.maxConcurrentMessages = builder.maxConcurrentMessages;
 		this.maxMessagesPerPoll = builder.maxMessagesPerPoll;
@@ -108,6 +112,7 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 		this.acknowledgementResultTaskExecutor = builder.acknowledgementResultTaskExecutor;
 		this.observationRegistry = builder.observationRegistry;
 		this.observationConvention = builder.observationConvention;
+		this.messageFilter = builder.messageFilter;
 		Assert.isTrue(this.maxMessagesPerPoll <= this.maxConcurrentMessages, String.format(
 				"maxMessagesPerPoll should be less than or equal to maxConcurrentMessages. Values provided: %s and %s respectively",
 				this.maxMessagesPerPoll, this.maxConcurrentMessages));
@@ -218,6 +223,11 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 		return this.observationConvention;
 	}
 
+	@Override
+	public MessageFilter<?> getMessageFilter() {
+		return this.messageFilter;
+	}
+
 	protected abstract static class Builder<B extends ContainerOptionsBuilder<B, O>, O extends ContainerOptions<O, B>>
 			implements ContainerOptionsBuilder<B, O> {
 
@@ -297,6 +307,8 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 
 		private ObservationConvention<?> observationConvention;
 
+		private MessageFilter<?> messageFilter = new DefaultMessageFilter<>();
+
 		@Nullable
 		private AcknowledgementOrdering acknowledgementOrdering;
 
@@ -340,6 +352,7 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 			this.acknowledgementResultTaskExecutor = options.acknowledgementResultTaskExecutor;
 			this.observationRegistry = options.observationRegistry;
 			this.observationConvention = options.observationConvention;
+			this.messageFilter = options.messageFilter;
 		}
 
 		protected void copyStateFrom(Builder<?, ?> builder) {
@@ -363,6 +376,7 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 			this.acknowledgementResultTaskExecutor = builder.acknowledgementResultTaskExecutor;
 			this.observationRegistry = builder.observationRegistry;
 			this.observationConvention = builder.observationConvention;
+			this.messageFilter = builder.messageFilter;
 		}
 
 		@Override
@@ -499,6 +513,13 @@ public abstract class AbstractContainerOptions<O extends ContainerOptions<O, B>,
 		protected B observationConvention(ObservationConvention<?> observationConvention) {
 			Assert.notNull(observationConvention, "observationConvention cannot be null");
 			this.observationConvention = observationConvention;
+			return self();
+		}
+
+		@Override
+		public B messageFilter(MessageFilter<?> messageFilter) {
+			Assert.notNull(messageFilter, "messageFilter cannot be null");
+			this.messageFilter = messageFilter;
 			return self();
 		}
 

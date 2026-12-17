@@ -31,7 +31,9 @@ public class BatchMessageSink<T> extends AbstractMessageProcessingPipelineSink<T
 
 	@Override
 	protected CompletableFuture<Void> doEmit(Collection<Message<T>> messages, MessageProcessingContext<T> context) {
-		return execute(messages, context).exceptionally(t -> logError(t, messages));
+		return filterAsync(messages, context)
+				.thenCompose(filtered -> filtered.isEmpty() ? CompletableFuture.completedFuture(null)
+						: execute(filtered, context).exceptionally(t -> logError(t, filtered)));
 	}
 
 }

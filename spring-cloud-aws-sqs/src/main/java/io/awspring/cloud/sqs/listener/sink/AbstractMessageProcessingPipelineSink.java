@@ -24,6 +24,8 @@ import io.awspring.cloud.sqs.listener.MessageProcessingContext;
 import io.awspring.cloud.sqs.listener.ObservableComponent;
 import io.awspring.cloud.sqs.listener.TaskExecutorAware;
 import io.awspring.cloud.sqs.listener.pipeline.MessageProcessingPipeline;
+import io.awspring.cloud.sqs.support.filter.DefaultMessageFilter;
+import io.awspring.cloud.sqs.support.filter.MessageFilter;
 import io.awspring.cloud.sqs.support.observation.AbstractListenerObservation;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationConvention;
@@ -32,6 +34,8 @@ import io.micrometer.observation.contextpropagation.ObservationThreadLocalAccess
 import io.micrometer.observation.docs.ObservationDocumentation;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -68,6 +72,8 @@ public abstract class AbstractMessageProcessingPipelineSink<T>
 
 	private MessageProcessingPipeline<T> messageProcessingPipeline;
 
+	private MessageFilter<T> messageFilter = new DefaultMessageFilter<>();
+
 	private String id;
 
 	private ObservationRegistry observationRegistry;
@@ -98,6 +104,11 @@ public abstract class AbstractMessageProcessingPipelineSink<T>
 	public void configure(ContainerOptions<?, ?> containerOptions) {
 		this.observationRegistry = containerOptions.getObservationRegistry();
 		this.customObservationConvention = containerOptions.getObservationConvention();
+		@SuppressWarnings("unchecked")
+		MessageFilter<T> filter = (MessageFilter<T>) containerOptions.getMessageFilter();
+		if (filter != null) {
+			this.messageFilter = filter;
+		}
 	}
 
 	@Override
@@ -116,6 +127,58 @@ public abstract class AbstractMessageProcessingPipelineSink<T>
 
 	protected abstract CompletableFuture<Void> doEmit(Collection<Message<T>> messages,
 			MessageProcessingContext<T> context);
+
+	/**
+	 * Apply the configured {@link MessageFilter} on the {@link TaskExecutor}. Messages left out by the filter are
+	 * acknowledged and their back pressure permits released. The result keeps the original message instances in their
+	 * original order; instances the filter returns that are not part of the given messages are ignored. If the filter
+	 * fails, the permits of all messages are released and an empty collection is returned, so the messages become
+	 * visible again after their visibility timeout. When no filter is configured, the messages are returned as is
+	 * without switching threads.
+	 *
+	 * @param messages the messages to be filtered.
+	 * @param context the processing context.
+	 * @return the messages to be processed.
+	 */
+	protected CompletableFuture<Collection<Message<T>>> filterAsync(Collection<Message<T>> messages,
+			MessageProcessingContext<T> context) {
+		if (this.messageFilter instanceof DefaultMessageFilter) {
+			return CompletableFuture.completedFuture(messages);
+		}
+		return CompletableFuture.supplyAsync(() -> selectAccepted(messages), this.taskExecutor)
+				.<Collection<Message<T>>> handle((accepted, t) -> {
+					if (t != null) {
+						logger.error("Error filtering messages {}", MessageHeaderUtils.getId(messages), t);
+						messages.forEach(msg -> context.runBackPressureReleaseCallback());
+						return Collections.<Message<T>> emptyList();
+					}
+					messages.stream().filter(msg -> !accepted.contains(msg))
+							.forEach(msg -> acknowledgeFilteredOut(msg, context));
+					return messages.stream().filter(accepted::contains).toList();
+				});
+	}
+
+	// Keeps the original instances in their original order, whatever the filter returns
+	private Set<Message<T>> selectAccepted(Collection<Message<T>> messages) {
+		Collection<Message<T>> filtered = this.messageFilter.filter(messages);
+		Assert.notNull(filtered, "MessageFilter must not return null");
+		Set<Message<T>> accepted = Collections.newSetFromMap(new IdentityHashMap<>());
+		accepted.addAll(filtered);
+		return accepted;
+	}
+
+	private void acknowledgeFilteredOut(Message<T> message, MessageProcessingContext<T> context) {
+		context.runBackPressureReleaseCallback();
+		try {
+			context.getAcknowledgmentCallback().onAcknowledge(message).exceptionally(t -> {
+				logger.error("Error acknowledging filtered out message {}", MessageHeaderUtils.getId(message), t);
+				return null;
+			});
+		}
+		catch (Exception e) {
+			logger.error("Error acknowledging filtered out message {}", MessageHeaderUtils.getId(message), e);
+		}
+	}
 
 	/**
 	 * Send the provided {@link Message} to the {@link TaskExecutor} as a unit of work.

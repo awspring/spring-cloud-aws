@@ -22,6 +22,8 @@ import static org.mockito.Mockito.mock;
 import io.awspring.cloud.sqs.listener.acknowledgement.AcknowledgementOrdering;
 import io.awspring.cloud.sqs.listener.acknowledgement.handler.AcknowledgementMode;
 import io.awspring.cloud.sqs.support.converter.MessagingMessageConverter;
+import io.awspring.cloud.sqs.support.filter.DefaultMessageFilter;
+import io.awspring.cloud.sqs.support.filter.MessageFilter;
 import io.awspring.cloud.sqs.support.observation.SqsListenerObservation;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
@@ -108,6 +110,27 @@ class ContainerOptionsTests {
 		SqsContainerOptions expectedOptions = source.build();
 		assertThat(copiedOptions).usingRecursiveComparison().isEqualTo(expectedOptions);
 		assertThat(copiedOptions.getMessageConverter()).isSameAs(converter);
+	}
+
+	@Test
+	void shouldDefaultToPassThroughMessageFilter() {
+		SqsContainerOptions options = SqsContainerOptions.builder().build();
+		assertThat(options.getMessageFilter()).isInstanceOf(DefaultMessageFilter.class);
+	}
+
+	@Test
+	void shouldKeepMessageFilterWhenCopying() {
+		MessageFilter<Object> filter = messages -> messages;
+		SqsContainerOptions options = SqsContainerOptions.builder().messageFilter(filter).build();
+		assertThat(options.getMessageFilter()).isSameAs(filter);
+		assertThat(options.createCopy().getMessageFilter()).isSameAs(filter);
+		assertThat(options.toBuilder().build().getMessageFilter()).isSameAs(filter);
+	}
+
+	@Test
+	void shouldNotAcceptNullMessageFilter() {
+		Throwable thrown = catchThrowable(() -> SqsContainerOptions.builder().messageFilter(null));
+		assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
 	}
 
 	@Test

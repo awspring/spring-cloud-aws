@@ -40,15 +40,16 @@ public class OrderedMessageSink<T> extends AbstractMessageProcessingPipelineSink
 	@Override
 	protected CompletableFuture<Void> doEmit(Collection<Message<T>> messages, MessageProcessingContext<T> context) {
 		logger.trace("Emitting messages {}", MessageHeaderUtils.getId(messages));
-		CompletableFuture<Void> execution = messages.stream().reduce(CompletableFuture.completedFuture(null),
-				(resultFuture, msg) -> CompletableFutures.handleCompose(resultFuture, (v, t) -> {
-					if (t == null) {
-						return execute(msg, context).whenComplete(logIfError(msg));
-					}
-					// Release backpressure from subsequent interrupted executions in case of errors.
-					context.runBackPressureReleaseCallback();
-					return CompletableFutures.failedFuture(t);
-				}), (a, b) -> a);
+		CompletableFuture<Void> execution = filterAsync(messages, context)
+				.thenCompose(filtered -> filtered.stream().reduce(CompletableFuture.completedFuture(null),
+						(resultFuture, msg) -> CompletableFutures.handleCompose(resultFuture, (v, t) -> {
+							if (t == null) {
+								return execute(msg, context).whenComplete(logIfError(msg));
+							}
+							// Release backpressure from subsequent interrupted executions in case of errors.
+							context.runBackPressureReleaseCallback();
+							return CompletableFutures.failedFuture(t);
+						}), (a, b) -> a));
 		return execution.exceptionally(t -> null);
 	}
 
