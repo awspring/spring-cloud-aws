@@ -16,7 +16,6 @@
 package io.awspring.cloud.sqs.listener.sink.adapter;
 
 import io.awspring.cloud.sqs.MessageHeaderUtils;
-import io.awspring.cloud.sqs.listener.BatchVisibility;
 import io.awspring.cloud.sqs.listener.MessageProcessingContext;
 import io.awspring.cloud.sqs.listener.QueueMessageVisibility;
 import io.awspring.cloud.sqs.listener.SqsHeaders;
@@ -33,7 +32,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,9 +40,10 @@ import org.springframework.scheduling.concurrent.CustomizableThreadFactory;
 import org.springframework.util.Assert;
 
 /**
- * A {@link AbstractDelegatingMessageListeningSinkAdapter} that adds an interceptor responsible for periodically
- * extending visibility while a message (or message batch) is being processed. This is known as heart beating and
- * recommended in SQS best practices for cases when expected duration is unknown. See
+ * A {@link AbstractDelegatingMessageListeningSinkAdapter} that periodically extends the visibility of all emitted
+ * messages until each one finishes processing, including messages still waiting for their turn in ordered sinks. A
+ * single heartbeat is scheduled per emission and an interceptor removes messages as they complete. This is known as
+ * heart beating and recommended in SQS best practices for cases when expected duration is unknown. See
  * https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html#visibility-timeout-best-practices
  * > If you're unsure about the exact processing time, begin with a shorter timeout (for example, 2 minutes) and extend
  * it as necessary. Implement a heartbeat mechanism to periodically extend the visibility timeout, ensuring the message
@@ -94,9 +93,20 @@ public class MessageVisibilityHeartbeatSinkAdapter<T> extends AbstractDelegating
 
 	@Override
 	public CompletableFuture<Void> emit(Collection<Message<T>> messages, MessageProcessingContext<T> context) {
-		logger.trace("Adding visibility heartbeat interceptor for messages {}", MessageHeaderUtils.getId(messages));
-		return getDelegate().emit(messages,
-				context.addInterceptor(new MessageVisibilityHeartbeatInterceptor(messages)));
+		if (messages.isEmpty()) {
+			return getDelegate().emit(messages, context);
+		}
+		logger.trace("Starting visibility heartbeat for messages {}", MessageHeaderUtils.getId(messages));
+		MessageVisibilityHeartbeatInterceptor heartbeat = new MessageVisibilityHeartbeatInterceptor(messages);
+		try {
+			heartbeat.start();
+			return getDelegate().emit(messages, context.addInterceptor(heartbeat))
+					.whenComplete((v, t) -> heartbeat.stop());
+		}
+		catch (RuntimeException ex) {
+			heartbeat.stop();
+			throw ex;
+		}
 	}
 
 	@Override
@@ -142,96 +152,95 @@ public class MessageVisibilityHeartbeatSinkAdapter<T> extends AbstractDelegating
 		return Executors.newSingleThreadScheduledExecutor(new CustomizableThreadFactory(THREAD_NAME_PREFIX));
 	}
 
+	/**
+	 * A single heartbeat for all messages emitted together. It starts on emit, so messages waiting for their turn in
+	 * ordered sinks are also extended. Interceptor callbacks remove messages that finished processing; the heartbeat is
+	 * also stopped when the emission completes, covering messages skipped after a failure.
+	 */
 	private class MessageVisibilityHeartbeatInterceptor implements AsyncMessageInterceptor<T> {
 
-		private final Collection<Message<T>> originalMessages;
+		private final Map<String, Message<T>> pendingMessages = new ConcurrentHashMap<>();
 
-		private final Map<String, ScheduledFuture<?>> runningMessageHeartbeats = new ConcurrentHashMap<>();
+		private final String id;
 
 		@Nullable
-		private ScheduledFuture<?> runningBatchHeartbeat;
+		private volatile ScheduledFuture<?> scheduledHeartbeat;
 
-		MessageVisibilityHeartbeatInterceptor(Collection<Message<T>> originalMessages) {
-			this.originalMessages = Collections.unmodifiableCollection(new ArrayList<>(originalMessages));
+		private volatile boolean stopped;
+
+		MessageVisibilityHeartbeatInterceptor(Collection<Message<T>> messages) {
+			messages.forEach(message -> this.pendingMessages.put(MessageHeaderUtils.getId(message), message));
+			this.id = MessageHeaderUtils.getId(messages);
 		}
 
-		@Override
-		public CompletableFuture<Message<T>> intercept(Message<T> message) {
-			String messageId = MessageHeaderUtils.getId(message);
-			this.runningMessageHeartbeats.computeIfAbsent(messageId,
-					id -> scheduleHeartbeat(() -> getMessageVisibility(message).changeToAsync(
-							MessageVisibilityHeartbeatSinkAdapter.this.heartbeatVisibilityTimeoutSeconds), id));
-			return CompletableFuture.completedFuture(message);
-		}
-
-		@Override
-		public CompletableFuture<Collection<Message<T>>> intercept(Collection<Message<T>> messages) {
-			if (this.runningBatchHeartbeat == null) {
-				this.runningBatchHeartbeat = scheduleHeartbeat(
-						() -> getBatchVisibility(messages).changeToAsync(
-								MessageVisibilityHeartbeatSinkAdapter.this.heartbeatVisibilityTimeoutSeconds),
-						MessageHeaderUtils.getId(messages));
+		void start() {
+			ScheduledExecutorService localScheduler = MessageVisibilityHeartbeatSinkAdapter.this.scheduler;
+			Assert.state(localScheduler != null, "heartbeat scheduler not initialized");
+			long intervalMillis = MessageVisibilityHeartbeatSinkAdapter.this.heartbeatInterval.toMillis();
+			logger.trace("Scheduling visibility heartbeat for {} every {}ms", this.id, intervalMillis);
+			this.scheduledHeartbeat = localScheduler.scheduleAtFixedRate(this::sendHeartbeat, intervalMillis,
+					intervalMillis, TimeUnit.MILLISECONDS);
+			if (this.stopped) {
+				cancelScheduled();
 			}
-			return CompletableFuture.completedFuture(messages);
+		}
+
+		void stop() {
+			this.stopped = true;
+			this.pendingMessages.clear();
+			cancelScheduled();
 		}
 
 		@Override
 		public CompletableFuture<Void> afterProcessing(Message<T> message, @Nullable Throwable t) {
-			String messageId = MessageHeaderUtils.getId(message);
-			cancelHeartbeat(this.runningMessageHeartbeats.remove(messageId), messageId);
+			markProcessed(Collections.singletonList(message));
 			return CompletableFuture.completedFuture(null);
 		}
 
 		@Override
 		public CompletableFuture<Void> afterProcessing(Collection<Message<T>> messages, @Nullable Throwable t) {
-			cancelHeartbeat(this.runningBatchHeartbeat, MessageHeaderUtils.getId(messages));
-			this.runningBatchHeartbeat = null;
-			this.originalMessages.forEach(msg -> {
-				String id = MessageHeaderUtils.getId(msg);
-				cancelHeartbeat(this.runningMessageHeartbeats.remove(id), id);
-			});
+			markProcessed(messages);
 			return CompletableFuture.completedFuture(null);
 		}
 
-		private ScheduledFuture<?> scheduleHeartbeat(Supplier<CompletableFuture<Void>> heartbeatAction, String id) {
-			ScheduledExecutorService localScheduler = MessageVisibilityHeartbeatSinkAdapter.this.scheduler;
-			Assert.state(localScheduler != null, "heartbeat scheduler not initialized");
-			logger.trace("Scheduling visibility heartbeat for {} every {}ms", id,
-					MessageVisibilityHeartbeatSinkAdapter.this.heartbeatInterval.toMillis());
-			return localScheduler.scheduleAtFixedRate(() -> {
-				try {
-					heartbeatAction.get().whenComplete((v, t) -> {
-						if (t != null) {
-							logger.warn("Error sending visibility heartbeat for {}", id, t);
-						}
-						else {
-							logger.trace("Visibility heartbeat sent for {}", id);
-						}
-					});
-				}
-				catch (Exception ex) {
-					logger.warn("Error preparing visibility heartbeat for {}", id, ex);
-				}
-			}, MessageVisibilityHeartbeatSinkAdapter.this.heartbeatInterval.toMillis(),
-					MessageVisibilityHeartbeatSinkAdapter.this.heartbeatInterval.toMillis(), TimeUnit.MILLISECONDS);
-		}
-
-		private void cancelHeartbeat(@Nullable ScheduledFuture<?> future, String id) {
-			if (future != null) {
-				future.cancel(true);
-				logger.trace("Cancelled visibility heartbeat for {}", id);
+		private void markProcessed(Collection<Message<T>> messages) {
+			messages.forEach(message -> this.pendingMessages.remove(MessageHeaderUtils.getId(message)));
+			if (this.pendingMessages.isEmpty()) {
+				stop();
 			}
 		}
 
-		private QueueMessageVisibility getMessageVisibility(Message<T> message) {
-			return MessageHeaderUtils.getHeader(message, SqsHeaders.SQS_VISIBILITY_TIMEOUT_HEADER,
-					QueueMessageVisibility.class);
+		private void cancelScheduled() {
+			ScheduledFuture<?> future = this.scheduledHeartbeat;
+			if (future != null && !future.isCancelled()) {
+				future.cancel(false);
+				logger.trace("Cancelled visibility heartbeat for {}", this.id);
+			}
 		}
 
 		@SuppressWarnings("unchecked")
-		private BatchVisibility getBatchVisibility(Collection<Message<T>> messages) {
-			QueueMessageVisibility visibility = getMessageVisibility(messages.iterator().next());
-			return visibility.toBatchVisibility((Collection<Message<?>>) (Collection<?>) messages);
+		private void sendHeartbeat() {
+			try {
+				Collection<Message<T>> remaining = new ArrayList<>(this.pendingMessages.values());
+				if (remaining.isEmpty()) {
+					return;
+				}
+				QueueMessageVisibility visibility = MessageHeaderUtils.getHeader(remaining.iterator().next(),
+						SqsHeaders.SQS_VISIBILITY_TIMEOUT_HEADER, QueueMessageVisibility.class);
+				visibility.toBatchVisibility((Collection<Message<?>>) (Collection<?>) remaining)
+						.changeToAsync(MessageVisibilityHeartbeatSinkAdapter.this.heartbeatVisibilityTimeoutSeconds)
+						.whenComplete((v, t) -> {
+							if (t != null) {
+								logger.warn("Error sending visibility heartbeat for {}", this.id, t);
+							}
+							else {
+								logger.trace("Visibility heartbeat sent for {}", this.id);
+							}
+						});
+			}
+			catch (Exception ex) {
+				logger.warn("Error preparing visibility heartbeat for {}", this.id, ex);
+			}
 		}
 
 	}
