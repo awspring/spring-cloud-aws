@@ -42,7 +42,15 @@ import software.amazon.awssdk.services.scheduler.model.ActionAfterCompletion;
 import software.amazon.awssdk.services.scheduler.model.ConflictException;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleResponse;
+import software.amazon.awssdk.services.scheduler.model.DeleteScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindowMode;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleResponse;
+import software.amazon.awssdk.services.scheduler.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.scheduler.model.Target;
+import software.amazon.awssdk.services.scheduler.model.ThrottlingException;
+import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.UpdateScheduleResponse;
 
 /**
  * Tests for {@link SchedulerTemplate}.
@@ -229,6 +237,136 @@ class SchedulerTemplateTests {
 				s -> s.name("reminder").groupName("orders").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
 				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("schedule")
 				.hasMessageContaining("orders/reminder").cause().isSameAs(conflict);
+	}
+
+	@Test
+	void rescheduleReplacesTheWholeDefinition() {
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class)))
+				.thenReturn(UpdateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+		String fifoQueueArn = "arn:aws:sqs:eu-west-1:123456789012:jobs.fifo";
+
+		Schedule schedule = this.template.reschedule(s -> s.name("reminder").at(Instant.parse("2027-01-06T09:00:00Z"))
+				.sqsTarget(fifoQueueArn).messageGroupId("orders").description("Moved").payload("{}"));
+
+		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
+		verify(this.client).updateSchedule(captor.capture());
+		UpdateScheduleRequest request = captor.getValue();
+		assertThat(request.name()).isEqualTo("reminder");
+		assertThat(request.groupName()).isEqualTo("default");
+		assertThat(request.scheduleExpression()).isEqualTo("at(2027-01-06T09:00:00)");
+		assertThat(request.scheduleExpressionTimezone()).isEqualTo("UTC");
+		assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.DELETE);
+		assertThat(request.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
+		assertThat(request.state()).isEqualTo(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED);
+		assertThat(request.description()).isEqualTo("Moved");
+		assertThat(request.target().arn()).isEqualTo(fifoQueueArn);
+		assertThat(request.target().roleArn()).isEqualTo(ROLE_ARN);
+		assertThat(request.target().input()).isEqualTo("{}");
+		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("orders");
+		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-06T09:00:00)",
+				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED));
+	}
+
+	@Test
+	void rescheduleOfMissingScheduleFails() {
+		ResourceNotFoundException notFound = ResourceNotFoundException.builder().message("Schedule not found").build();
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class))).thenThrow(notFound);
+
+		assertThatThrownBy(() -> this.template
+				.reschedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
+				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("reschedule")
+				.hasMessageContaining("default/reminder").cause().isSameAs(notFound);
+	}
+
+	@Test
+	void cancelDeletesFromTheDefaultGroup() {
+		assertThat(this.template.cancel("reminder")).isTrue();
+
+		DeleteScheduleRequest request = capturedDeleteRequest();
+		assertThat(request.groupName()).isEqualTo("default");
+		assertThat(request.name()).isEqualTo("reminder");
+	}
+
+	@Test
+	void cancelDeletesFromTheGivenGroup() {
+		assertThat(this.template.cancel("orders", "reminder")).isTrue();
+
+		assertThat(capturedDeleteRequest().groupName()).isEqualTo("orders");
+	}
+
+	@Test
+	void cancelOfMissingScheduleReturnsFalse() {
+		when(this.client.deleteSchedule(any(DeleteScheduleRequest.class)))
+				.thenThrow(ResourceNotFoundException.builder().message("Schedule not found").build());
+
+		assertThat(this.template.cancel("reminder")).isFalse();
+	}
+
+	@Test
+	void otherCancelFailuresAreWrapped() {
+		ThrottlingException throttled = ThrottlingException.builder().message("Rate exceeded").build();
+		when(this.client.deleteSchedule(any(DeleteScheduleRequest.class))).thenThrow(throttled);
+
+		assertThatThrownBy(() -> this.template.cancel("orders", "reminder"))
+				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("cancel")
+				.hasMessageContaining("orders/reminder").cause().isSameAs(throttled);
+	}
+
+	@Test
+	void findMapsTheSchedule() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("nightly").groupName("orders").arn(SCHEDULE_ARN).scheduleExpression("cron(0 2 * * ? *)")
+				.scheduleExpressionTimezone("Europe/Vienna")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.DISABLED)
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).input("{}").build()).build());
+
+		assertThat(this.template.find("orders", "nightly"))
+				.contains(new Schedule("nightly", "orders", SCHEDULE_ARN, "cron(0 2 * * ? *)",
+						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED));
+		GetScheduleRequest request = capturedGetRequest();
+		assertThat(request.groupName()).isEqualTo("orders");
+		assertThat(request.name()).isEqualTo("nightly");
+	}
+
+	@Test
+	void findInTheDefaultGroupMapsMissingTimezoneAndInputToNull() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("daily").groupName("default").arn(SCHEDULE_ARN).scheduleExpression("rate(1 day)")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).build()).build());
+
+		assertThat(this.template.find("daily")).contains(new Schedule("daily", "default", SCHEDULE_ARN,
+				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED));
+		assertThat(capturedGetRequest().groupName()).isEqualTo("default");
+	}
+
+	@Test
+	void findOfMissingScheduleIsEmpty() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class)))
+				.thenThrow(ResourceNotFoundException.builder().message("Schedule not found").build());
+
+		assertThat(this.template.find("reminder")).isEmpty();
+	}
+
+	@Test
+	void otherFindFailuresAreWrapped() {
+		ThrottlingException throttled = ThrottlingException.builder().message("Rate exceeded").build();
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenThrow(throttled);
+
+		assertThatThrownBy(() -> this.template.find("reminder")).isInstanceOf(SchedulerOperationException.class)
+				.hasMessageContaining("find").hasMessageContaining("default/reminder").cause().isSameAs(throttled);
+	}
+
+	private DeleteScheduleRequest capturedDeleteRequest() {
+		ArgumentCaptor<DeleteScheduleRequest> request = ArgumentCaptor.forClass(DeleteScheduleRequest.class);
+		verify(this.client).deleteSchedule(request.capture());
+		return request.getValue();
+	}
+
+	private GetScheduleRequest capturedGetRequest() {
+		ArgumentCaptor<GetScheduleRequest> request = ArgumentCaptor.forClass(GetScheduleRequest.class);
+		verify(this.client).getSchedule(request.capture());
+		return request.getValue();
 	}
 
 	private CreateScheduleRequest capturedCreateRequest() {
