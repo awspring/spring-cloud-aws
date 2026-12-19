@@ -179,7 +179,7 @@ The delivery span is then a child of the span that created the schedule, so the 
 * It requires `spring.cloud.aws.scheduler.observation-enabled=true` and a tracer in the scheduling application, and `spring.cloud.aws.sqs.observation-enabled=true` in the receiving one.
 * It is only valid together with `at(...)` and `sqsTarget(...)`, and needs an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists. Recurring schedules are rejected, because every run would become a child of the same span.
 * Only the `traceparent`, `tracestate`, `b3` (single header) and `baggage` headers are propagated; B3 multi-header propagation (`X-B3-*` headers) is not.
-* The schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. The role EventBridge Scheduler assumes needs the same permissions as for the SQS templated target; the application also needs `sqs:GetQueueUrl` for a queue given by ARN (see <<IAM permissions>>).
+* The schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. The role EventBridge Scheduler assumes needs the same permissions as for the SQS templated target; the application also needs `sqs:GetQueueUrl` for a queue given by ARN (see <<scheduler-iam-permissions,IAM permissions>>).
 * Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
 
 === Configuration
@@ -224,6 +224,7 @@ There can be multiple `SchedulerClientCustomizer` beans present in a single appl
 
 Note that `SchedulerClientCustomizer` beans are applied **after** `AwsSyncClientCustomizer` beans and therefore can overwrite previously set configurations.
 
+[[scheduler-iam-permissions]]
 === IAM permissions
 
 The application needs the following permissions:
@@ -279,7 +280,8 @@ Sample IAM policy for the application:
 }
 ----
 
-The SQS statement is only needed for queues targeted by name or URL, and for schedules with `propagateTraceContext()`. For a queue in another account, its owner must also allow `sqs:GetQueueUrl`.
+The SQS statement is only needed for queues targeted by name or URL, and for schedules with `propagateTraceContext()`.
+For a queue in another account, its owner must also allow `sqs:GetQueueUrl`.
 
 The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
 
