@@ -53,6 +53,7 @@ import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleResponse;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.PropertyNamingStrategies;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -68,6 +69,8 @@ class SchedulerTemplateTests {
 	private static final String QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/reminders";
 
 	private static final String ROLE_ARN = "arn:aws:iam::123456789012:role/scheduler";
+
+	private static final String SEND_MESSAGE_TARGET_ARN = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
 
 	private static final String SCHEDULE_ARN = "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/reminder";
 
@@ -246,6 +249,10 @@ class SchedulerTemplateTests {
 				invalid("timezone can only be used with cron",
 						s -> s.name("n").at(time).timezone(vienna).target(QUEUE_ARN).payload("{}")),
 				invalid("payload must be set", s -> s.name("n").rate(daily).target(QUEUE_ARN)),
+				invalid("propagateTraceContext can only be used with at",
+						s -> s.name("n").rate(daily).sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}")),
+				invalid("propagateTraceContext can only be used with sqsTarget",
+						s -> s.name("n").at(time).target(QUEUE_ARN).propagateTraceContext().payload("{}")),
 				invalid("without the cron(...) wrapper",
 						s -> s.name("n").cron("cron(0 2 * * ? *)").target(QUEUE_ARN).payload("{}")));
 	}
@@ -437,6 +444,64 @@ class SchedulerTemplateTests {
 		assertThatThrownBy(() -> resolvingTemplate
 				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("missing").payload("{}")))
 				.isInstanceOf(SchedulerOperationException.class).cause().isSameAs(missing);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void propagatingScheduleUsesTheUniversalSendMessageTarget() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> new SqsQueue(QUEUE_ARN, QUEUE_URL)).build();
+
+		Schedule schedule = resolvingTemplate.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
+				.sqsTarget("reminders").messageGroupId("orders").propagateTraceContext().payload(new Reminder(42)));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+		assertThat(request.target().roleArn()).isEqualTo(ROLE_ARN);
+		assertThat(request.target().sqsParameters()).isNull();
+		JsonNode input = new JsonMapper().readTree(request.target().input());
+		assertThat(input.get("QueueUrl").asString()).isEqualTo(QUEUE_URL);
+		assertThat(input.get("MessageBody").asString()).isEqualTo("{\"orderId\":42}");
+		assertThat(input.get("MessageGroupId").asString()).isEqualTo("orders");
+		assertThat(input.has("MessageAttributes")).isFalse();
+		assertThat(schedule.targetArn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+		assertThat(schedule.input()).isEqualTo(request.target().input());
+	}
+
+	@Test
+	void propagatingScheduleResolvesAQueueArnForItsUrl() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> new SqsQueue(queue, QUEUE_URL)).build();
+
+		resolvingTemplate.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
+				.sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}"));
+
+		JsonNode input = new JsonMapper().readTree(capturedCreateRequest().target().input());
+		assertThat(input.get("QueueUrl").asString()).isEqualTo(QUEUE_URL);
+		assertThat(input.has("MessageGroupId")).isFalse();
+	}
+
+	@Test
+	void propagatingRescheduleAlsoUsesTheUniversalTarget() {
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class)))
+				.thenReturn(UpdateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> new SqsQueue(QUEUE_ARN, QUEUE_URL)).build();
+
+		resolvingTemplate.reschedule(s -> s.name("reminder").at(Instant.parse("2027-01-06T09:00:00Z"))
+				.sqsTarget("reminders").propagateTraceContext().payload("{}"));
+
+		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
+		verify(this.client).updateSchedule(captor.capture());
+		assertThat(captor.getValue().target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+	}
+
+	@Test
+	void propagatingScheduleWithAQueueArnNeedsAResolver() {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder")
+				.at(Instant.parse("2027-01-05T09:00:00Z")).sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining(QUEUE_ARN)
+				.hasMessageContaining("SqsQueueResolver");
 		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 

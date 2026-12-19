@@ -21,6 +21,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
@@ -41,6 +42,7 @@ import software.amazon.awssdk.services.scheduler.model.ResourceNotFoundException
 import software.amazon.awssdk.services.scheduler.model.Target;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * {@link SchedulerOperations} on a blocking {@link SchedulerClient}.
@@ -48,7 +50,9 @@ import tools.jackson.databind.json.JsonMapper;
  * Every schedule is created in the {@code ENABLED} state with the flexible time window turned off, and with the AWS
  * default retry policy. One-time schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge
  * Scheduler deletes them after they fire. Payloads other than a {@link String} are serialized with the configured
- * {@link JsonMapper}. AWS SDK failures are wrapped in a {@link SchedulerOperationException}.
+ * {@link JsonMapper}. With {@link ScheduleOptions#propagateTraceContext()}, a one-time SQS schedule uses the universal
+ * {@code sqs:sendMessage} target and carries the trace context as SQS message attributes. AWS SDK failures are wrapped
+ * in a {@link SchedulerOperationException}.
  * <p>
  * Every operation is recorded as a {@link SchedulerTemplateObservation} named {@code spring.aws.scheduler.template}
  * when an {@link ObservationRegistry} is set.
@@ -60,6 +64,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 	private static final FlexibleTimeWindow FLEXIBLE_TIME_WINDOW_OFF = FlexibleTimeWindow.builder()
 			.mode(FlexibleTimeWindowMode.OFF).build();
+
+	private static final String SQS_SEND_MESSAGE_TARGET_ARN = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
 
 	private static final SchedulerTemplateObservation.DefaultConvention DEFAULT_OBSERVATION_CONVENTION = new SchedulerTemplateObservation.DefaultConvention();
 
@@ -101,8 +107,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 	@Override
 	public Schedule schedule(Consumer<ScheduleOptions> options) {
 		ScheduleOptionsImpl schedule = prepare(options);
-		return execute("schedule", schedule.groupName, schedule.name, () -> {
-			Target target = target(schedule);
+		SchedulerTemplateObservation.Context context = new SchedulerTemplateObservation.Context("schedule",
+				schedule.groupName, schedule.name);
+		return execute(context, () -> {
+			Target target = target(schedule, context.getPropagationHeaders());
 			CreateScheduleRequest request = CreateScheduleRequest.builder().name(schedule.name)
 					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
 					.scheduleExpressionTimezone(schedule.expressionTimezone())
@@ -117,8 +125,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 	@Override
 	public Schedule reschedule(Consumer<ScheduleOptions> options) {
 		ScheduleOptionsImpl schedule = prepare(options);
-		return execute("reschedule", schedule.groupName, schedule.name, () -> {
-			Target target = target(schedule);
+		SchedulerTemplateObservation.Context context = new SchedulerTemplateObservation.Context("reschedule",
+				schedule.groupName, schedule.name);
+		return execute(context, () -> {
+			Target target = target(schedule, context.getPropagationHeaders());
 			UpdateScheduleRequest request = UpdateScheduleRequest.builder().name(schedule.name)
 					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
 					.scheduleExpressionTimezone(schedule.expressionTimezone())
@@ -139,7 +149,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 	public boolean cancel(String groupName, String name) {
 		Assert.hasText(groupName, "groupName must not be empty");
 		Assert.hasText(name, "name must not be empty");
-		return execute("cancel", groupName, name, () -> {
+		return execute(new SchedulerTemplateObservation.Context("cancel", groupName, name), () -> {
 			try {
 				this.schedulerClient
 						.deleteSchedule(DeleteScheduleRequest.builder().groupName(groupName).name(name).build());
@@ -160,7 +170,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 	public Optional<Schedule> find(String groupName, String name) {
 		Assert.hasText(groupName, "groupName must not be empty");
 		Assert.hasText(name, "name must not be empty");
-		return execute("find", groupName, name, () -> {
+		return execute(new SchedulerTemplateObservation.Context("find", groupName, name), () -> {
 			try {
 				return Optional.of(toSchedule(this.schedulerClient
 						.getSchedule(GetScheduleRequest.builder().groupName(groupName).name(name).build())));
@@ -190,16 +200,38 @@ public class SchedulerTemplate implements SchedulerOperations {
 				() -> "sqsTarget '" + schedule.sqsTarget
 						+ "' is not a queue ARN and no SqsQueueResolver is configured; "
 						+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
+		Assert.state(!schedule.propagateTraceContext || this.queueResolver != null,
+				() -> "sqsTarget '" + schedule.sqsTarget + "' needs an SqsQueueResolver to look up the queue URL "
+						+ "for propagateTraceContext; configure an SqsAsyncClientQueueResolver");
 		return schedule;
 	}
 
-	private Target target(ScheduleOptionsImpl schedule) {
+	private Target target(ScheduleOptionsImpl schedule, Map<String, String> propagationHeaders) {
+		if (schedule.propagateTraceContext) {
+			return sendMessageTarget(schedule, propagationHeaders);
+		}
 		Target.Builder target = Target.builder().arn(targetArn(schedule)).roleArn(schedule.roleArn)
 				.input(serialize(schedule.payload));
 		if (schedule.messageGroupId != null) {
 			target.sqsParameters(sqs -> sqs.messageGroupId(schedule.messageGroupId));
 		}
 		return target.build();
+	}
+
+	private Target sendMessageTarget(ScheduleOptionsImpl schedule, Map<String, String> propagationHeaders) {
+		ObjectNode request = this.jsonMapper.createObjectNode();
+		request.put("QueueUrl", this.queueResolver.resolve(schedule.sqsTarget).url());
+		request.put("MessageBody", serialize(schedule.payload));
+		if (schedule.messageGroupId != null) {
+			request.put("MessageGroupId", schedule.messageGroupId);
+		}
+		if (!propagationHeaders.isEmpty()) {
+			ObjectNode attributes = request.putObject("MessageAttributes");
+			propagationHeaders.forEach((header, value) -> attributes.putObject(header).put("DataType", "String")
+					.put("StringValue", value));
+		}
+		return Target.builder().arn(SQS_SEND_MESSAGE_TARGET_ARN).roleArn(schedule.roleArn)
+				.input(this.jsonMapper.writeValueAsString(request)).build();
 	}
 
 	private String targetArn(ScheduleOptionsImpl schedule) {
@@ -217,17 +249,17 @@ public class SchedulerTemplate implements SchedulerOperations {
 		return payload instanceof String text ? text : this.jsonMapper.writeValueAsString(payload);
 	}
 
-	private <T> T execute(String operation, String groupName, String name, Supplier<T> call) {
-		SchedulerTemplateObservation.Context context = new SchedulerTemplateObservation.Context(operation, groupName,
-				name);
+	private <T> T execute(SchedulerTemplateObservation.Context context, Supplier<T> call) {
 		return SchedulerTemplateObservation.Documentation.TEMPLATE_OBSERVATION.observation(this.observationConvention,
 				DEFAULT_OBSERVATION_CONVENTION, () -> context, this.observationRegistry).observe(() -> {
 					try {
 						return call.get();
 					}
 					catch (SdkException ex) {
-						throw new SchedulerOperationException("EventBridge Scheduler " + operation
-								+ " failed for schedule '" + groupName + "/" + name + "'", ex);
+						throw new SchedulerOperationException(
+								"EventBridge Scheduler " + context.getOperation() + " failed for schedule '"
+										+ context.getGroupName() + "/" + context.getScheduleName() + "'",
+								ex);
 					}
 				});
 	}
@@ -277,7 +309,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 		/**
 		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, SQS targets must be
-		 * queue ARNs, and {@code propagateTraceContext()} cannot be used.
+		 * queue ARNs, and {@link ScheduleOptions#propagateTraceContext()} cannot be used.
 		 */
 		public Builder queueResolver(SqsQueueResolver queueResolver) {
 			Assert.notNull(queueResolver, "queueResolver must not be null");
@@ -371,6 +403,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 		@Nullable
 		private Object payload;
+
+		private boolean propagateTraceContext;
 
 		private ScheduleOptionsImpl(String groupName, @Nullable String roleArn) {
 			this.groupName = groupName;
@@ -466,6 +500,12 @@ public class SchedulerTemplate implements SchedulerOperations {
 			return this;
 		}
 
+		@Override
+		public ScheduleOptions propagateTraceContext() {
+			this.propagateTraceContext = true;
+			return this;
+		}
+
 		private void validate() {
 			Assert.notNull(this.name, "name must be set");
 			Assert.isTrue(countSet(this.at, this.cron, this.rate) == 1, "exactly one of at, cron or rate must be set");
@@ -474,6 +514,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 			Assert.isTrue(this.messageGroupId == null || this.sqsTarget != null,
 					"messageGroupId can only be used with sqsTarget");
 			Assert.isTrue(this.timezone == null || this.cron != null, "timezone can only be used with cron");
+			Assert.isTrue(!this.propagateTraceContext || this.at != null,
+					"propagateTraceContext can only be used with at");
+			Assert.isTrue(!this.propagateTraceContext || this.sqsTarget != null,
+					"propagateTraceContext can only be used with sqsTarget");
 			Assert.notNull(this.payload, "payload must be set");
 			Assert.notNull(this.roleArn, "roleArn must be set, on the options or as the template's default role ARN");
 		}

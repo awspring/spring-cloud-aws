@@ -22,6 +22,9 @@ import io.micrometer.observation.ObservationConvention;
 import io.micrometer.observation.docs.ObservationDocumentation;
 import io.micrometer.observation.transport.Kind;
 import io.micrometer.observation.transport.SenderContext;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.util.Assert;
 
 /**
@@ -108,10 +111,13 @@ public final class SchedulerTemplateObservation {
 	}
 
 	/**
-	 * Client {@link SenderContext} for one EventBridge Scheduler API call, with remote service name
-	 * {@code AWS EventBridge Scheduler}. No trace context is propagated to the eventual target invocation.
+	 * Client {@link SenderContext} for one EventBridge Scheduler API call, with the remote service name
+	 * {@code AWS EventBridge Scheduler}. The tracer injects the trace propagation headers into its carrier;
+	 * {@link ScheduleOptions#propagateTraceContext()} passes them on to the SQS message the schedule sends.
 	 */
-	public static class Context extends SenderContext<Object> {
+	public static class Context extends SenderContext<Map<String, String>> {
+
+		private static final Set<String> PROPAGATION_HEADERS = Set.of("traceparent", "tracestate", "b3", "baggage");
 
 		private final String operation;
 
@@ -120,12 +126,15 @@ public final class SchedulerTemplateObservation {
 		private final String scheduleName;
 
 		public Context(String operation, String groupName, String scheduleName) {
-			// Nothing is propagated: EventBridge Scheduler sends the target message later, not the application.
 			super((carrier, key, value) -> {
+				if (carrier != null && PROPAGATION_HEADERS.contains(key)) {
+					carrier.put(key, value);
+				}
 			}, Kind.CLIENT);
 			Assert.hasText(operation, "operation must not be empty");
 			Assert.hasText(groupName, "groupName must not be empty");
 			Assert.hasText(scheduleName, "scheduleName must not be empty");
+			setCarrier(new HashMap<>());
 			this.operation = operation;
 			this.groupName = groupName;
 			this.scheduleName = scheduleName;
@@ -142,6 +151,15 @@ public final class SchedulerTemplateObservation {
 
 		public String getScheduleName() {
 			return this.scheduleName;
+		}
+
+		/**
+		 * The trace propagation headers ({@code traceparent}, {@code tracestate}, {@code b3}, {@code baggage}) the
+		 * tracer injected when the observation started. Empty when no tracer is configured.
+		 */
+		public Map<String, String> getPropagationHeaders() {
+			Map<String, String> carrier = getCarrier();
+			return carrier != null ? carrier : Map.of();
 		}
 
 	}

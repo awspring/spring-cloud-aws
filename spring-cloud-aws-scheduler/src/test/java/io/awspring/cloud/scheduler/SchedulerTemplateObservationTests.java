@@ -17,6 +17,7 @@ package io.awspring.cloud.scheduler;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -82,6 +83,17 @@ class SchedulerTemplateObservationTests {
 					assertThat(context.getKind()).isEqualTo(Kind.CLIENT);
 					assertThat(context.getRemoteServiceName()).isEqualTo("AWS EventBridge Scheduler");
 				});
+	}
+
+	@Test
+	void contextCollectsOnlyTracePropagationHeaders() {
+		SchedulerTemplateObservation.Context context = new SchedulerTemplateObservation.Context("schedule", "default",
+				"reminder");
+
+		context.getSetter().set(context.getCarrier(), "traceparent", "00-trace-span-01");
+		context.getSetter().set(context.getCarrier(), "x-unrelated", "value");
+
+		assertThat(context.getPropagationHeaders()).containsExactly(entry("traceparent", "00-trace-span-01"));
 	}
 
 	@Test
