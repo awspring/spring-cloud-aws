@@ -127,6 +127,8 @@ For anything `SchedulerTemplate` does not cover, such as listing schedules or ma
 
 === Using `SchedulerTemplate` without Spring Boot
 
+Without Spring Boot, depend on `io.awspring.cloud:spring-cloud-aws-scheduler` and build the template yourself:
+
 [source,java]
 ----
 SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
@@ -136,12 +138,12 @@ SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
     .build();
 ----
 
-`queueArnResolver` is only needed to target queues by name or URL.
+`queueArnResolver` is only needed to target queues by name or URL. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
 
 === Observability
 
 Set `spring.cloud.aws.scheduler.observation-enabled=true` to record every `SchedulerTemplate` operation as an observation named `spring.aws.scheduler.template`; the auto-configured template then uses the application's `ObservationRegistry`.
-Without auto-configuration, pass the registry to `SchedulerTemplate.builder().observationRegistry(...)`.
+Each observation has these key values:
 
 [cols="2,1,3"]
 |===
@@ -151,6 +153,7 @@ Without auto-configuration, pass the registry to `SchedulerTemplate.builder().ob
 | `aws.scheduler.schedule_name` | high | the schedule name
 |===
 
+Without auto-configuration, pass the registry to `SchedulerTemplate.builder().observationRegistry(...)`.
 A `SchedulerTemplateObservation.Convention` bean replaces the default convention.
 Extend `SchedulerTemplateObservation.DefaultConvention` to add key values.
 
@@ -270,7 +273,7 @@ The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
 }
 ----
 
-and be allowed to invoke the target, for example to send to an SQS queue:
+The role must also be allowed to invoke the target, for example to send to an SQS queue:
 
 [source,json,indent=0]
 ----
