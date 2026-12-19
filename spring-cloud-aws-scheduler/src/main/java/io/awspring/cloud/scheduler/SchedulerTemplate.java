@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.scheduler;
 
+import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -48,6 +49,9 @@ import tools.jackson.databind.json.JsonMapper;
  * default retry policy. One-time schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge
  * Scheduler deletes them after they fire. Payloads other than a {@link String} are serialized with the configured
  * {@link JsonMapper}. AWS SDK failures are wrapped in a {@link SchedulerOperationException}.
+ * <p>
+ * Every operation is recorded as a {@link SchedulerTemplateObservation} named {@code spring.aws.scheduler.template}
+ * when an {@link ObservationRegistry} is set.
  *
  * @author Dominik Kovács
  * @since 4.3.0
@@ -56,6 +60,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 	private static final FlexibleTimeWindow FLEXIBLE_TIME_WINDOW_OFF = FlexibleTimeWindow.builder()
 			.mode(FlexibleTimeWindowMode.OFF).build();
+
+	private static final SchedulerTemplateObservation.DefaultConvention DEFAULT_OBSERVATION_CONVENTION = new SchedulerTemplateObservation.DefaultConvention();
 
 	private final SchedulerClient schedulerClient;
 
@@ -69,6 +75,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 	private final String defaultGroupName;
 
+	private final ObservationRegistry observationRegistry;
+
+	private final SchedulerTemplateObservation.@Nullable Convention observationConvention;
+
 	private SchedulerTemplate(Builder builder) {
 		Assert.notNull(builder.schedulerClient, "schedulerClient must be set");
 		this.schedulerClient = builder.schedulerClient;
@@ -76,6 +86,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 		this.queueArnResolver = builder.queueArnResolver;
 		this.defaultRoleArn = builder.defaultRoleArn;
 		this.defaultGroupName = builder.defaultGroupName;
+		this.observationRegistry = builder.observationRegistry;
+		this.observationConvention = builder.observationConvention;
 	}
 
 	/**
@@ -204,13 +216,18 @@ public class SchedulerTemplate implements SchedulerOperations {
 	}
 
 	private <T> T execute(String operation, String groupName, String name, Supplier<T> call) {
-		try {
-			return call.get();
-		}
-		catch (SdkException ex) {
-			throw new SchedulerOperationException(
-					"EventBridge Scheduler " + operation + " failed for schedule '" + groupName + "/" + name + "'", ex);
-		}
+		SchedulerTemplateObservation.Context context = new SchedulerTemplateObservation.Context(operation, groupName,
+				name);
+		return SchedulerTemplateObservation.Documentation.TEMPLATE_OBSERVATION.observation(this.observationConvention,
+				DEFAULT_OBSERVATION_CONVENTION, () -> context, this.observationRegistry).observe(() -> {
+					try {
+						return call.get();
+					}
+					catch (SdkException ex) {
+						throw new SchedulerOperationException("EventBridge Scheduler " + operation
+								+ " failed for schedule '" + groupName + "/" + name + "'", ex);
+					}
+				});
 	}
 
 	/**
@@ -230,6 +247,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 		private String defaultRoleArn;
 
 		private String defaultGroupName = "default";
+
+		private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+		private SchedulerTemplateObservation.@Nullable Convention observationConvention;
 
 		private Builder() {
 		}
@@ -278,6 +299,24 @@ public class SchedulerTemplate implements SchedulerOperations {
 		public Builder defaultGroupName(String defaultGroupName) {
 			Assert.hasText(defaultGroupName, "defaultGroupName must not be empty");
 			this.defaultGroupName = defaultGroupName;
+			return this;
+		}
+
+		/**
+		 * Registry every operation is observed with. Defaults to {@link ObservationRegistry#NOOP}.
+		 */
+		public Builder observationRegistry(ObservationRegistry observationRegistry) {
+			Assert.notNull(observationRegistry, "observationRegistry must not be null");
+			this.observationRegistry = observationRegistry;
+			return this;
+		}
+
+		/**
+		 * Convention that replaces {@link SchedulerTemplateObservation.DefaultConvention}.
+		 */
+		public Builder observationConvention(SchedulerTemplateObservation.Convention observationConvention) {
+			Assert.notNull(observationConvention, "observationConvention must not be null");
+			this.observationConvention = observationConvention;
 			return this;
 		}
 
