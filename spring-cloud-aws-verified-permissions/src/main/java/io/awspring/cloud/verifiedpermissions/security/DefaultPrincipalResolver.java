@@ -18,18 +18,17 @@ package io.awspring.cloud.verifiedpermissions.security;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
-import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.access.hierarchicalroles.NullRoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.server.resource.authentication.AbstractOAuth2TokenAuthenticationToken;
-import org.springframework.security.oauth2.server.resource.authentication.BearerTokenAuthentication;
 import org.springframework.util.Assert;
 import org.springframework.util.ClassUtils;
 
@@ -40,13 +39,20 @@ import org.springframework.util.ClassUtils;
  * authority that starts with the role prefix becomes a parent of type {@code groupEntityType} with the prefix removed,
  * so {@code ROLE_ADMIN} becomes {@code Role::"ADMIN"}.</li>
  * <li>{@link TokenMode#IDENTITY_TOKEN}: the raw OIDC ID token ({@code token_use} = {@code id}) is sent, normally from
- * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode. Opaque
- * tokens cannot be validated by Verified Permissions and are rejected.</li>
- * <li>{@link TokenMode#ACCESS_TOKEN}: the raw JWT access token ({@code token_use} = {@code access}) of a resource
- * server authentication (for example {@code JwtAuthenticationToken}) is sent. Its claims are placed in
- * {@code context.token}. Opaque tokens cannot be validated by Verified Permissions and are rejected.</li>
+ * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode.</li>
+ * <li>{@link TokenMode#ACCESS_TOKEN}: the raw access token of a resource server authentication (for example
+ * {@code JwtAuthenticationToken}) is sent. Its claims are placed in {@code context.token}.</li>
  * </ul>
- * Anonymous and unauthenticated callers resolve to {@code null}.
+ * Tokens are sent as they are; the selected mode determines which Verified Permissions token field receives the value,
+ * but the resolver does not validate the token source or {@code token_use}. Verified Permissions validates the token
+ * and rejects values it cannot verify, such as opaque tokens or a resource-server access token selected as an identity
+ * token. {@link VerifiedPermissionsAuthorizer} denies anonymous and unauthenticated callers before it calls the
+ * resolver.
+ * <p>
+ * Authorities are mapped through the {@link RoleHierarchy} set with {@link #setRoleHierarchy(RoleHierarchy)}, so
+ * {@code ROLE_ADMIN > ROLE_USER} gives an administrator both {@code Role::"ADMIN"} and {@code Role::"USER"} as parents,
+ * as {@code hasRole} sees them. The role prefix is set by the constructor and does not follow a
+ * {@code GrantedAuthorityDefaults} bean.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -61,42 +67,41 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 			"org.springframework.security.oauth2.core.oidc.user.OidcUser",
 			DefaultPrincipalResolver.class.getClassLoader());
 
-	private final TokenMode tokenMode;
-
 	private final String principalEntityType;
 
 	private final String groupEntityType;
 
 	private final String rolePrefix;
 
+	private RoleHierarchy roleHierarchy = new NullRoleHierarchy();
+
 	public DefaultPrincipalResolver() {
-		this(TokenMode.ENTITY, "User", "Role", "ROLE_");
+		this("User", "Role", "ROLE_");
 	}
 
-	public DefaultPrincipalResolver(TokenMode tokenMode, String principalEntityType, String groupEntityType,
-			String rolePrefix) {
-		Assert.notNull(tokenMode, "tokenMode must not be null");
-		Assert.hasText(principalEntityType, "principalEntityType must not be empty");
-		Assert.hasText(groupEntityType, "groupEntityType must not be empty");
+	public DefaultPrincipalResolver(String principalEntityType, String groupEntityType, String rolePrefix) {
+		Assert.notNull(principalEntityType, "principalEntityType must not be null");
+		Assert.notNull(groupEntityType, "groupEntityType must not be null");
 		Assert.notNull(rolePrefix, "rolePrefix must not be null");
-		this.tokenMode = tokenMode;
 		this.principalEntityType = principalEntityType;
 		this.groupEntityType = groupEntityType;
 		this.rolePrefix = rolePrefix;
 	}
 
-	@Nullable
-	public PrincipalSource resolve(@Nullable Authentication authentication) {
-		return resolve(authentication, tokenMode);
+	/**
+	 * Sets the role hierarchy whose reachable authorities become groups in token mode {@code entity}. The default is
+	 * {@link NullRoleHierarchy}, which maps the authorities as granted.
+	 * @param roleHierarchy the role hierarchy
+	 */
+	public void setRoleHierarchy(RoleHierarchy roleHierarchy) {
+		Assert.notNull(roleHierarchy, "roleHierarchy must not be null");
+		this.roleHierarchy = roleHierarchy;
 	}
 
 	@Override
-	@Nullable
-	public PrincipalSource resolve(@Nullable Authentication authentication, TokenMode tokenMode) {
-		if (authentication == null || !authentication.isAuthenticated()
-				|| authentication instanceof AnonymousAuthenticationToken) {
-			return null;
-		}
+	public PrincipalSource resolve(Authentication authentication, TokenMode tokenMode) {
+		Assert.notNull(authentication, "authentication must not be null");
+		Assert.notNull(tokenMode, "tokenMode must not be null");
 		return switch (tokenMode) {
 		case ENTITY -> entityPrincipal(authentication);
 		case IDENTITY_TOKEN -> PrincipalSource.identityToken(token(authentication, tokenMode));
@@ -106,7 +111,8 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 
 	private PrincipalSource entityPrincipal(Authentication authentication) {
 		Set<EntityRef> groups = new LinkedHashSet<>();
-		for (GrantedAuthority authority : authentication.getAuthorities()) {
+		for (GrantedAuthority authority : roleHierarchy
+				.getReachableGrantedAuthorities(authentication.getAuthorities())) {
 			String name = authority.getAuthority();
 			if (name != null && name.startsWith(rolePrefix) && name.length() > rolePrefix.length()) {
 				groups.add(new EntityRef(groupEntityType, name.substring(rolePrefix.length())));
@@ -134,43 +140,10 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 				+ ". Use token-mode entity or provide a PrincipalResolver bean.");
 	}
 
-	/**
-	 * Returns the trusted expiry of {@code tokenValue} when it is the JWT of a resource server authentication or the ID
-	 * token of an OIDC login held by {@code authentication}. Returns {@code null} when the token does not belong to the
-	 * authentication or has no expiry, so callers never cache a token decision past an unknown lifetime. Works when the
-	 * optional OAuth2 modules are absent.
-	 */
-	@Nullable
-	public static Instant tokenExpiry(@Nullable Authentication authentication, String tokenValue) {
-		if (authentication == null) {
-			return null;
-		}
-		if (RESOURCE_SERVER_PRESENT) {
-			Instant expiry = ResourceServerTokens.expiry(authentication, tokenValue);
-			if (expiry != null) {
-				return expiry;
-			}
-		}
-		return OIDC_PRESENT ? OidcTokens.expiry(authentication, tokenValue) : null;
-	}
-
 	private static final class ResourceServerTokens {
 
 		@Nullable
-		static Instant expiry(Authentication authentication, String tokenValue) {
-			if (authentication instanceof AbstractOAuth2TokenAuthenticationToken<?> token
-					&& tokenValue.equals(token.getToken().getTokenValue())) {
-				return token.getToken().getExpiresAt();
-			}
-			return null;
-		}
-
-		@Nullable
 		static String tokenValue(Authentication authentication) {
-			if (authentication instanceof BearerTokenAuthentication) {
-				throw new IllegalStateException("Opaque bearer tokens cannot be validated by Verified Permissions."
-						+ " Use JWTs, or token-mode entity with a PrincipalResolver that maps the introspected attributes.");
-			}
 			if (authentication instanceof AbstractOAuth2TokenAuthenticationToken<?> token) {
 				return token.getToken().getTokenValue();
 			}
@@ -179,15 +152,6 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	}
 
 	private static final class OidcTokens {
-
-		@Nullable
-		static Instant expiry(Authentication authentication, String tokenValue) {
-			if (authentication.getPrincipal() instanceof OidcUser user
-					&& tokenValue.equals(user.getIdToken().getTokenValue())) {
-				return user.getIdToken().getExpiresAt();
-			}
-			return null;
-		}
 
 		@Nullable
 		static String idToken(Authentication authentication) {

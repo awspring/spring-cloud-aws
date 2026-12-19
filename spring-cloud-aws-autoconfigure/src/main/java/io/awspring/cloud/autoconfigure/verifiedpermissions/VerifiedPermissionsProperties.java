@@ -17,15 +17,14 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
 import io.awspring.cloud.autoconfigure.AwsClientProperties;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
-import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.util.StringUtils;
 import org.springframework.validation.Errors;
 import org.springframework.validation.Validator;
 
 /**
- * Properties for Amazon Verified Permissions.
+ * Properties for the experimental Amazon Verified Permissions integration. APIs, configuration, and behavior may change
+ * before the integration is declared stable.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -35,7 +34,10 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 
 	public static final String PREFIX = "spring.cloud.aws.verified-permissions";
 
-	/** Policy store id or alias. */
+	/**
+	 * Policy store id or alias. Required by the default authorizer unless the application declares its own
+	 * VerifiedPermissionsAuthorizer bean.
+	 */
 	@Nullable
 	private String policyStoreId;
 	/** Cedar namespace added to unqualified types. */
@@ -50,9 +52,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	/** Prefix removed from authorities mapped to groups. */
 	private String rolePrefix = "ROLE_";
 	private final MethodSecurity methodSecurity = new MethodSecurity();
-	private final EntityLoading entityLoading = new EntityLoading();
-	private final RequestDeduplication requestDeduplication = new RequestDeduplication();
-	private final Cache cache = new Cache();
 
 	@Nullable
 	public String getPolicyStoreId() {
@@ -108,18 +107,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		return methodSecurity;
 	}
 
-	public EntityLoading getEntityLoading() {
-		return entityLoading;
-	}
-
-	public RequestDeduplication getRequestDeduplication() {
-		return requestDeduplication;
-	}
-
-	public Cache getCache() {
-		return cache;
-	}
-
 	@Override
 	public boolean supports(Class<?> clazz) {
 		return VerifiedPermissionsProperties.class.isAssignableFrom(clazz);
@@ -128,42 +115,11 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	@Override
 	public void validate(Object target, Errors errors) {
 		VerifiedPermissionsProperties properties = (VerifiedPermissionsProperties) target;
-		if (!StringUtils.hasText(properties.getPolicyStoreId())) {
-			errors.rejectValue("policyStoreId", "required", "Policy store id must be provided");
-		}
 		if (properties.getTokenMode() == null) {
 			errors.rejectValue("tokenMode", "required", "Token mode must be provided");
 		}
-		if (!StringUtils.hasText(properties.getPrincipalEntityType())) {
-			errors.rejectValue("principalEntityType", "required", "Principal entity type must be provided");
-		}
-		if (!StringUtils.hasText(properties.getGroupEntityType())) {
-			errors.rejectValue("groupEntityType", "required", "Group entity type must be provided");
-		}
 		if (properties.getRolePrefix() == null) {
 			errors.rejectValue("rolePrefix", "required", "Role prefix must not be null");
-		}
-		if (properties.getEntityLoading().getMaxDepth() < 0) {
-			errors.rejectValue("entityLoading.maxDepth", "positiveOrZero",
-					"Entity loading max depth must not be negative");
-		}
-		Cache cache = properties.getCache();
-		if (cache.getStrategy() == null) {
-			errors.rejectValue("cache.strategy", "required", "Cache strategy must be provided");
-		}
-		if (cache.getTtl() == null || cache.getTtl().isZero() || cache.getTtl().isNegative()) {
-			errors.rejectValue("cache.ttl", "positive", "Cache TTL must be positive");
-		}
-		if (cache.getMaxSize() <= 0) {
-			errors.rejectValue("cache.maxSize", "positive", "Cache max size must be positive");
-		}
-		if (cache.getStrategy() == CacheStrategy.CONCURRENT && cache.getMaxSize() > Integer.MAX_VALUE) {
-			errors.rejectValue("cache.maxSize", "tooLarge",
-					"Concurrent cache max size must not exceed " + Integer.MAX_VALUE);
-		}
-		if (cache.getTokenExpirySkew() == null || cache.getTokenExpirySkew().isNegative()) {
-			errors.rejectValue("cache.tokenExpirySkew", "positiveOrZero",
-					"Cache token expiry skew must not be negative");
 		}
 	}
 
@@ -188,91 +144,5 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		public void setDenyNullPostResource(boolean denyNullPostResource) {
 			this.denyNullPostResource = denyNullPostResource;
 		}
-	}
-
-	public static class EntityLoading {
-		/** Maximum related-entity traversal depth; must not be negative. */
-		private int maxDepth = 2;
-
-		public int getMaxDepth() {
-			return maxDepth;
-		}
-
-		public void setMaxDepth(int maxDepth) {
-			this.maxDepth = maxDepth;
-		}
-
-	}
-
-	public static class RequestDeduplication {
-		/** Whether request-local entity and decision deduplication is enabled. */
-		private boolean enabled = true;
-
-		public boolean isEnabled() {
-			return enabled;
-		}
-
-		public void setEnabled(boolean enabled) {
-			this.enabled = enabled;
-		}
-	}
-
-	public static class Cache {
-		/** Whether cross-request decision caching is enabled. */
-		private boolean enabled;
-		/**
-		 * Built-in cache strategy. Caffeine is the production default; concurrent is for tests and small applications.
-		 */
-		private CacheStrategy strategy = CacheStrategy.CAFFEINE;
-		/** Maximum decision lifetime; must be positive. */
-		private Duration ttl = Duration.ofSeconds(10);
-		/** Maximum number of cached decisions; must be positive. */
-		private long maxSize = 10000;
-		/** Safety margin subtracted from trusted token expiry; must not be negative. */
-		private Duration tokenExpirySkew = Duration.ofSeconds(5);
-
-		public boolean isEnabled() {
-			return enabled;
-		}
-
-		public void setEnabled(boolean enabled) {
-			this.enabled = enabled;
-		}
-
-		public CacheStrategy getStrategy() {
-			return strategy;
-		}
-
-		public void setStrategy(CacheStrategy strategy) {
-			this.strategy = strategy;
-		}
-
-		public Duration getTtl() {
-			return ttl;
-		}
-
-		public void setTtl(Duration ttl) {
-			this.ttl = ttl;
-		}
-
-		public long getMaxSize() {
-			return maxSize;
-		}
-
-		public void setMaxSize(long maxSize) {
-			this.maxSize = maxSize;
-		}
-
-		public Duration getTokenExpirySkew() {
-			return tokenExpirySkew;
-		}
-
-		public void setTokenExpirySkew(Duration tokenExpirySkew) {
-			this.tokenExpirySkew = tokenExpirySkew;
-		}
-	}
-
-	public enum CacheStrategy {
-		CONCURRENT, CAFFEINE
 	}
 }

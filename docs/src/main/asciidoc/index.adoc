@@ -97,8 +97,8 @@ A summary of these artifacts is provided below.
 | Provides integrations with SNS
 | io.awspring.cloud:spring-cloud-aws-starter-sns
 
-| Verified Permissions
-| Provides Spring Security authorization with Amazon Verified Permissions
+| Verified Permissions (experimental)
+| Provides experimental Spring Security authorization with Amazon Verified Permissions
 | io.awspring.cloud:spring-cloud-aws-starter-verified-permissions
 
 | SQS

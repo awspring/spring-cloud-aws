@@ -20,6 +20,7 @@ import io.awspring.cloud.verifiedpermissions.EntityRef;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.util.Assert;
 
 /**
  * A Spring Security {@link org.springframework.security.authorization.AuthorizationResult} carrying the Verified
@@ -37,8 +38,10 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 
 	private static final String UNAUTHENTICATED_REASON = "no authenticated principal";
 
+	@Nullable
 	private final String action;
 
+	@Nullable
 	private final EntityRef resource;
 
 	private final List<String> determiningPolicies;
@@ -48,33 +51,63 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	@Nullable
 	private final String reason;
 
-	AvpAuthorizationResult(boolean granted, String action, EntityRef resource, List<String> determiningPolicies,
-			List<String> errors, @Nullable String reason) {
+	private final boolean unauthenticated;
+
+	AvpAuthorizationResult(boolean granted, @Nullable String action, @Nullable EntityRef resource,
+			List<String> determiningPolicies, List<String> errors, @Nullable String reason, boolean unauthenticated) {
 		super(granted);
 		this.action = action;
 		this.resource = resource;
 		this.determiningPolicies = List.copyOf(determiningPolicies);
 		this.errors = List.copyOf(errors);
 		this.reason = reason;
+		this.unauthenticated = unauthenticated;
 	}
 
 	public static AvpAuthorizationResult of(String action, EntityRef resource, AuthorizationOutcome outcome) {
+		Assert.notNull(action, "action must not be null");
+		Assert.notNull(resource, "resource must not be null");
+		Assert.notNull(outcome, "outcome must not be null");
 		return new AvpAuthorizationResult(outcome.allowed(), action, resource, outcome.determiningPolicies(),
-				outcome.errors(), null);
+				outcome.errors(), null, false);
 	}
 
-	public static AvpAuthorizationResult unauthenticated(String action, EntityRef resource) {
-		return denied(action, resource, UNAUTHENTICATED_REASON);
+	/**
+	 * Creates a denial for a caller that is not authenticated.
+	 * @param action the action, or {@code null} when it is not known, for example for a post-filter query
+	 * @param resource the resource, or {@code null} when it is not known
+	 * @return the result
+	 */
+	public static AvpAuthorizationResult unauthenticated(@Nullable String action, @Nullable EntityRef resource) {
+		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), UNAUTHENTICATED_REASON, true);
 	}
 
-	public static AvpAuthorizationResult denied(String action, EntityRef resource, String reason) {
-		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), reason);
+	/**
+	 * Creates a denial made without calling Verified Permissions.
+	 * @param action the action
+	 * @param resource the resource, or {@code null} when it could not be determined
+	 * @param reason why the call was denied
+	 * @return the result
+	 */
+	public static AvpAuthorizationResult denied(String action, @Nullable EntityRef resource, String reason) {
+		Assert.notNull(action, "action must not be null");
+		Assert.notNull(reason, "reason must not be null");
+		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), reason, false);
 	}
 
+	/**
+	 * @return the action, or {@code null} when it is not known
+	 */
+	@Nullable
 	public String getAction() {
 		return action;
 	}
 
+	/**
+	 * @return the resource, or {@code null} when it could not be determined, for example because the resource
+	 * expression evaluated to {@code null}
+	 */
+	@Nullable
 	public EntityRef getResource() {
 		return resource;
 	}
@@ -106,7 +139,7 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	 * @return {@code true} when no authenticated principal was available
 	 */
 	public boolean isUnauthenticated() {
-		return UNAUTHENTICATED_REASON.equals(this.reason);
+		return unauthenticated;
 	}
 
 	@Override

@@ -43,6 +43,8 @@ public record Entity(EntityRef ref, Map<String, @Nullable Object> attributes, Se
 
 	public Entity {
 		Assert.notNull(ref, "ref must not be null");
+		Assert.notNull(attributes, "attributes must not be null");
+		Assert.notNull(parents, "parents must not be null");
 		attributes = Collections.unmodifiableMap(new LinkedHashMap<>(attributes));
 		parents = Collections.unmodifiableSet(new LinkedHashSet<>(parents));
 	}
@@ -57,7 +59,6 @@ public record Entity(EntityRef ref, Map<String, @Nullable Object> attributes, Se
 
 	@Override
 	public String toString() {
-		// attribute values are deliberately left out: they may contain personal data
 		return "Entity[" + ref + ", attributes=" + attributes.keySet() + ", parents=" + parents + "]";
 	}
 }

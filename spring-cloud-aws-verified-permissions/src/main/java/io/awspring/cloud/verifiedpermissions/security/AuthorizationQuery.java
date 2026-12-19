@@ -27,41 +27,45 @@ import org.springframework.util.Assert;
  * One authorization query for the current authenticated principal: an action, a resource, context, and additional
  * entities. The principal always comes from the Spring Security {@code Authentication}; it cannot be overridden by a
  * query.
- * <p>
- * The action type is optional and defaults to the configured namespace's {@code Action} type.
  *
  * @param action Cedar action id
- * @param resource an {@code EntityRef}, an {@code Entity}, or an object an entity resolver can map
- * @param context annotation or caller context for this query
- * @param returnObject the method return value the query belongs to, if any
- * @param entities additional entities the policies need
+ * @param resource an {@link io.awspring.cloud.verifiedpermissions.EntityRef}, an {@link Entity}, or an object an
+ * {@link io.awspring.cloud.verifiedpermissions.mapping.EntityResolver} maps
+ * @param context Cedar context for this query; {@code null} values are allowed and left out of the request
+ * @param entities additional entities the policies need, sent as given. They must not have the identifier of the
+ * authenticated principal, one of its related entities, or one of their groups.
  * @param actionType Cedar action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
  * configured namespace's {@code Action} type. Verified Permissions validates this value.
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record AuthorizationQuery(String action, Object resource, Map<String, ?> context,
-		@Nullable Object returnObject, List<Entity> entities, @Nullable String actionType) {
+public record AuthorizationQuery(String action, Object resource, Map<String, ?> context, List<Entity> entities,
+		@Nullable String actionType) {
 
 	public AuthorizationQuery {
-		Assert.hasText(action, "action must not be empty");
+		Assert.notNull(action, "action must not be null");
 		Assert.notNull(resource, "resource must not be null");
+		Assert.notNull(context, "context must not be null");
+		Assert.notNull(entities, "entities must not be null");
 		context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
 		entities = List.copyOf(entities);
 	}
 
-	public AuthorizationQuery(String action, Object resource, Map<String, ?> context,
-			@Nullable Object returnObject) {
-		this(action, resource, context, returnObject, List.of(), null);
+	public AuthorizationQuery(String action, Object resource, Map<String, ?> context, List<Entity> entities) {
+		this(action, resource, context, entities, null);
+	}
+
+	public AuthorizationQuery(String action, Object resource, Map<String, ?> context) {
+		this(action, resource, context, List.of(), null);
 	}
 
 	/**
-	 * Returns a copy of this query with the given return object.
-	 * @param returnObject the method return value the query belongs to
-	 * @return the copy
+	 * Creates a query with no context, additional entities or explicit action type.
+	 * @param action Cedar action id
+	 * @param resource an {@code EntityRef}, an {@code Entity}, or an object an {@code EntityResolver} maps
+	 * @return the query
 	 */
-	public AuthorizationQuery withReturnObject(@Nullable Object returnObject) {
-		return new AuthorizationQuery(this.action, this.resource, this.context, returnObject, this.entities,
-				this.actionType);
+	public static AuthorizationQuery of(String action, Object resource) {
+		return new AuthorizationQuery(action, resource, Map.of());
 	}
 }

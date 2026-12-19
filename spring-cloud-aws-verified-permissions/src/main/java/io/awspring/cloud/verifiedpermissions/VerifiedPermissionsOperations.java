@@ -23,11 +23,23 @@ import java.util.List;
  * This low-level API supports trusted backend and non-web authorization checks. It does not authenticate the supplied
  * principal; callers are responsible for establishing it. For authenticated web and application calls, use the Spring
  * Security authorizer instead.
+ * <p>
+ * This integration is experimental. Its APIs and behavior may change before it is declared stable.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public interface VerifiedPermissionsOperations {
+
+	/**
+	 * Returns the request factory this implementation uses to build Verified Permissions requests.
+	 * {@code VerifiedPermissionsAuthorizer} uses it to compare entity identifiers with the requests that are actually
+	 * sent, so that request data cannot redefine the authenticated principal. An implementation must return the factory
+	 * it builds its requests with; an implementation that does not use one returns a
+	 * {@code new VerifiedPermissionsRequestFactory()}.
+	 * @return the factory used to build requests
+	 */
+	VerifiedPermissionsRequestFactory requestFactory();
 
 	/**
 	 * Answers one authorization question with {@code IsAuthorized}, or {@code IsAuthorizedWithToken} when the principal

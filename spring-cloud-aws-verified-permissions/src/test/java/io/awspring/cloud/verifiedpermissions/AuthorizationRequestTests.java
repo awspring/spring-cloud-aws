@@ -70,12 +70,19 @@ class AuthorizationRequestTests {
 	}
 
 	@Test
+	void builderPassesBlankActionThrough() {
+		AuthorizationRequest request = AuthorizationRequest.builder(ALICE, " ", EntityRef.of("Photo", "42")).build();
+
+		assertThat(request.action()).isEqualTo(" ");
+	}
+
+	@Test
 	void builderRejectsMissingRequiredValues() {
 		assertThatIllegalArgumentException()
 				.isThrownBy(() -> AuthorizationRequest.builder(null, "ViewPhoto", EntityRef.of("Photo", "42")).build())
 				.withMessageContaining("principal");
 		assertThatIllegalArgumentException()
-				.isThrownBy(() -> AuthorizationRequest.builder(ALICE, " ", EntityRef.of("Photo", "42")).build())
+				.isThrownBy(() -> AuthorizationRequest.builder(ALICE, null, EntityRef.of("Photo", "42")).build())
 				.withMessageContaining("action");
 		assertThatIllegalArgumentException()
 				.isThrownBy(() -> AuthorizationRequest.builder(ALICE, "ViewPhoto", null).build())

@@ -49,6 +49,26 @@ class AnnotatedEntityResolverTests {
 	}
 
 	@Test
+	void mapsArraysOfIdsLikeCollections() {
+		Entity entity = resolver.resolve(new Document("d1", new String[] { "f1", null, "f2" }, new long[] { 7L },
+				new String[] { "alice", "bob" }));
+
+		assertThat(entity.parents()).containsExactly(new EntityRef("Folder", "f1"), new EntityRef("Folder", "f2"),
+				new EntityRef("Team", "7"));
+		assertThat(entity.attributes()).containsEntry("editors",
+				List.of(new EntityRef("User", "alice"), new EntityRef("User", "bob")));
+	}
+
+	@Test
+	void readsAnnotatedFieldsThroughGettersSoLazyProxiesReturnLoadedValues() {
+		Entity entity = resolver.resolve(new LazyFolderProxy(new Folder("f1", "Reports", "team-1")));
+
+		assertThat(entity.ref()).isEqualTo(new EntityRef("Folder", "f1"));
+		assertThat(entity.attributes()).containsEntry("name", "Reports");
+		assertThat(entity.parents()).containsExactly(new EntityRef("Team", "team-1"));
+	}
+
+	@Test
 	void ignoresUnannotatedTypes() {
 		assertThat(resolver.resolve("plain string")).isNull();
 	}
@@ -57,6 +77,21 @@ class AnnotatedEntityResolverTests {
 	void rejectsNullId() {
 		assertThatThrownBy(() -> resolver.resolve(new Photo(null, "a", false, null, List.of(), "")))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("id");
+	}
+
+	@Test
+	void rejectsDuplicateEffectiveAttributeNamesOnTheSameClass() {
+		assertThatThrownBy(() -> resolver.resolve(new DuplicateAttributes("1", "alice", "bob")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate @AvpAttribute name 'owner'")
+				.hasMessageContaining("first").hasMessageContaining("owner");
+	}
+
+	@Test
+	void rejectsDuplicateEffectiveAttributeNamesAcrossInheritance() {
+		assertThatThrownBy(() -> resolver.resolve(new HiddenAttribute("1", "base", "child")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("duplicate @AvpAttribute name 'label'")
+				.hasMessageContaining(AttributeBase.class.getName())
+				.hasMessageContaining(HiddenAttribute.class.getName());
 	}
 
 	@AvpEntity("Photo")
@@ -77,6 +112,102 @@ class AnnotatedEntityResolverTests {
 		Album(Long id, List<String> members) {
 			this.id = id;
 			this.members = members;
+		}
+	}
+
+	@AvpEntity("Folder")
+	static class Folder {
+
+		@AvpEntityId
+		private final String id;
+
+		@AvpAttribute
+		private final String name;
+
+		@AvpParent("Team")
+		private final String teamId;
+
+		Folder(String id, String name, String teamId) {
+			this.id = id;
+			this.name = name;
+			this.teamId = teamId;
+		}
+
+		public String getId() {
+			return id;
+		}
+
+		public String getName() {
+			return name;
+		}
+
+		public String getTeamId() {
+			return teamId;
+		}
+	}
+
+	/**
+	 * Mimics a lazy-loading proxy, such as a JPA entity proxy: its own fields are empty and its getters delegate to the
+	 * loaded entity.
+	 */
+	static class LazyFolderProxy extends Folder {
+
+		private final Folder target;
+
+		LazyFolderProxy(Folder target) {
+			super(null, null, null);
+			this.target = target;
+		}
+
+		@Override
+		public String getId() {
+			return target.getId();
+		}
+
+		@Override
+		public String getName() {
+			return target.getName();
+		}
+
+		@Override
+		public String getTeamId() {
+			return target.getTeamId();
+		}
+	}
+
+	@AvpEntity("Duplicate")
+	record DuplicateAttributes(@AvpEntityId String id, @AvpAttribute("owner") String first,
+			@AvpAttribute String owner) {
+	}
+
+	@AvpEntity("Document")
+	record Document(@AvpEntityId String id, @AvpParent("Folder") String[] folders, @AvpParent("Team") long[] teams,
+			@AvpAttribute(entityType = "User") String[] editors) {
+	}
+
+	@AvpEntity("Inherited")
+	static class AttributeBase {
+
+		@AvpEntityId
+		private final String id;
+
+		@AvpAttribute
+		private final String label;
+
+		AttributeBase(String id, String label) {
+			this.id = id;
+			this.label = label;
+		}
+	}
+
+	static class HiddenAttribute extends AttributeBase {
+
+		@AvpAttribute
+		private final String label;
+
+		HiddenAttribute(String id, String baseLabel, String label) {
+			super(id, baseLabel);
+			this.label = label;
 		}
 	}
 }

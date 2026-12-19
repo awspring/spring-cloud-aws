@@ -15,7 +15,6 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
@@ -40,7 +39,9 @@ import java.lang.annotation.Target;
  * {@code resource}, {@code resourceId} and {@code context} are SpEL expressions evaluated like {@code @PreAuthorize}.
  * Set either {@code resource} or {@code resourceType} with {@code resourceId}. A denial throws
  * {@link org.springframework.security.authorization.AuthorizationDeniedException} carrying an
- * {@link io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult}.
+ * {@link io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult}, unless the method has a
+ * {@link org.springframework.security.authorization.method.HandleAuthorizationDenied} handler, as with
+ * {@code @PreAuthorize}.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -84,9 +85,4 @@ public @interface AvpPreAuthorize {
 	 * SpEL expression for the Cedar context; must evaluate to a {@link java.util.Map}.
 	 */
 	String context() default "";
-
-	/**
-	 * Principal mode for this call, or {@link TokenModeOverride#DEFAULT}.
-	 */
-	TokenModeOverride tokenMode() default TokenModeOverride.DEFAULT;
 }

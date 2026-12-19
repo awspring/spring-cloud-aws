@@ -15,7 +15,8 @@
  */
 
 /**
- * Spring Security integration for Amazon Verified Permissions.
+ * Experimental Spring Security integration for Amazon Verified Permissions. APIs and behavior may change before the
+ * integration is declared stable.
  */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.verifiedpermissions.security;

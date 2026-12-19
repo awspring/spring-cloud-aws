@@ -31,6 +31,9 @@ import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsCl
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedOutputItem;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedResponse;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenOutputItem;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenRequest;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenResponse;
 import software.amazon.awssdk.services.verifiedpermissions.model.Decision;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedResponse;
@@ -39,8 +42,6 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 import software.amazon.awssdk.services.verifiedpermissions.model.ThrottlingException;
 
 class VerifiedPermissionsTemplateTests {
-
-	private final VerifiedPermissionsRequestFactory factory = new VerifiedPermissionsRequestFactory();
 
 	private final PolicyStoreTarget target = new PolicyStoreTarget("ps", null);
 
@@ -55,7 +56,7 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
 
-		assertThat(new VerifiedPermissionsTemplate(client, factory).authorize(target, viewPhoto).allowed()).isTrue();
+		assertThat(new VerifiedPermissionsTemplate(client).authorize(target, viewPhoto).allowed()).isTrue();
 	}
 
 	@Test
@@ -64,9 +65,8 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorizedWithToken(any(IsAuthorizedWithTokenRequest.class)))
 				.thenReturn(IsAuthorizedWithTokenResponse.builder().decision(Decision.DENY).build());
 
-		AuthorizationOutcome outcome = new VerifiedPermissionsTemplate(client, factory).authorize(target,
-				AuthorizationRequest.of(PrincipalSource.identityToken("jwt"), "ViewPhoto",
-						new EntityRef("Photo", "1")));
+		AuthorizationOutcome outcome = new VerifiedPermissionsTemplate(client).authorize(target, AuthorizationRequest
+				.of(PrincipalSource.identityToken("jwt"), "ViewPhoto", new EntityRef("Photo", "1")));
 
 		assertThat(outcome.allowed()).isFalse();
 		ArgumentCaptor<IsAuthorizedWithTokenRequest> captor = ArgumentCaptor
@@ -81,7 +81,7 @@ class VerifiedPermissionsTemplateTests {
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenThrow(ThrottlingException.builder().message("slow down").build());
 
-		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client, factory).authorize(target, viewPhoto))
+		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client).authorize(target, viewPhoto))
 				.isInstanceOf(VerifiedPermissionsException.class).hasMessageContaining("IsAuthorized")
 				.hasCauseInstanceOf(ThrottlingException.class);
 	}
@@ -97,11 +97,70 @@ class VerifiedPermissionsTemplateTests {
 						.toList(),
 				List.of());
 
-		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client, factory).authorizeAll(target,
-				request);
+		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client).authorizeAll(target, request);
 
 		assertThat(outcomes).hasSize(31).allMatch(AuthorizationOutcome::allowed);
 		verify(client, times(2)).batchIsAuthorized(any(BatchIsAuthorizedRequest.class));
+	}
+
+	@Test
+	void sendsTheTokenWithEveryTokenBatch() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.batchIsAuthorizedWithToken(any(BatchIsAuthorizedWithTokenRequest.class))).thenAnswer(invocation -> {
+			BatchIsAuthorizedWithTokenRequest batch = invocation.getArgument(0);
+			return BatchIsAuthorizedWithTokenResponse.builder()
+					.results(batch.requests().stream().map(item -> BatchIsAuthorizedWithTokenOutputItem.builder()
+							.request(item).decision(Decision.ALLOW).build()).toList())
+					.build();
+		});
+		BatchAuthorizationRequest request = new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"),
+				IntStream.range(0, 31).mapToObj(
+						i -> BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", String.valueOf(i))))
+						.toList(),
+				List.of());
+
+		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client).authorizeAll(target, request);
+
+		assertThat(outcomes).hasSize(31).allMatch(AuthorizationOutcome::allowed);
+		ArgumentCaptor<BatchIsAuthorizedWithTokenRequest> captor = ArgumentCaptor
+				.forClass(BatchIsAuthorizedWithTokenRequest.class);
+		verify(client, times(2)).batchIsAuthorizedWithToken(captor.capture());
+		assertThat(captor.getAllValues()).extracting(BatchIsAuthorizedWithTokenRequest::accessToken)
+				.containsExactly("jwt", "jwt");
+	}
+
+	@Test
+	void wrapsBatchSdkErrorsWithThePolicyStoreAndBatch() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.batchIsAuthorized(any(BatchIsAuthorizedRequest.class)))
+				.thenAnswer(invocation -> allow(invocation.getArgument(0)))
+				.thenThrow(ThrottlingException.builder().message("slow down").build());
+		BatchAuthorizationRequest request = new BatchAuthorizationRequest(alice,
+				IntStream.range(0, 31).mapToObj(
+						i -> BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", String.valueOf(i))))
+						.toList(),
+				List.of());
+
+		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client).authorizeAll(target, request))
+				.isInstanceOf(VerifiedPermissionsException.class)
+				.hasMessage("Verified Permissions BatchIsAuthorized (batch 2 of 2) call for policy store ps failed")
+				.hasCauseInstanceOf(ThrottlingException.class);
+	}
+
+	@Test
+	void exposesTheRequestFactoryItUses() {
+		VerifiedPermissionsRequestFactory factory = new VerifiedPermissionsRequestFactory();
+
+		assertThat(new VerifiedPermissionsTemplate(mock(VerifiedPermissionsClient.class), factory).requestFactory())
+				.isSameAs(factory);
+	}
+
+	@Test
+	void rejectsMissingTarget() {
+		VerifiedPermissionsTemplate template = new VerifiedPermissionsTemplate(mock(VerifiedPermissionsClient.class));
+
+		assertThatThrownBy(() -> template.authorize(null, viewPhoto)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("target must not be null");
 	}
 
 	private static BatchIsAuthorizedResponse allow(BatchIsAuthorizedRequest request) {

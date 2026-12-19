@@ -11,8 +11,8 @@
 	<modelVersion>4.0.0</modelVersion>
 
 	<artifactId>spring-cloud-aws-starter-verified-permissions</artifactId>
-	<name>Spring Cloud AWS Verified Permissions Starter</name>
-	<description>Spring Cloud AWS Verified Permissions Starter</description>
+	<name>Spring Cloud AWS Verified Permissions Starter (Experimental)</name>
+	<description>Experimental Spring Cloud AWS Verified Permissions Starter</description>
 
 	<dependencies>
 		<dependency>

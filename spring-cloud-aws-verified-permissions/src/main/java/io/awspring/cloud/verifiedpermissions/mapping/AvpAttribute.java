@@ -39,8 +39,8 @@ public @interface AvpAttribute {
 
 	/**
 	 * When set, the value is an entity id of this type and is sent as an entity reference, for example
-	 * {@code @AvpAttribute(entityType = "User") String owner} becomes {@code owner: User::"alice"}. Collections become
-	 * sets of references.
+	 * {@code @AvpAttribute(entityType = "User") String owner} becomes {@code owner: User::"alice"}. Collections and
+	 * arrays become sets of references.
 	 */
 	String entityType() default "";
 }

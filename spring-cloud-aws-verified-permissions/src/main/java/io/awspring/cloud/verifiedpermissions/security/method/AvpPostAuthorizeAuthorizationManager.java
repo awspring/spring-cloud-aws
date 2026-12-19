@@ -15,13 +15,20 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
+import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
+import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
+import org.springframework.context.ApplicationContext;
+import org.springframework.core.ReactiveAdapterRegistry;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
+import org.springframework.security.authorization.method.HandleAuthorizationDenied;
+import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
 import org.springframework.security.authorization.method.MethodInvocationResult;
 import org.springframework.security.core.Authentication;
 import org.springframework.util.Assert;
@@ -29,17 +36,25 @@ import org.springframework.util.Assert;
 /**
  * {@link AuthorizationManager} for {@link AvpPostAuthorize} on blocking methods. A {@code null} resource is denied when
  * {@code denyNullResource} is {@code true}, the default, and abstains otherwise.
+ * <p>
+ * A denial is handled by the {@link HandleAuthorizationDenied} handler of the method, as for {@code @PostAuthorize}.
+ * Without one, it throws {@link org.springframework.security.authorization.AuthorizationDeniedException}.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
-public final class AvpPostAuthorizeAuthorizationManager implements AuthorizationManager<MethodInvocationResult> {
+public final class AvpPostAuthorizeAuthorizationManager
+		implements AuthorizationManager<MethodInvocationResult>, MethodAuthorizationDeniedHandler {
+
+	private static final ReactiveAdapterRegistry REACTIVE_ADAPTERS = ReactiveAdapterRegistry.getSharedInstance();
 
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
 	private final AvpExpressionEvaluator evaluator;
 
 	private final boolean denyNullResource;
+
+	private final AvpDeniedHandlers deniedHandlers = new AvpDeniedHandlers();
 
 	public AvpPostAuthorizeAuthorizationManager(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler) {
@@ -49,9 +64,20 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 	public AvpPostAuthorizeAuthorizationManager(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler, boolean denyNullResource) {
 		Assert.notNull(authorizer, "authorizer must not be null");
+		Assert.notNull(expressionHandler, "expressionHandler must not be null");
 		this.authorizer = authorizer;
 		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
 		this.denyNullResource = denyNullResource;
+	}
+
+	/**
+	 * Looks up {@link HandleAuthorizationDenied} handlers as beans of the given context, as Spring Security does for
+	 * {@code @PostAuthorize}. Without a context, a handler is created with its no-argument constructor.
+	 * @param context the application context
+	 */
+	public void setApplicationContext(ApplicationContext context) {
+		Assert.notNull(context, "context must not be null");
+		this.deniedHandlers.setApplicationContext(context);
 	}
 
 	/**
@@ -68,23 +94,46 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 	@Nullable
 	public AuthorizationResult authorize(Supplier<? extends @Nullable Authentication> authentication,
 			MethodInvocationResult result) {
-		AvpExpressionEvaluator.Attributes attributes = evaluator.attributes(result.getMethodInvocation(),
+		AvpExpressionEvaluator.Attributes attributes = evaluator.authorizationAttributes(result.getMethodInvocation(),
 				AvpPostAuthorize.class);
 		if (attributes == null) {
 			return null;
 		}
-		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication,
-				result.getMethodInvocation(), result.getResult(), true);
-		if (target.query() != null) {
-			return authorizer.get().authorize(authentication.get(), target.query(), result.getMethodInvocation(),
-					target.tokenMode());
+		rejectAsynchronousReturn(result);
+		AvpExpressionEvaluator.Evaluation evaluation = evaluator.evaluateAfter(attributes, authentication,
+				result.getMethodInvocation(), result.getResult());
+		if (evaluation instanceof AvpExpressionEvaluator.Resolved resolved) {
+			return authorizer.get().authorize(authentication.get(), resolved.query());
 		}
-		if (target.resource() == null) {
-			return denyNullResource ? io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult.denied(
-					target.action(), io.awspring.cloud.verifiedpermissions.EntityRef.of("Unknown", "null"),
-					"post-authorization resource is null") : null;
+		if (evaluation instanceof AvpExpressionEvaluator.NullResource nullResource) {
+			return denyNullResource
+					? AvpAuthorizationResult.denied(nullResource.action(), null, "post-authorization resource is null")
+					: null;
 		}
-		return authorizer.get().authorize(authentication.get(), target.action(), target.resource(), target.context(),
-				result.getMethodInvocation(), result.getResult(), target.tokenMode());
+		throw new IllegalStateException("Unsupported AVP evaluation " + evaluation);
+	}
+
+	@Override
+	@Nullable
+	public Object handleDeniedInvocation(MethodInvocation invocation, AuthorizationResult result) {
+		return deniedHandlers.handler(invocation).handleDeniedInvocation(invocation, result);
+	}
+
+	@Override
+	@Nullable
+	public Object handleDeniedInvocationResult(MethodInvocationResult invocationResult, AuthorizationResult result) {
+		return deniedHandlers.handler(invocationResult.getMethodInvocation())
+				.handleDeniedInvocationResult(invocationResult, result);
+	}
+
+	private static void rejectAsynchronousReturn(MethodInvocationResult result) {
+		Class<?> declaredType = result.getMethodInvocation().getMethod().getReturnType();
+		Object value = result.getResult();
+		if (CompletionStage.class.isAssignableFrom(declaredType) || REACTIVE_ADAPTERS.getAdapter(declaredType) != null
+				|| value != null && (value instanceof CompletionStage<?>
+						|| REACTIVE_ADAPTERS.getAdapter(value.getClass()) != null)) {
+			throw new IllegalStateException("@AvpPostAuthorize supports blocking return values only, got "
+					+ declaredType.getName() + " on " + result.getMethodInvocation().getMethod());
+		}
 	}
 }

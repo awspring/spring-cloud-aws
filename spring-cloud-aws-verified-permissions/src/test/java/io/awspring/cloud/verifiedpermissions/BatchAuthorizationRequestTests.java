@@ -66,6 +66,14 @@ class BatchAuthorizationRequestTests {
 	}
 
 	@Test
+	void itemBuilderPassesBlankActionThrough() {
+		BatchAuthorizationRequest.Item item = BatchAuthorizationRequest.Item.builder(" ", EntityRef.of("Photo", "42"))
+				.build();
+
+		assertThat(item.action()).isEqualTo(" ");
+	}
+
+	@Test
 	void batchBuilderRejectsMissingPrincipal() {
 		assertThatIllegalArgumentException().isThrownBy(() -> BatchAuthorizationRequest.builder(null).build())
 				.withMessageContaining("principal");
