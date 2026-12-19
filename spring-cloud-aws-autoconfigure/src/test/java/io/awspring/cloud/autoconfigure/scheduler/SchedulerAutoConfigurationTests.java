@@ -45,6 +45,8 @@ import software.amazon.awssdk.services.scheduler.SchedulerClient;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleResponse;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Tests for {@link SchedulerAutoConfiguration}.
@@ -82,8 +84,10 @@ class SchedulerAutoConfigurationTests {
 
 	@Test
 	void backsOffWithoutTheSchedulerSdk() {
-		this.contextRunner.withClassLoader(new FilteredClassLoader(SchedulerClient.class))
-				.run(context -> assertThat(context).doesNotHaveBean(SchedulerOperations.class));
+		this.contextRunner.withClassLoader(new FilteredClassLoader(SchedulerClient.class)).run(context -> {
+			assertThat(context).doesNotHaveBean(SchedulerClient.class);
+			assertThat(context).doesNotHaveBean(SchedulerOperations.class);
+		});
 	}
 
 	@Test
@@ -128,9 +132,56 @@ class SchedulerAutoConfigurationTests {
 	}
 
 	@Test
+	void blankRoleArnPropertyIsIgnored() {
+		this.contextRunner.withPropertyValues("spring.cloud.aws.scheduler.role-arn=").run(context -> {
+			assertThat(context).hasNotFailed();
+			assertThat(context).hasSingleBean(SchedulerTemplate.class);
+		});
+	}
+
+	@Test
+	void templateUsesTheJsonMapperBean() {
+		SchedulerClient client = stubbedSchedulerClient();
+		JsonMapper snakeCaseMapper = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+				.build();
+
+		this.contextRunner.withBean(SchedulerClient.class, () -> client)
+				.withBean(JsonMapper.class, () -> snakeCaseMapper)
+				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN).run(context -> {
+					context.getBean(SchedulerOperations.class).schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+							.target(QUEUE_ARN).payload(new Reminder(42)));
+
+					assertThat(capturedCreateRequest(client).target().input()).isEqualTo("{\"order_id\":42}");
+				});
+	}
+
+	@Test
 	void sqsAsyncClientBeanEnablesQueueArnResolution() {
 		this.contextRunner.withBean(SqsAsyncClient.class, () -> mock(SqsAsyncClient.class)).run(
 				context -> assertThat(context).getBean(QueueArnResolver.class).isInstanceOf(SqsQueueArnResolver.class));
+	}
+
+	@Test
+	void withoutTheSqsSdkThereIsNoQueueArnResolver() {
+		this.contextRunner.withClassLoader(new FilteredClassLoader(SqsAsyncClient.class)).run(context -> {
+			assertThat(context).hasNotFailed();
+			assertThat(context).hasSingleBean(SchedulerTemplate.class);
+			assertThat(context).doesNotHaveBean(QueueArnResolver.class);
+		});
+	}
+
+	@Test
+	void templateResolvesQueueNamesWithTheResolverBean() {
+		SchedulerClient client = stubbedSchedulerClient();
+
+		this.contextRunner.withBean(SchedulerClient.class, () -> client)
+				.withBean(QueueArnResolver.class, () -> queue -> "arn:aws:sqs:eu-west-1:123456789012:" + queue)
+				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN).run(context -> {
+					context.getBean(SchedulerOperations.class).schedule(
+							s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}"));
+
+					assertThat(capturedCreateRequest(client).target().arn()).isEqualTo(QUEUE_ARN);
+				});
 	}
 
 	@Test
@@ -205,6 +256,15 @@ class SchedulerAutoConfigurationTests {
 		when(client.createSchedule(any(CreateScheduleRequest.class))).thenReturn(CreateScheduleResponse.builder()
 				.scheduleArn("arn:aws:scheduler:eu-west-1:123456789012:schedule/orders/reminder").build());
 		return client;
+	}
+
+	private static CreateScheduleRequest capturedCreateRequest(SchedulerClient client) {
+		ArgumentCaptor<CreateScheduleRequest> request = ArgumentCaptor.forClass(CreateScheduleRequest.class);
+		verify(client).createSchedule(request.capture());
+		return request.getValue();
+	}
+
+	record Reminder(int orderId) {
 	}
 
 }
