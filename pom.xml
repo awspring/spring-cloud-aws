@@ -68,6 +68,7 @@
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-secrets-manager</module>
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-ses</module>
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-verified-permissions</module>
+		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-scheduler</module>
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-sesv2</module>
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-sns</module>
 		<module>spring-cloud-aws-starters/spring-cloud-aws-starter-integration-sns</module>
