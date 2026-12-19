@@ -105,6 +105,10 @@ A summary of these artifacts is provided below.
 | Provides integrations with SQS
 | io.awspring.cloud:spring-cloud-aws-starter-sqs
 
+| EventBridge Scheduler
+| Provides integrations with EventBridge Scheduler
+| io.awspring.cloud:spring-cloud-aws-starter-scheduler
+
 | IMDS
 | Automatically loads EC2 instance metadata when running within an EC2-based environment
 | io.awspring.cloud:spring-cloud-aws-starter-imds
@@ -153,6 +157,8 @@ include::ses.adoc[]
 include::sns.adoc[]
 
 include::sqs.adoc[]
+
+include::scheduler.adoc[]
 
 include::verified-permissions.adoc[]
 
