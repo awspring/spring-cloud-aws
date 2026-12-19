@@ -36,6 +36,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 import software.amazon.awssdk.services.scheduler.SchedulerClient;
 import software.amazon.awssdk.services.sqs.SqsAsyncClient;
 import tools.jackson.databind.json.JsonMapper;
@@ -76,8 +77,9 @@ public class SchedulerAutoConfiguration {
 			ObjectProvider<SchedulerTemplateObservation.Convention> observationConvention) {
 		SchedulerTemplate.Builder builder = SchedulerTemplate.builder().schedulerClient(schedulerClient)
 				.jsonMapper(jsonMapper.getIfAvailable(JsonMapper::new)).defaultGroupName(properties.getGroupName());
-		if (properties.getRoleArn() != null) {
-			builder.defaultRoleArn(properties.getRoleArn());
+		String roleArn = properties.getRoleArn();
+		if (StringUtils.hasText(roleArn)) {
+			builder.defaultRoleArn(roleArn);
 		}
 		queueArnResolver.ifAvailable(builder::queueArnResolver);
 		if (properties.isObservationEnabled()) {
