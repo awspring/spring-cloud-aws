@@ -71,7 +71,7 @@ A schedule name is unique within its group, so creating a second schedule with t
 ==== Targets
 
 `sqsTarget(String)` targets an SQS queue by ARN, URL or name.
-A URL or name is resolved to the queue ARN with the `SqsAsyncClient` bean, which `spring-cloud-aws-starter-sqs` provides; resolved ARNs are cached.
+A URL or name is resolved to the queue ARN with the `SqsAsyncClient` bean, which `spring-cloud-aws-starter-sqs` provides; resolved queues are cached.
 Without an `SqsAsyncClient` bean, SQS targets must be queue ARNs.
 `messageGroupId(String)` sets the message group ID for a FIFO queue.
 
@@ -156,6 +156,31 @@ Each observation has these key values:
 Without auto-configuration, pass the registry to `SchedulerTemplate.builder().observationRegistry(...)`.
 A `SchedulerTemplateObservation.Convention` bean replaces the default convention.
 Extend `SchedulerTemplateObservation.DefaultConvention` to add key values.
+
+Each observation covers one call to EventBridge Scheduler and is recorded as a client span with the remote service name `AWS EventBridge Scheduler`.
+
+==== Trace context propagation
+
+The SQS message of a schedule is sent later by EventBridge Scheduler, not by the application, so by default the SQS listener observation of each delivery starts a new trace.
+For a one-time schedule that targets an SQS queue, `propagateTraceContext()` passes the current trace context to the message as SQS message attributes, so an observed `@SqsListener` continues the trace:
+
+[source,java]
+----
+schedulerOperations.schedule(s -> s
+    .name("order-" + order.id() + "-reminder")
+    .at(order.createdAt().plus(Duration.ofDays(3)))
+    .sqsTarget("reminders")
+    .propagateTraceContext()
+    .payload(new Reminder(order.id())));
+----
+
+The delivery span is then a child of the span that created the schedule, so the trace covers the whole delay between scheduling and delivery.
+
+* It requires `spring.cloud.aws.scheduler.observation-enabled=true` and a tracer in the scheduling application, and `spring.cloud.aws.sqs.observation-enabled=true` in the receiving one.
+* It is only valid together with `at(...)` and `sqsTarget(...)`, and needs an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists. Recurring schedules never propagate, because every run would become a child of the same span.
+* Only the `traceparent`, `tracestate`, `b3` (single header) and `baggage` headers are propagated; B3 multi-header propagation (`X-B3-*` headers) is not.
+* The schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. The IAM permissions are the same as for the SQS templated target.
+* Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
 
 === Configuration
 
