@@ -51,6 +51,7 @@ import software.amazon.awssdk.services.scheduler.model.Target;
 import software.amazon.awssdk.services.scheduler.model.ThrottlingException;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleResponse;
+import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
 
 /**
  * Tests for {@link SchedulerTemplate}.
@@ -367,6 +368,44 @@ class SchedulerTemplateTests {
 		ArgumentCaptor<GetScheduleRequest> request = ArgumentCaptor.forClass(GetScheduleRequest.class);
 		verify(this.client).getSchedule(request.capture());
 		return request.getValue();
+	}
+
+	@Test
+	void sqsTargetByNameIsResolvedToTheQueueArn() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> "arn:aws:sqs:eu-west-1:123456789012:" + queue)
+				.build();
+
+		resolvingTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}"));
+
+		assertThat(capturedCreateRequest().target().arn()).isEqualTo(QUEUE_ARN);
+	}
+
+	@Test
+	void sqsTargetArnSkipsTheResolver() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+					throw new AssertionError("resolver must not be called for an ARN");
+				}).build();
+
+		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_ARN).payload("{}"));
+
+		assertThat(capturedCreateRequest().target().arn()).isEqualTo(QUEUE_ARN);
+	}
+
+	@Test
+	void resolverFailureIsWrapped() {
+		QueueDoesNotExistException missing = QueueDoesNotExistException.builder().message("missing").build();
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+					throw missing;
+				}).build();
+
+		assertThatThrownBy(() -> resolvingTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("missing").payload("{}")))
+				.isInstanceOf(SchedulerOperationException.class).cause().isSameAs(missing);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 
 	private CreateScheduleRequest capturedCreateRequest() {
