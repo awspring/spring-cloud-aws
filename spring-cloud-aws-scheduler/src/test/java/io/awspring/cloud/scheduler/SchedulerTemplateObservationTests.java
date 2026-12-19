@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.scheduler;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -23,6 +24,8 @@ import static org.mockito.Mockito.when;
 import io.micrometer.common.KeyValues;
 import io.micrometer.observation.tck.TestObservationRegistry;
 import io.micrometer.observation.tck.TestObservationRegistryAssert;
+import io.micrometer.observation.transport.Kind;
+import io.micrometer.observation.transport.SenderContext;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.scheduler.SchedulerClient;
@@ -68,6 +71,17 @@ class SchedulerTemplateObservationTests {
 				.hasLowCardinalityKeyValue("aws.scheduler.operation", "schedule")
 				.hasLowCardinalityKeyValue("aws.scheduler.group_name", "orders")
 				.hasHighCardinalityKeyValue("aws.scheduler.schedule_name", "reminder");
+	}
+
+	@Test
+	void observationIsAClientSpanToEventBridgeScheduler() {
+		this.template.cancel("reminder");
+
+		TestObservationRegistryAssert.then(this.registry).hasSingleObservationThat()
+				.isInstanceOfSatisfying(SenderContext.class, context -> {
+					assertThat(context.getKind()).isEqualTo(Kind.CLIENT);
+					assertThat(context.getRemoteServiceName()).isEqualTo("AWS EventBridge Scheduler");
+				});
 	}
 
 	@Test
