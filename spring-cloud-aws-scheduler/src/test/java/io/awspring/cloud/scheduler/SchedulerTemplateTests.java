@@ -96,7 +96,7 @@ class SchedulerTemplateTests {
 		assertThat(request.target().input()).isEqualTo("hello");
 		assertThat(request.target().sqsParameters()).isNull();
 		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-05T09:00:00)",
-				ZoneId.of("UTC"), QUEUE_ARN, "hello", ScheduleState.ENABLED));
+				ZoneId.of("UTC"), QUEUE_ARN, "hello", ScheduleState.ENABLED, null));
 	}
 
 	@Test
@@ -180,6 +180,7 @@ class SchedulerTemplateTests {
 		assertThat(request.target().roleArn()).isEqualTo(ordersRoleArn);
 		assertThat(request.description()).isEqualTo("Reminder for order 42");
 		assertThat(schedule.groupName()).isEqualTo("orders");
+		assertThat(schedule.description()).isEqualTo("Reminder for order 42");
 	}
 
 	@Test
@@ -265,7 +266,7 @@ class SchedulerTemplateTests {
 		assertThat(request.target().input()).isEqualTo("{}");
 		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("orders");
 		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-06T09:00:00)",
-				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED));
+				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED, "Moved"));
 	}
 
 	@Test
@@ -317,27 +318,27 @@ class SchedulerTemplateTests {
 	void findMapsTheSchedule() {
 		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
 				.name("nightly").groupName("orders").arn(SCHEDULE_ARN).scheduleExpression("cron(0 2 * * ? *)")
-				.scheduleExpressionTimezone("Europe/Vienna")
+				.scheduleExpressionTimezone("Europe/Vienna").description("Nightly cleanup")
 				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.DISABLED)
 				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).input("{}").build()).build());
 
 		assertThat(this.template.find("orders", "nightly"))
 				.contains(new Schedule("nightly", "orders", SCHEDULE_ARN, "cron(0 2 * * ? *)",
-						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED));
+						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED, "Nightly cleanup"));
 		GetScheduleRequest request = capturedGetRequest();
 		assertThat(request.groupName()).isEqualTo("orders");
 		assertThat(request.name()).isEqualTo("nightly");
 	}
 
 	@Test
-	void findInTheDefaultGroupMapsMissingTimezoneAndInputToNull() {
+	void findInTheDefaultGroupMapsMissingOptionalFieldsToNull() {
 		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
 				.name("daily").groupName("default").arn(SCHEDULE_ARN).scheduleExpression("rate(1 day)")
 				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
 				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).build()).build());
 
 		assertThat(this.template.find("daily")).contains(new Schedule("daily", "default", SCHEDULE_ARN,
-				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED));
+				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED, null));
 		assertThat(capturedGetRequest().groupName()).isEqualTo("default");
 	}
 

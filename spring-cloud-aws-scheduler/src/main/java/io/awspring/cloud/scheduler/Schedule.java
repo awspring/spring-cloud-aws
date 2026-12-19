@@ -31,9 +31,10 @@ import org.jspecify.annotations.Nullable;
  * @param input the input passed to the target; {@code null} only for schedules created without input outside
  * {@link SchedulerOperations}
  * @param state whether the schedule invokes its target
+ * @param description the schedule's description, or {@code null} if none was set
  * @author Dominik Kovács
  * @since 4.3.0
  */
 public record Schedule(String name, String groupName, String arn, String expression, @Nullable ZoneId timezone,
-		String targetArn, @Nullable String input, ScheduleState state) {
+		String targetArn, @Nullable String input, ScheduleState state, @Nullable String description) {
 }

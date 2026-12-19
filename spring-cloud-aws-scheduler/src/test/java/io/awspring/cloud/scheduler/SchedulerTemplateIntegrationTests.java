@@ -107,7 +107,7 @@ class SchedulerTemplateIntegrationTests {
 		String queueArn = queueArn(createQueue("nightly", Map.of()));
 
 		Schedule created = template.schedule(s -> s.name("nightly-cleanup").groupName("orders").cron("0 2 * * ? *")
-				.timezone(ZoneId.of("Europe/Vienna")).target(queueArn).payload("{}"));
+				.timezone(ZoneId.of("Europe/Vienna")).description("Nightly cleanup").target(queueArn).payload("{}"));
 
 		assertThat(template.find("orders", "nightly-cleanup")).hasValueSatisfying(found -> {
 			assertThat(found.arn()).isEqualTo(created.arn());
@@ -116,6 +116,7 @@ class SchedulerTemplateIntegrationTests {
 			assertThat(found.targetArn()).isEqualTo(queueArn);
 			assertThat(found.input()).isEqualTo("{}");
 			assertThat(found.state()).isEqualTo(ScheduleState.ENABLED);
+			assertThat(found.description()).isEqualTo("Nightly cleanup");
 		});
 
 		template.reschedule(s -> s.name("nightly-cleanup").groupName("orders").rate(Duration.ofHours(2))
