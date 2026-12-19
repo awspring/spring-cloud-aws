@@ -17,7 +17,6 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
 import io.awspring.cloud.autoconfigure.AwsClientProperties;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
-import java.time.Duration;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.Errors;
@@ -36,7 +35,8 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	public static final String PREFIX = "spring.cloud.aws.verified-permissions";
 
 	/**
-	 * Policy store id or alias. Required unless the application declares its own PolicyStoreResolver bean.
+	 * Policy store id or alias. Required by the default authorizer unless the application declares its own
+	 * VerifiedPermissionsAuthorizer bean.
 	 */
 	@Nullable
 	private String policyStoreId;
@@ -52,9 +52,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	/** Prefix removed from authorities mapped to groups. */
 	private String rolePrefix = "ROLE_";
 	private final MethodSecurity methodSecurity = new MethodSecurity();
-	private final EntityLoading entityLoading = new EntityLoading();
-	private final RequestDeduplication requestDeduplication = new RequestDeduplication();
-	private final Cache cache = new Cache();
 
 	@Nullable
 	public String getPolicyStoreId() {
@@ -110,18 +107,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		return methodSecurity;
 	}
 
-	public EntityLoading getEntityLoading() {
-		return entityLoading;
-	}
-
-	public RequestDeduplication getRequestDeduplication() {
-		return requestDeduplication;
-	}
-
-	public Cache getCache() {
-		return cache;
-	}
-
 	@Override
 	public boolean supports(Class<?> clazz) {
 		return VerifiedPermissionsProperties.class.isAssignableFrom(clazz);
@@ -135,21 +120,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		}
 		if (properties.getRolePrefix() == null) {
 			errors.rejectValue("rolePrefix", "required", "Role prefix must not be null");
-		}
-		if (properties.getEntityLoading().getMaxDepth() < 0) {
-			errors.rejectValue("entityLoading.maxDepth", "positiveOrZero",
-					"Entity loading max depth must not be negative");
-		}
-		Cache cache = properties.getCache();
-		if (cache.getTtl() == null || cache.getTtl().isZero() || cache.getTtl().isNegative()) {
-			errors.rejectValue("cache.ttl", "positive", "Cache TTL must be positive");
-		}
-		if (cache.getMaxSize() <= 0) {
-			errors.rejectValue("cache.maxSize", "positive", "Cache max size must be positive");
-		}
-		if (cache.getTokenExpirySkew() == null || cache.getTokenExpirySkew().isNegative()) {
-			errors.rejectValue("cache.tokenExpirySkew", "positiveOrZero",
-					"Cache token expiry skew must not be negative");
 		}
 	}
 
@@ -173,79 +143,6 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 
 		public void setDenyNullPostResource(boolean denyNullPostResource) {
 			this.denyNullPostResource = denyNullPostResource;
-		}
-	}
-
-	public static class EntityLoading {
-		/**
-		 * Default related-entity traversal depth; must not be negative. The maxDepth annotation attribute and
-		 * AuthorizationQuery.withMaxDepth override it per call.
-		 */
-		private int maxDepth = 2;
-
-		public int getMaxDepth() {
-			return maxDepth;
-		}
-
-		public void setMaxDepth(int maxDepth) {
-			this.maxDepth = maxDepth;
-		}
-
-	}
-
-	public static class RequestDeduplication {
-		/** Whether request-local entity and decision deduplication is enabled. */
-		private boolean enabled = true;
-
-		public boolean isEnabled() {
-			return enabled;
-		}
-
-		public void setEnabled(boolean enabled) {
-			this.enabled = enabled;
-		}
-	}
-
-	public static class Cache {
-		/** Whether cross-request decision caching is enabled. */
-		private boolean enabled;
-		/** Maximum decision lifetime; must be positive. */
-		private Duration ttl = Duration.ofSeconds(10);
-		/** Maximum number of cached decisions; must be positive. */
-		private long maxSize = 10000;
-		/** Safety margin subtracted from trusted token expiry; must not be negative. */
-		private Duration tokenExpirySkew = Duration.ofSeconds(5);
-
-		public boolean isEnabled() {
-			return enabled;
-		}
-
-		public void setEnabled(boolean enabled) {
-			this.enabled = enabled;
-		}
-
-		public Duration getTtl() {
-			return ttl;
-		}
-
-		public void setTtl(Duration ttl) {
-			this.ttl = ttl;
-		}
-
-		public long getMaxSize() {
-			return maxSize;
-		}
-
-		public void setMaxSize(long maxSize) {
-			this.maxSize = maxSize;
-		}
-
-		public Duration getTokenExpirySkew() {
-			return tokenExpirySkew;
-		}
-
-		public void setTokenExpirySkew(Duration tokenExpirySkew) {
-			this.tokenExpirySkew = tokenExpirySkew;
 		}
 	}
 }

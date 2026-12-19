@@ -15,6 +15,8 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
+import io.awspring.cloud.verifiedpermissions.EntityRef;
+import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import java.util.function.Supplier;
 import org.aopalliance.intercept.MethodInvocation;
@@ -28,7 +30,7 @@ import org.springframework.util.Assert;
 
 /**
  * {@link AuthorizationManager} for {@link AvpPreAuthorize} on blocking methods. Abstains (returns {@code null}) for
- * methods without the annotation.
+ * methods without the annotation, and denies the call when the resource expression evaluates to {@code null}.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -69,15 +71,14 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 		if (attributes == null) {
 			return null;
 		}
-		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication, invocation, null, false);
-		if (target.query() != null) {
-			return authorizer.get().authorize(authentication.get(), target.query(), invocation, target.tokenMode());
+		AvpExpressionEvaluator.Evaluation evaluation = evaluator.evaluateBefore(attributes, authentication, invocation);
+		if (evaluation instanceof AvpExpressionEvaluator.Resolved resolved) {
+			return authorizer.get().authorize(authentication.get(), resolved.query());
 		}
-		if (target.resource() == null) {
-			throw new IllegalArgumentException(
-					"@AvpPreAuthorize resource on " + invocation.getMethod() + " evaluated to null");
+		if (evaluation instanceof AvpExpressionEvaluator.NullResource nullResource) {
+			return AvpAuthorizationResult.denied(nullResource.action(), EntityRef.of("Unknown", "null"),
+					nullResource.source() + " evaluated to null");
 		}
-		return authorizer.get().authorize(authentication.get(),
-				evaluator.query(attributes, target, target.resource(), null), invocation, target.tokenMode());
+		throw new IllegalStateException("Unsupported AVP evaluation " + evaluation);
 	}
 }

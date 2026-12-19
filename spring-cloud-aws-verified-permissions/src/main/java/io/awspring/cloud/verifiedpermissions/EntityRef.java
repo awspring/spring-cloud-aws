@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.verifiedpermissions;
 
+import java.io.Serializable;
 import org.springframework.util.Assert;
 
 /**
@@ -22,13 +23,15 @@ import org.springframework.util.Assert;
  * <p>
  * The {@code type} is usually written without a namespace ({@code Photo}). The configured namespace is then added when
  * the request is sent. A type that already contains {@code ::} ({@code PhotoFlash::Photo}) is sent unchanged.
+ * <p>
+ * It is {@link Serializable} because Spring Security authorization results, which carry the resource, are.
  *
  * @param type the entity type
  * @param id the entity id
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record EntityRef(String type, String id) {
+public record EntityRef(String type, String id) implements Serializable {
 
 	public EntityRef {
 		Assert.notNull(type, "type must not be null");

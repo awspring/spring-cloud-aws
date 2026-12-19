@@ -28,8 +28,8 @@ import org.springframework.util.Assert;
  * Several authorization questions for one principal.
  *
  * @param principal principal shared by all items
- * @param items authorization questions with item-local entity graphs; the AWS batch API evaluates a request against the
- * union of these graphs, so callers must supply the same graph for every item when decisions must be independent
+ * @param items authorization questions, each with its own entities; the AWS batch API evaluates every item of a call
+ * against the entities of all items in that call
  * @param sharedEntities entities needed by every item
  * @author Matej Nedic
  * @since 4.3.0

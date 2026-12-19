@@ -34,49 +34,78 @@ public class VerifiedPermissionsTemplate implements VerifiedPermissionsOperation
 
 	private final VerifiedPermissionsClient client;
 
-	private final VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
+	private final VerifiedPermissionsRequestFactory requestFactory;
 
 	public VerifiedPermissionsTemplate(VerifiedPermissionsClient client) {
+		this(client, new VerifiedPermissionsRequestFactory());
+	}
+
+	/**
+	 * @param client the Verified Permissions client
+	 * @param requestFactory the factory that builds every request; {@link #requestFactory()} returns it so that the
+	 *     authorizer uses the same conversion for principal checks
+	 */
+	public VerifiedPermissionsTemplate(VerifiedPermissionsClient client,
+			VerifiedPermissionsRequestFactory requestFactory) {
 		Assert.notNull(client, "client must not be null");
+		Assert.notNull(requestFactory, "requestFactory must not be null");
 		this.client = client;
+		this.requestFactory = requestFactory;
+	}
+
+	@Override
+	public VerifiedPermissionsRequestFactory requestFactory() {
+		return this.requestFactory;
 	}
 
 	@Override
 	public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+		Assert.notNull(target, "target must not be null");
 		Assert.notNull(request, "request must not be null");
 		if (request.principal() instanceof PrincipalSource.EntityPrincipal) {
-			return call("IsAuthorized",
+			return call("IsAuthorized", target,
 					() -> requestFactory.outcome(client.isAuthorized(requestFactory.isAuthorized(target, request))));
 		}
-		return call("IsAuthorizedWithToken", () -> requestFactory
+		return call("IsAuthorizedWithToken", target, () -> requestFactory
 				.outcome(client.isAuthorizedWithToken(requestFactory.isAuthorizedWithToken(target, request))));
 	}
 
 	@Override
 	public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target, BatchAuthorizationRequest request) {
+		Assert.notNull(target, "target must not be null");
 		Assert.notNull(request, "request must not be null");
 		List<AuthorizationOutcome> outcomes = new ArrayList<>(request.items().size());
 		if (request.principal() instanceof PrincipalSource.EntityPrincipal) {
-			for (BatchIsAuthorizedRequest batch : requestFactory.batchIsAuthorized(target, request)) {
-				outcomes.addAll(call("BatchIsAuthorized",
+			List<BatchIsAuthorizedRequest> batches = requestFactory.batchIsAuthorized(target, request);
+			for (int i = 0; i < batches.size(); i++) {
+				BatchIsAuthorizedRequest batch = batches.get(i);
+				outcomes.addAll(call(chunk("BatchIsAuthorized", i, batches.size()), target,
 						() -> requestFactory.outcomes(batch, client.batchIsAuthorized(batch))));
 			}
 		}
 		else {
-			for (BatchIsAuthorizedWithTokenRequest batch : requestFactory.batchIsAuthorizedWithToken(target, request)) {
-				outcomes.addAll(call("BatchIsAuthorizedWithToken",
+			List<BatchIsAuthorizedWithTokenRequest> batches = requestFactory.batchIsAuthorizedWithToken(target,
+					request);
+			for (int i = 0; i < batches.size(); i++) {
+				BatchIsAuthorizedWithTokenRequest batch = batches.get(i);
+				outcomes.addAll(call(chunk("BatchIsAuthorizedWithToken", i, batches.size()), target,
 						() -> requestFactory.outcomes(batch, client.batchIsAuthorizedWithToken(batch))));
 			}
 		}
 		return outcomes;
 	}
 
-	private static <T> T call(String operation, Supplier<T> call) {
+	private static String chunk(String operation, int index, int count) {
+		return count == 1 ? operation : operation + " (batch " + (index + 1) + " of " + count + ")";
+	}
+
+	private static <T> T call(String operation, PolicyStoreTarget target, Supplier<T> call) {
 		try {
 			return call.get();
 		}
 		catch (SdkException e) {
-			throw new VerifiedPermissionsException("Verified Permissions " + operation + " call failed", e);
+			throw new VerifiedPermissionsException("Verified Permissions " + operation + " call for policy store "
+					+ target.policyStoreId() + " failed", e);
 		}
 	}
 }

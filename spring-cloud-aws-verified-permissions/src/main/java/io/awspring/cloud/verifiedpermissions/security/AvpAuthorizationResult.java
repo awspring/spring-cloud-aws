@@ -48,27 +48,30 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	@Nullable
 	private final String reason;
 
+	private final boolean unauthenticated;
+
 	AvpAuthorizationResult(boolean granted, String action, EntityRef resource, List<String> determiningPolicies,
-			List<String> errors, @Nullable String reason) {
+			List<String> errors, @Nullable String reason, boolean unauthenticated) {
 		super(granted);
 		this.action = action;
 		this.resource = resource;
 		this.determiningPolicies = List.copyOf(determiningPolicies);
 		this.errors = List.copyOf(errors);
 		this.reason = reason;
+		this.unauthenticated = unauthenticated;
 	}
 
 	public static AvpAuthorizationResult of(String action, EntityRef resource, AuthorizationOutcome outcome) {
 		return new AvpAuthorizationResult(outcome.allowed(), action, resource, outcome.determiningPolicies(),
-				outcome.errors(), null);
+				outcome.errors(), null, false);
 	}
 
 	public static AvpAuthorizationResult unauthenticated(String action, EntityRef resource) {
-		return denied(action, resource, UNAUTHENTICATED_REASON);
+		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), UNAUTHENTICATED_REASON, true);
 	}
 
 	public static AvpAuthorizationResult denied(String action, EntityRef resource, String reason) {
-		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), reason);
+		return new AvpAuthorizationResult(false, action, resource, List.of(), List.of(), reason, false);
 	}
 
 	public String getAction() {
@@ -106,7 +109,7 @@ public class AvpAuthorizationResult extends AuthorizationDecision {
 	 * @return {@code true} when no authenticated principal was available
 	 */
 	public boolean isUnauthenticated() {
-		return UNAUTHENTICATED_REASON.equals(this.reason);
+		return unauthenticated;
 	}
 
 	@Override

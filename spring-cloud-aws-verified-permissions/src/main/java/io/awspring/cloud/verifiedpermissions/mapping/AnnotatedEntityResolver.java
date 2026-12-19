@@ -30,6 +30,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.util.CollectionUtils;
+import org.springframework.util.ObjectUtils;
 import org.springframework.util.ReflectionUtils;
 import org.springframework.util.StringUtils;
 
@@ -66,12 +68,8 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		Set<EntityRef> parents = new LinkedHashSet<>();
 		for (ParentField parent : metadata.parents()) {
 			Object value = read(parent.field(), domainObject);
-			if (value instanceof Collection<?> ids) {
-				ids.stream().filter(Objects::nonNull)
-						.forEach(element -> parents.add(EntityRef.of(parent.type(), element)));
-			}
-			else if (value != null) {
-				parents.add(EntityRef.of(parent.type(), value));
+			if (value != null) {
+				ids(value).forEach(parentId -> parents.add(EntityRef.of(parent.type(), parentId)));
 			}
 		}
 		return new Entity(EntityRef.of(metadata.type(), id), attributes, parents);
@@ -82,10 +80,19 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		if (value == null) {
 			return null;
 		}
-		if (value instanceof Collection<?> ids) {
-			return ids.stream().filter(Objects::nonNull).map(id -> EntityRef.of(type, id)).toList();
+		if (value instanceof Collection<?> || ObjectUtils.isArray(value)) {
+			return ids(value).stream().map(id -> EntityRef.of(type, id)).toList();
 		}
 		return EntityRef.of(type, value);
+	}
+
+	/**
+	 * Returns the non-null elements of a collection or array of ids, or the value itself when it is a single id.
+	 */
+	private static List<?> ids(Object value) {
+		Collection<?> ids = value instanceof Collection<?> collection ? collection
+				: ObjectUtils.isArray(value) ? CollectionUtils.arrayToList(value) : List.of(value);
+		return ids.stream().filter(Objects::nonNull).toList();
 	}
 
 	@Nullable

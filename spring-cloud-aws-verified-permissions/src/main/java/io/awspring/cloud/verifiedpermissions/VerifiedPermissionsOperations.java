@@ -25,16 +25,21 @@ import java.util.List;
  * Security authorizer instead.
  * <p>
  * This integration is experimental. Its APIs and behavior may change before it is declared stable.
- * <p>
- * Implementations used with the Spring Security authorizer must preserve the request semantics defined by
- * {@link VerifiedPermissionsRequestFactory}. The authorizer derives request-deduplication and decision-cache keys from
- * that conversion. An implementation with different request semantics must be used with request deduplication disabled
- * and a no-op decision cache. Implementations must not re-enter the authorizer while an operation is in progress.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public interface VerifiedPermissionsOperations {
+
+	/**
+	 * Returns the request factory this implementation uses to build Verified Permissions requests.
+	 * {@code VerifiedPermissionsAuthorizer} uses it to compare entity identifiers with the requests that are actually
+	 * sent. An implementation that builds requests with a custom factory returns that factory.
+	 * @return the factory used to build requests
+	 */
+	default VerifiedPermissionsRequestFactory requestFactory() {
+		return new VerifiedPermissionsRequestFactory();
+	}
 
 	/**
 	 * Answers one authorization question with {@code IsAuthorized}, or {@code IsAuthorizedWithToken} when the principal

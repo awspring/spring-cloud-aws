@@ -17,21 +17,12 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
-import io.awspring.cloud.verifiedpermissions.security.AuthorizationCall;
-import io.awspring.cloud.verifiedpermissions.security.ContextProvider;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
-import io.awspring.cloud.verifiedpermissions.security.PolicyStoreResolver;
-import io.awspring.cloud.verifiedpermissions.security.PrincipalEntityContributor;
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import java.util.Arrays;
 import java.util.List;
-import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
@@ -96,61 +87,19 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 	@Bean(name = "avp")
 	@ConditionalOnMissingBean
 	VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
-			ObjectProvider<EntityResolver> entityResolvers, ObjectProvider<EntityLoader> entityLoaders,
-			EntityGraphResolver graphResolver, ObjectProvider<PrincipalEntityContributor> principalContributors,
-			ObjectProvider<ContextProvider> contextProviders, PolicyStoreResolver policyStoreResolver,
-			TokenModeResolver tokenModeResolver, DecisionCache decisionCache,
+			ObjectProvider<EntityResolver> entityResolvers,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 			VerifiedPermissionsProperties properties) {
-		if (policyStoreResolver instanceof PropertiesPolicyStoreResolver resolver) {
-			resolver.validate();
+		String policyStoreId = properties.getPolicyStoreId();
+		if (policyStoreId == null) {
+			throw new InvalidConfigurationPropertyValueException(
+					VerifiedPermissionsProperties.PREFIX + ".policy-store-id", null,
+					"A policy store id must be provided, or a VerifiedPermissionsAuthorizer bean declared");
 		}
-		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, principalResolver,
-				entityResolvers.orderedStream().toList(), entityLoaders.orderedStream().toList(), graphResolver,
-				principalContributors.orderedStream().toList(), contextProviders.orderedStream().toList(),
-				policyStoreResolver, tokenModeResolver, decisionCache, properties.getCache().getTtl(),
-				properties.getCache().getTokenExpirySkew(), properties.getRequestDeduplication().isEnabled());
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations,
+				new PolicyStoreTarget(policyStoreId, properties.getNamespace()), properties.getTokenMode(),
+				principalResolver, entityResolvers.orderedStream().toList());
 		securityContextHolderStrategy.ifAvailable(authorizer::setSecurityContextHolderStrategy);
 		return authorizer;
-	}
-
-	@Bean
-	@ConditionalOnMissingBean
-	PolicyStoreResolver verifiedPermissionsPolicyStoreResolver(VerifiedPermissionsProperties properties) {
-		return new PropertiesPolicyStoreResolver(properties.getPolicyStoreId(), properties.getNamespace());
-	}
-
-	@Bean
-	@ConditionalOnMissingBean
-	TokenModeResolver verifiedPermissionsTokenModeResolver(VerifiedPermissionsProperties properties) {
-		return call -> properties.getTokenMode();
-	}
-
-	private static final class PropertiesPolicyStoreResolver implements PolicyStoreResolver {
-
-		@Nullable
-		private final String policyStoreId;
-
-		@Nullable
-		private final String namespace;
-
-		private PropertiesPolicyStoreResolver(@Nullable String policyStoreId, @Nullable String namespace) {
-			this.policyStoreId = policyStoreId;
-			this.namespace = namespace;
-		}
-
-		private void validate() {
-			if (this.policyStoreId == null) {
-				throw new InvalidConfigurationPropertyValueException(
-						VerifiedPermissionsProperties.PREFIX + ".policy-store-id", null,
-						"A policy store id must be provided, or a PolicyStoreResolver bean declared");
-			}
-		}
-
-		@Override
-		public PolicyStoreTarget resolve(AuthorizationCall call) {
-			validate();
-			return new PolicyStoreTarget(this.policyStoreId, this.namespace);
-		}
 	}
 }

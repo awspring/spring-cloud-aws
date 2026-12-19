@@ -23,31 +23,18 @@ import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCacheKey;
-import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
-import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
+import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.function.Function;
-import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
 import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
@@ -55,9 +42,21 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.util.Assert;
+import software.amazon.awssdk.services.verifiedpermissions.model.EntityIdentifier;
+import software.amazon.awssdk.services.verifiedpermissions.model.EntityItem;
 
 /**
  * Blocking Spring Security authorization facade for Amazon Verified Permissions.
+ * <p>
+ * The principal always comes from the Spring Security {@link Authentication}, through the {@link PrincipalResolver}; a
+ * query cannot override it. Each {@link AuthorizationQuery} becomes one Verified Permissions request, and several
+ * queries become one batch call, which the request factory splits into chunks of
+ * {@value VerifiedPermissionsRequestFactory#MAX_BATCH_SIZE} items. Resources and additional entities are sent as given.
+ * <p>
+ * In {@link TokenMode#ENTITY entity mode}, a resource or additional entity must not have the wire identifier of the
+ * authenticated principal, one of its related entities, or one of their direct parents (groups), so request data cannot
+ * redefine the caller. Such a request fails with an {@link IllegalArgumentException}; pass the resource as an
+ * {@link EntityRef} instead. Callers that are not authenticated are denied without calling Verified Permissions.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -67,57 +66,55 @@ public class VerifiedPermissionsAuthorizer {
 	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
 
 	private final VerifiedPermissionsOperations operations;
-	private final RequestAssembler assembler;
-	private final PolicyStoreResolver policyStoreResolver;
-	private final TokenModeResolver tokenModeResolver;
-	private final DecisionCache decisionCache;
-	private final RequestAuthorizationStateStore requestStateStore = new RequestAuthorizationStateStore();
-	private final DecisionOwnership decisionOwnership = new DecisionOwnership();
-	private final Duration cacheTtl;
-	private final Duration tokenExpirySkew;
-	private final boolean requestDeduplicationEnabled;
+
+	private final VerifiedPermissionsRequestFactory requestFactory;
+
+	private final PolicyStoreTarget target;
+
+	private final TokenMode tokenMode;
+
+	private final PrincipalResolver principalResolver;
+
+	private final List<EntityResolver> entityResolvers;
+
 	private SecurityContextHolderStrategy securityContextHolderStrategy = SecurityContextHolder
 			.getContextHolderStrategy();
 
-	public VerifiedPermissionsAuthorizer(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
-			List<EntityResolver> entityResolvers) {
-		this(operations, principalResolver, entityResolvers, List.of(), new DefaultEntityGraphResolver(List.of(), 2),
-				List.of(), List.of(), call -> new PolicyStoreTarget("default", null), call -> TokenMode.ENTITY,
-				new NoOpDecisionCache(), Duration.ofSeconds(10), Duration.ofSeconds(5), true);
+	/**
+	 * Creates an authorizer in {@link TokenMode#ENTITY entity mode} with the {@link DefaultPrincipalResolver} and the
+	 * {@link AnnotatedEntityResolver}.
+	 * @param operations the operations that send the requests
+	 * @param target the policy store and namespace of every request
+	 */
+	public VerifiedPermissionsAuthorizer(VerifiedPermissionsOperations operations, PolicyStoreTarget target) {
+		this(operations, target, TokenMode.ENTITY, new DefaultPrincipalResolver(),
+				List.of(new AnnotatedEntityResolver()));
 	}
 
-	public VerifiedPermissionsAuthorizer(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
-			List<EntityResolver> entityResolvers, List<EntityLoader> entityLoaders, EntityGraphResolver graphResolver,
-			List<PrincipalEntityContributor> principalContributors, List<ContextProvider> contextProviders,
-			PolicyStoreResolver policyStoreResolver, TokenModeResolver tokenModeResolver, DecisionCache decisionCache,
-			Duration cacheTtl, Duration tokenExpirySkew, boolean requestDeduplicationEnabled) {
+	/**
+	 * @param operations the operations that send the requests; their
+	 *     {@link VerifiedPermissionsOperations#requestFactory() request factory} is used to compare entity identifiers
+	 * @param target the policy store and namespace of every request
+	 * @param tokenMode how the principal is sent
+	 * @param principalResolver turns the authentication into the principal
+	 * @param entityResolvers map resources that are neither an {@link EntityRef} nor an {@link Entity}, tried in order
+	 */
+	public VerifiedPermissionsAuthorizer(VerifiedPermissionsOperations operations, PolicyStoreTarget target,
+			TokenMode tokenMode, PrincipalResolver principalResolver, List<EntityResolver> entityResolvers) {
 		Assert.notNull(operations, "operations must not be null");
+		Assert.notNull(target, "target must not be null");
+		Assert.notNull(tokenMode, "tokenMode must not be null");
 		Assert.notNull(principalResolver, "principalResolver must not be null");
 		Assert.notNull(entityResolvers, "entityResolvers must not be null");
 		Assert.noNullElements(entityResolvers, "entityResolvers must not contain null elements");
-		Assert.notNull(entityLoaders, "entityLoaders must not be null");
-		Assert.noNullElements(entityLoaders, "entityLoaders must not contain null elements");
-		Assert.notNull(graphResolver, "graphResolver must not be null");
-		Assert.notNull(principalContributors, "principalContributors must not be null");
-		Assert.noNullElements(principalContributors, "principalContributors must not contain null elements");
-		Assert.notNull(contextProviders, "contextProviders must not be null");
-		Assert.noNullElements(contextProviders, "contextProviders must not contain null elements");
-		Assert.notNull(policyStoreResolver, "policyStoreResolver must not be null");
-		Assert.notNull(tokenModeResolver, "tokenModeResolver must not be null");
-		Assert.notNull(decisionCache, "decisionCache must not be null");
-		Assert.notNull(cacheTtl, "cacheTtl must not be null");
-		Assert.isTrue(!cacheTtl.isZero() && !cacheTtl.isNegative(), "cacheTtl must be positive");
-		Assert.notNull(tokenExpirySkew, "tokenExpirySkew must not be null");
-		Assert.isTrue(!tokenExpirySkew.isNegative(), "tokenExpirySkew must not be negative");
+		VerifiedPermissionsRequestFactory requestFactory = operations.requestFactory();
+		Assert.notNull(requestFactory, "operations requestFactory must not be null");
 		this.operations = operations;
-		this.assembler = new RequestAssembler(principalResolver, principalContributors, entityResolvers, entityLoaders,
-				graphResolver, contextProviders);
-		this.policyStoreResolver = policyStoreResolver;
-		this.tokenModeResolver = tokenModeResolver;
-		this.decisionCache = decisionCache;
-		this.cacheTtl = cacheTtl;
-		this.tokenExpirySkew = tokenExpirySkew;
-		this.requestDeduplicationEnabled = requestDeduplicationEnabled;
+		this.requestFactory = requestFactory;
+		this.target = target;
+		this.tokenMode = tokenMode;
+		this.principalResolver = principalResolver;
+		this.entityResolvers = List.copyOf(entityResolvers);
 	}
 
 	public void setSecurityContextHolderStrategy(SecurityContextHolderStrategy strategy) {
@@ -125,37 +122,106 @@ public class VerifiedPermissionsAuthorizer {
 		this.securityContextHolderStrategy = strategy;
 	}
 
+	/**
+	 * Authorizes the current authentication to perform the action on the resource.
+	 * @param action the action id
+	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
+	 * @return the authorization result
+	 */
 	public AvpAuthorizationResult authorize(String action, Object resource) {
 		return authorize(currentAuthentication(), action, resource, Map.of());
 	}
 
+	/**
+	 * Authorizes the current authentication to perform the action on the resource with the given type and id.
+	 * @param action the action id
+	 * @param resourceType the resource entity type
+	 * @param resourceId the resource entity id
+	 * @return the authorization result
+	 */
 	public AvpAuthorizationResult authorize(String action, String resourceType, Object resourceId) {
 		return authorize(currentAuthentication(), action, EntityRef.of(resourceType, resourceId), Map.of());
 	}
 
+	/**
+	 * Authorizes the authentication to perform the action on the resource.
+	 * @param authentication the authentication, if any
+	 * @param action the action id
+	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
+	 * @param context the Cedar context
+	 * @return the authorization result
+	 */
 	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, String action, Object resource,
 			Map<String, ?> context) {
-		return authorize(authentication, action, resource, context, null, null, TokenModeOverride.DEFAULT);
-	}
-
-	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, String action, Object resource,
-			Map<String, ?> context, @Nullable MethodInvocation invocation, @Nullable Object returnObject,
-			TokenModeOverride override) {
-		return authorize(authentication, new AuthorizationQuery(action, resource, context, returnObject), invocation,
-				override);
+		return authorize(authentication, new AuthorizationQuery(action, resource, context));
 	}
 
 	/**
-	 * Authorizes one advanced query. The principal is always resolved from the supplied authentication.
-	 * @param authentication the current authentication, if any
+	 * Authorizes one query with one Verified Permissions request.
+	 * @param authentication the authentication, if any
 	 * @param query the action, resource, context and additional entities to authorize
-	 * @param invocation the method invocation the query belongs to, if any
-	 * @param override token mode override for resolving the authenticated principal
 	 * @return the authorization result
 	 */
-	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, AuthorizationQuery query,
-			@Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return authorizeBatch(authentication, List.of(query), invocation, override).get(0);
+	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, AuthorizationQuery query) {
+		Assert.notNull(query, "query must not be null");
+		return authorizeAll(authentication, List.of(query)).get(0);
+	}
+
+	/**
+	 * Authorizes several queries for one principal. One query is sent as a single request, several as one batch call.
+	 * @param authentication the authentication, if any
+	 * @param queries the queries to authorize
+	 * @return one result per query, in query order
+	 */
+	public List<AvpAuthorizationResult> authorizeAll(@Nullable Authentication authentication,
+			List<AuthorizationQuery> queries) {
+		Assert.notNull(queries, "queries must not be null");
+		Assert.noNullElements(queries, "queries must not contain null elements");
+		List<AuthorizationQuery> items = List.copyOf(queries);
+		if (items.isEmpty()) {
+			return List.of();
+		}
+		List<MappedResource> resources = items.stream().map(query -> resource(query.resource())).toList();
+		PrincipalSource principal = TRUST_RESOLVER.isAuthenticated(authentication)
+				? principalResolver.resolve(authentication, tokenMode)
+				: null;
+		if (principal == null) {
+			List<AvpAuthorizationResult> results = new ArrayList<>(items.size());
+			for (int i = 0; i < items.size(); i++) {
+				results.add(AvpAuthorizationResult.unauthenticated(items.get(i).action(), resources.get(i).ref()));
+			}
+			return results;
+		}
+		List<List<Entity>> entities = new ArrayList<>(items.size());
+		for (int i = 0; i < items.size(); i++) {
+			List<Entity> itemEntities = new ArrayList<>();
+			Entity resourceEntity = resources.get(i).entity();
+			if (resourceEntity != null) {
+				itemEntities.add(resourceEntity);
+			}
+			itemEntities.addAll(items.get(i).entities());
+			entities.add(itemEntities);
+		}
+		if (principal instanceof PrincipalSource.EntityPrincipal entityPrincipal) {
+			rejectPrincipalEntities(entityPrincipal, entities);
+		}
+		List<AuthorizationOutcome> outcomes;
+		if (items.size() == 1) {
+			outcomes = List.of(operations.authorize(target,
+					request(principal, items.get(0), resources.get(0).ref(), entities.get(0))));
+		}
+		else {
+			outcomes = authorizeBatch(principal, items, resources, entities);
+		}
+		if (outcomes.size() != items.size()) {
+			throw new IllegalStateException("Verified Permissions returned " + outcomes.size() + " outcomes for "
+					+ items.size() + " authorization items");
+		}
+		List<AvpAuthorizationResult> results = new ArrayList<>(items.size());
+		for (int i = 0; i < items.size(); i++) {
+			results.add(AvpAuthorizationResult.of(items.get(i).action(), resources.get(i).ref(), outcomes.get(i)));
+		}
+		return results;
 	}
 
 	public boolean isAuthorized(String action, Object resource) {
@@ -166,364 +232,136 @@ public class VerifiedPermissionsAuthorizer {
 		return authorize(action, resourceType, resourceId).isGranted();
 	}
 
+	/**
+	 * Returns the actions the current authentication may perform on the resource, asked in one batch call.
+	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
+	 * @param actions the action ids to check
+	 * @return the allowed actions, in input order
+	 */
 	public Set<String> allowedActions(Object resource, String... actions) {
+		Assert.notNull(actions, "actions must not be null");
 		return allowedActions(currentAuthentication(), resource, Arrays.asList(actions));
 	}
 
+	/**
+	 * Returns the actions the authentication may perform on the resource, asked in one batch call.
+	 * @param authentication the authentication, if any
+	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
+	 * @param actions the action ids to check
+	 * @return the allowed actions, in input order
+	 */
 	public Set<String> allowedActions(@Nullable Authentication authentication, Object resource,
 			Collection<String> actions) {
-		List<String> snapshot = new ArrayList<>(actions);
-		List<AuthorizationQuery> queries = snapshot.stream()
-				.map(action -> new AuthorizationQuery(action, resource, Map.of(), null)).toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, null, TokenModeOverride.DEFAULT);
+		Assert.notNull(actions, "actions must not be null");
+		List<String> candidates = new ArrayList<>(actions);
+		List<AvpAuthorizationResult> results = authorizeAll(authentication,
+				candidates.stream().map(action -> new AuthorizationQuery(action, resource, Map.of())).toList());
 		Set<String> allowed = new LinkedHashSet<>();
-		for (int i = 0; i < snapshot.size(); i++) {
+		for (int i = 0; i < candidates.size(); i++) {
 			if (results.get(i).isGranted()) {
-				allowed.add(snapshot.get(i));
+				allowed.add(candidates.get(i));
 			}
 		}
 		return allowed;
 	}
 
+	/**
+	 * Returns the resources the current authentication may perform the action on, asked in one batch call.
+	 * @param resources the resources to check
+	 * @param action the action id
+	 * @return the allowed resources, in input order
+	 */
 	public <T> List<T> filterAllowed(Collection<? extends T> resources, String action) {
 		return filterAllowed(currentAuthentication(), resources, action);
 	}
 
+	/**
+	 * Returns the resources the authentication may perform the action on, asked in one batch call.
+	 * @param authentication the authentication, if any
+	 * @param resources the resources to check
+	 * @param action the action id
+	 * @return the allowed resources, in input order
+	 */
 	public <T> List<T> filterAllowed(@Nullable Authentication authentication, Collection<? extends T> resources,
 			String action) {
-		return filterAllowed(authentication, resources, action, ignored -> Map.of(), null, TokenModeOverride.DEFAULT);
-	}
-
-	public <T> List<T> filterAllowed(@Nullable Authentication authentication, Collection<? extends T> resources,
-			String action, Function<? super T, Map<String, ?>> context, @Nullable MethodInvocation invocation,
-			TokenModeOverride override) {
-		List<T> snapshot = new ArrayList<>(resources);
-		List<AuthorizationQuery> queries = snapshot.stream()
-				.map(resource -> new AuthorizationQuery(action, resource, context.apply(resource), resource)).toList();
-		List<AvpAuthorizationResult> results = authorizeBatch(authentication, queries, invocation, override);
+		Assert.notNull(resources, "resources must not be null");
+		List<T> candidates = new ArrayList<>(resources);
+		List<AvpAuthorizationResult> results = authorizeAll(authentication,
+				candidates.stream().map(resource -> new AuthorizationQuery(action, resource, Map.of())).toList());
 		List<T> allowed = new ArrayList<>();
-		for (int i = 0; i < snapshot.size(); i++) {
+		for (int i = 0; i < candidates.size(); i++) {
 			if (results.get(i).isGranted()) {
-				allowed.add(snapshot.get(i));
+				allowed.add(candidates.get(i));
 			}
 		}
 		return allowed;
 	}
 
-	/**
-	 * Authorizes several queries for one principal with batched entity loading and batched Verified Permissions calls.
-	 * Results are in query order.
-	 */
-	public List<AvpAuthorizationResult> authorizeAll(@Nullable Authentication authentication,
-			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return authorizeBatch(authentication, queries, invocation, override);
+	private List<AuthorizationOutcome> authorizeBatch(PrincipalSource principal, List<AuthorizationQuery> queries,
+			List<MappedResource> resources, List<List<Entity>> entities) {
+		List<BatchAuthorizationRequest.Item> items = new ArrayList<>(queries.size());
+		for (int i = 0; i < queries.size(); i++) {
+			AuthorizationQuery query = queries.get(i);
+			items.add(new BatchAuthorizationRequest.Item(query.action(), resources.get(i).ref(),
+					new LinkedHashMap<>(query.context()), entities.get(i), query.actionType()));
+		}
+		return operations.authorizeAll(target, new BatchAuthorizationRequest(principal, items, List.of()));
 	}
 
-	/**
-	 * Authorizes the queries, deduplicating decisions within the request and across requests through the decision
-	 * cache. A group with one decision left to make is sent as {@code IsAuthorized}, larger groups as a batch.
-	 */
-	private List<AvpAuthorizationResult> authorizeBatch(@Nullable Authentication authentication,
-			List<AuthorizationQuery> queries, @Nullable MethodInvocation invocation, TokenModeOverride override) {
-		return requestStateStore.within(() -> {
-			RequestAuthorizationState state = requestDeduplicationEnabled ? requestStateStore.current()
-					: new RequestAuthorizationState();
-			List<Pending> pending = queries.stream().map(query -> pending(authentication, query, invocation, override))
-					.toList();
-			if (isUnauthenticated(authentication)) {
-				return pending.stream().map(
-						item -> AvpAuthorizationResult.unauthenticated(item.query().action(), item.call().resource()))
-						.toList();
-			}
-			assembler.preload(pending.stream()
-					.map(item -> new RequestAssembler.Root(item.resource(), item.target(), item.call())).toList(),
-					state);
-			Object request = requestStateStore.currentRequest();
-			Map<PrincipalKey, Optional<PrincipalSource>> principals = new HashMap<>();
-			List<Prepared> prepared = pending.stream()
-					.map(item -> prepare(authentication, item, state, request, principals, invocation, override))
-					.toList();
-			Map<GroupKey, List<Prepared>> groups = new LinkedHashMap<>();
-			for (Prepared item : prepared) {
-				if (item.localResult() == null) {
-					groups.computeIfAbsent(
-							new GroupKey(item.target(), item.tokenMode(), item.principal(), item.resource().entities()),
-							ignored -> new ArrayList<>()).add(item);
-				}
-			}
-			Map<DecisionCacheKey, AuthorizationOutcome> decisions = new LinkedHashMap<>();
-			Map<Prepared, AuthorizationOutcome> itemDecisions = new IdentityHashMap<>();
-			for (Map.Entry<GroupKey, List<Prepared>> entry : groups.entrySet()) {
-				Map<DecisionCacheKey, CompletableFuture<AuthorizationOutcome>> pendingDecisions = new LinkedHashMap<>();
-				List<AwaitedDecision> awaited = new ArrayList<>();
-				List<OwnedDecision> owned = new ArrayList<>();
-				try {
-					for (Prepared item : entry.getValue()) {
-						if (requestDeduplicationEnabled) {
-							AuthorizationOutcome resolved = decisions.get(item.key());
-							if (resolved != null) {
-								itemDecisions.put(item, resolved);
-								continue;
-							}
-							CompletableFuture<AuthorizationOutcome> pendingFuture = pendingDecisions.get(item.key());
-							if (pendingFuture != null) {
-								awaited.add(new AwaitedDecision(item, pendingFuture));
-								continue;
-							}
-							CompletableFuture<AuthorizationOutcome> requestCached = state.decisions().get(item.key());
-							if (requestCached != null) {
-								pendingDecisions.put(item.key(), requestCached);
-								awaited.add(new AwaitedDecision(item, requestCached));
-								continue;
-							}
-						}
-						AuthorizationOutcome cached = decisionCache.get(item.key());
-						if (cached != null) {
-							itemDecisions.put(item, cached);
-							if (requestDeduplicationEnabled) {
-								decisions.put(item.key(), cached);
-							}
-							continue;
-						}
-						CompletableFuture<AuthorizationOutcome> created = new CompletableFuture<>();
-						CompletableFuture<AuthorizationOutcome> existing = requestDeduplicationEnabled
-								? state.decisions().putIfAbsent(item.key(), created)
-								: null;
-						CompletableFuture<AuthorizationOutcome> future = existing == null ? created : existing;
-						if (requestDeduplicationEnabled) {
-							pendingDecisions.put(item.key(), future);
-						}
-						awaited.add(new AwaitedDecision(item, future));
-						if (existing == null) {
-							owned.add(new OwnedDecision(item, created));
-							decisionOwnership.acquire(created);
-						}
-					}
-					if (!owned.isEmpty()) {
-						List<AuthorizationOutcome> outcomes = owned.size() == 1
-								? List.of(operations.authorize(entry.getKey().target(), owned.get(0).item().request()))
-								: operations.authorizeAll(entry.getKey().target(), batch(entry.getKey(), owned));
-						if (outcomes.size() != owned.size()) {
-							throw new IllegalStateException("Verified Permissions returned " + outcomes.size()
-									+ " outcomes for " + owned.size() + " authorization items");
-						}
-						for (int i = 0; i < owned.size(); i++) {
-							Prepared item = owned.get(i).item();
-							AuthorizationOutcome outcome = outcomes.get(i);
-							Duration ttl = ttl(authentication, item.principal());
-							if (outcome.errors().isEmpty() && ttl != null) {
-								decisionCache.put(item.key(), outcome, ttl);
-							}
-						}
-						for (int i = 0; i < owned.size(); i++) {
-							owned.get(i).future().complete(outcomes.get(i));
-						}
-					}
-				}
-				catch (Throwable ex) {
-					for (OwnedDecision decision : owned) {
-						decision.future().completeExceptionally(ex);
-						state.decisions().remove(decision.item().key(), decision.future());
-					}
-					throw ex;
-				}
-				finally {
-					owned.forEach(decision -> decisionOwnership.release(decision.future()));
-				}
-				for (AwaitedDecision decision : awaited) {
-					AuthorizationOutcome outcome = decisionOwnership.join(decision.item().key(), decision.future());
-					itemDecisions.put(decision.item(), outcome);
-					if (requestDeduplicationEnabled) {
-						decisions.put(decision.item().key(), outcome);
-					}
-				}
-			}
-			return prepared.stream().map(item -> item.localResult() != null ? item.localResult()
-					: AvpAuthorizationResult.of(item.query().action(), item.resource().ref(), itemDecisions.get(item)))
-					.toList();
-		});
-	}
-
-	private Pending pending(@Nullable Authentication authentication, AuthorizationQuery query,
-			@Nullable MethodInvocation invocation, TokenModeOverride override) {
-		Object seeded = assembler.seed(query.resource());
-		AuthorizationCall unresolved = new AuthorizationCall(authentication, query.action(),
-				RequestAssembler.refOf(seeded), invocation, query.returnObject(), override, query.actionType(),
-				query.maxDepth());
-		PolicyStoreTarget target = policyStoreResolver.resolve(unresolved);
-		TokenMode tokenMode = override.apply(tokenModeResolver.resolve(unresolved));
-		return new Pending(query, seeded, unresolved, target, tokenMode);
-	}
-
-	private Prepared prepare(@Nullable Authentication authentication, Pending pending, RequestAuthorizationState state,
-			@Nullable Object request, Map<PrincipalKey, Optional<PrincipalSource>> principals,
-			@Nullable MethodInvocation invocation, TokenModeOverride override) {
-		AuthorizationQuery query = pending.query();
-		PolicyStoreTarget target = pending.target();
-		TokenMode tokenMode = pending.tokenMode();
-		if (isUnauthenticated(authentication)) {
-			EntityRef ref = RequestAssembler.refOf(pending.resource());
-			RequestAssembler.Resource resource = new RequestAssembler.Resource(ref, List.of(), true);
-			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "anonymous")),
-					resource, Map.of(), null, null, AvpAuthorizationResult.unauthenticated(query.action(), ref));
-		}
-		RequestAssembler.Resource resource = assembler.resource(pending.resource(), target, pending.call(), state);
-		if (!resource.found()) {
-			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "missing")),
-					resource, Map.of(), null, null,
-					AvpAuthorizationResult.denied(query.action(), resource.ref(), "resource not found"));
-		}
-		AuthorizationCall call = new AuthorizationCall(authentication, query.action(), resource.ref(), invocation,
-				query.returnObject(), override, query.actionType(), query.maxDepth());
-		PrincipalSource principal = principals
-				.computeIfAbsent(new PrincipalKey(target, tokenMode, query.maxDepth()),
-						key -> Optional.ofNullable(assembler.principal(authentication, tokenMode, target, call)))
-				.orElse(null);
-		if (principal == null) {
-			return new Prepared(query, target, tokenMode, PrincipalSource.entity(EntityRef.of("Unknown", "anonymous")),
-					resource, Map.of(), null, null,
-					AvpAuthorizationResult.unauthenticated(query.action(), resource.ref()));
-		}
-		Map<String, @Nullable Object> context = assembler.context(call, query.context(), request);
-		List<Entity> entities = new ArrayList<>(resource.entities());
-		entities.addAll(query.entities());
-		checkRequestEntities(target, principal, entities);
-		RequestAssembler.Resource requestResource = new RequestAssembler.Resource(resource.ref(), entities, true);
-		AuthorizationRequest authorizationRequest = assembler.request(principal, query.action(), query.actionType(),
-				requestResource, context);
-		DecisionCacheKey key = DecisionCacheKey.of(target, authorizationRequest);
-		return new Prepared(query, target, tokenMode, principal, requestResource, context, authorizationRequest, key,
-				null);
-	}
-
-	private static BatchAuthorizationRequest batch(GroupKey group, List<OwnedDecision> owned) {
-		List<BatchAuthorizationRequest.Item> items = owned.stream()
-				.map(decision -> new BatchAuthorizationRequest.Item(decision.item().query().action(),
-						decision.item().resource().ref(), decision.item().context(),
-						decision.item().resource().entities(), decision.item().query().actionType()))
-				.toList();
-		return new BatchAuthorizationRequest(group.principal(), items, List.of());
-	}
-
-	private static final class DecisionOwnership {
-
-		private final ThreadLocal<Set<CompletableFuture<AuthorizationOutcome>>> owned = new ThreadLocal<>();
-
-		void acquire(CompletableFuture<AuthorizationOutcome> future) {
-			Set<CompletableFuture<AuthorizationOutcome>> current = owned.get();
-			if (current == null) {
-				current = new HashSet<>();
-				owned.set(current);
-			}
-			current.add(future);
-		}
-
-		void release(CompletableFuture<AuthorizationOutcome> future) {
-			Set<CompletableFuture<AuthorizationOutcome>> current = owned.get();
-			if (current == null) {
-				return;
-			}
-			current.remove(future);
-			if (current.isEmpty()) {
-				owned.remove();
-			}
-		}
-
-		AuthorizationOutcome join(DecisionCacheKey key, CompletableFuture<AuthorizationOutcome> future) {
-			Set<CompletableFuture<AuthorizationOutcome>> current = owned.get();
-			if (!future.isDone() && current != null && current.contains(future)) {
-				throw new IllegalStateException("Authorization re-entered an incomplete decision for " + key);
-			}
-			try {
-				return future.join();
-			}
-			catch (CompletionException e) {
-				throw e.getCause() instanceof RuntimeException runtime ? runtime : e;
-			}
-		}
-	}
-
-	/**
-	 * Returns how long a decision may be cached, or {@code null} when it must not be cached. Entity decisions use the
-	 * configured TTL. Token decisions are capped at the token's {@code exp} claim minus the skew; that claim is an
-	 * absolute instant, so it is the only place the wall clock is read, once, before the decision is stored.
-	 */
-	@Nullable
-	private Duration ttl(@Nullable Authentication authentication, PrincipalSource principal) {
-		Duration ttl = cacheTtl;
-		if (!(principal instanceof PrincipalSource.EntityPrincipal)) {
-			Instant tokenExpiresAt = DefaultPrincipalResolver.tokenExpiry(authentication, tokenValue(principal));
-			if (tokenExpiresAt == null) {
-				return null;
-			}
-			Duration untilTokenExpiry = Duration.between(Instant.now(), tokenExpiresAt.minus(tokenExpirySkew));
-			if (untilTokenExpiry.compareTo(ttl) < 0) {
-				ttl = untilTokenExpiry;
-			}
-		}
-		return ttl.isZero() || ttl.isNegative() ? null : ttl;
-	}
-
-	/**
-	 * Rejects request entities that would redefine the authenticated principal, one of its related entities, or a group
-	 * they belong to. The check covers both the resource graph and additional query entities. Entities with the same
-	 * reference are merged into one, so such an entity could otherwise add groups or attributes to the principal for
-	 * this call, for example by placing {@code Role::"USER"} inside {@code Role::"ADMIN"}. An identifier-only resource
-	 * may still refer to one of these entities because it contributes no entity definition to merge.
-	 */
-	private static void checkRequestEntities(PolicyStoreTarget target, PrincipalSource principal,
+	private static AuthorizationRequest request(PrincipalSource principal, AuthorizationQuery query, EntityRef resource,
 			List<Entity> entities) {
-		if (entities.isEmpty() || !(principal instanceof PrincipalSource.EntityPrincipal entityPrincipal)) {
+		return new AuthorizationRequest(principal, query.action(), resource, new LinkedHashMap<>(query.context()),
+				entities, query.actionType());
+	}
+
+	/**
+	 * Maps a query resource to its entity reference and, unless it is an {@link EntityRef}, its entity.
+	 */
+	private MappedResource resource(Object resource) {
+		if (resource instanceof EntityRef ref) {
+			return new MappedResource(ref, null);
+		}
+		if (resource instanceof Entity entity) {
+			return new MappedResource(entity.ref(), entity);
+		}
+		for (EntityResolver resolver : entityResolvers) {
+			Entity entity = resolver.resolve(resource);
+			if (entity != null) {
+				return new MappedResource(entity.ref(), entity);
+			}
+		}
+		throw new IllegalArgumentException("Cannot map " + resource.getClass().getName()
+				+ " to a Verified Permissions entity. Annotate it with @AvpEntity, register an EntityResolver bean,"
+				+ " or pass an EntityRef.");
+	}
+
+	/**
+	 * Rejects request entities with the wire identifier of the principal, one of its related entities, or one of their
+	 * direct parents. Identifiers come from the request factory, so they match the request that is sent.
+	 */
+	private void rejectPrincipalEntities(PrincipalSource.EntityPrincipal principal, List<List<Entity>> entities) {
+		if (entities.stream().allMatch(List::isEmpty)) {
 			return;
 		}
-		Set<EntityRef> principalRefs = new HashSet<>();
-		List<Entity> principalEntities = new ArrayList<>(entityPrincipal.relatedEntities());
-		principalEntities.add(entityPrincipal.principal());
+		Set<EntityIdentifier> principalIdentifiers = new HashSet<>();
+		List<Entity> principalEntities = new ArrayList<>();
+		principalEntities.add(principal.principal());
+		principalEntities.addAll(principal.relatedEntities());
 		for (Entity entity : principalEntities) {
-			principalRefs.add(target.qualify(entity.ref()));
-			entity.parents().forEach(parent -> principalRefs.add(target.qualify(parent)));
+			EntityItem item = requestFactory.entityItem(target, entity);
+			principalIdentifiers.add(item.identifier());
+			principalIdentifiers.addAll(item.parents());
 		}
-		for (Entity entity : entities) {
-			if (principalRefs.contains(target.qualify(entity.ref()))) {
-				throw new IllegalArgumentException("Authorization request entity " + entity.ref()
-						+ " is the authenticated principal, one of its related entities, or one of their groups."
-						+ " Principal entities come from the PrincipalResolver and PrincipalEntityContributor beans"
-						+ " and cannot be defined by a resource graph or query.");
+		for (List<Entity> itemEntities : entities) {
+			for (Entity entity : itemEntities) {
+				if (principalIdentifiers.contains(requestFactory.entityItem(target, entity).identifier())) {
+					throw new IllegalArgumentException("Authorization request entity " + entity.ref()
+							+ " has the identifier of the authenticated principal, one of its related entities, or one"
+							+ " of their groups. Principal entities come only from the PrincipalResolver; pass such a"
+							+ " resource as an EntityRef instead.");
+				}
 			}
 		}
-	}
-
-	private static String tokenValue(PrincipalSource principal) {
-		if (principal instanceof PrincipalSource.IdentityToken token) {
-			return token.token();
-		}
-		return ((PrincipalSource.AccessToken) principal).token();
-	}
-
-	private record Pending(AuthorizationQuery query, Object resource, AuthorizationCall call, PolicyStoreTarget target,
-			TokenMode tokenMode) {
-	}
-
-	private record PrincipalKey(PolicyStoreTarget target, TokenMode tokenMode, int maxDepth) {
-	}
-
-	private record GroupKey(PolicyStoreTarget target, TokenMode tokenMode, PrincipalSource principal,
-			List<Entity> entityScope) {
-		GroupKey {
-			entityScope = List.copyOf(entityScope);
-		}
-	}
-
-	private record AwaitedDecision(Prepared item, CompletableFuture<AuthorizationOutcome> future) {
-	}
-
-	private record OwnedDecision(Prepared item, CompletableFuture<AuthorizationOutcome> future) {
-	}
-
-	private record Prepared(AuthorizationQuery query, PolicyStoreTarget target, TokenMode tokenMode,
-			PrincipalSource principal, RequestAssembler.Resource resource, Map<String, @Nullable Object> context,
-			@Nullable AuthorizationRequest request, @Nullable DecisionCacheKey key,
-			@Nullable AvpAuthorizationResult localResult) {
 	}
 
 	@Nullable
@@ -531,7 +369,6 @@ public class VerifiedPermissionsAuthorizer {
 		return securityContextHolderStrategy.getContext().getAuthentication();
 	}
 
-	private static boolean isUnauthenticated(@Nullable Authentication authentication) {
-		return !TRUST_RESOLVER.isAuthenticated(authentication);
+	private record MappedResource(EntityRef ref, @Nullable Entity entity) {
 	}
 }

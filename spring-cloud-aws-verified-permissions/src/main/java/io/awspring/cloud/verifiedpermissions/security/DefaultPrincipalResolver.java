@@ -18,7 +18,6 @@ package io.awspring.cloud.verifiedpermissions.security;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
-import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -126,36 +125,7 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 				+ ". Use token-mode entity or provide a PrincipalResolver bean.");
 	}
 
-	/**
-	 * Returns the trusted expiry of {@code tokenValue} when it is the JWT of a resource server authentication or the ID
-	 * token of an OIDC login held by {@code authentication}. Returns {@code null} when the token does not belong to the
-	 * authentication or has no expiry, so callers never cache a token decision past an unknown lifetime. Works when the
-	 * optional OAuth2 modules are absent.
-	 */
-	@Nullable
-	public static Instant tokenExpiry(@Nullable Authentication authentication, String tokenValue) {
-		if (authentication == null) {
-			return null;
-		}
-		if (RESOURCE_SERVER_PRESENT) {
-			Instant expiry = ResourceServerTokens.expiry(authentication, tokenValue);
-			if (expiry != null) {
-				return expiry;
-			}
-		}
-		return OIDC_PRESENT ? OidcTokens.expiry(authentication, tokenValue) : null;
-	}
-
 	private static final class ResourceServerTokens {
-
-		@Nullable
-		static Instant expiry(Authentication authentication, String tokenValue) {
-			if (authentication instanceof AbstractOAuth2TokenAuthenticationToken<?> token
-					&& tokenValue.equals(token.getToken().getTokenValue())) {
-				return token.getToken().getExpiresAt();
-			}
-			return null;
-		}
 
 		@Nullable
 		static String tokenValue(Authentication authentication) {
@@ -167,15 +137,6 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 	}
 
 	private static final class OidcTokens {
-
-		@Nullable
-		static Instant expiry(Authentication authentication, String tokenValue) {
-			if (authentication.getPrincipal() instanceof OidcUser user
-					&& tokenValue.equals(user.getIdToken().getTokenValue())) {
-				return user.getIdToken().getExpiresAt();
-			}
-			return null;
-		}
 
 		@Nullable
 		static String idToken(Authentication authentication) {

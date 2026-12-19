@@ -81,21 +81,16 @@ public final class AvpPostAuthorizeAuthorizationManager implements Authorization
 			return null;
 		}
 		rejectAsynchronousReturn(result);
-		AvpExpressionEvaluator.Target target = evaluator.evaluate(attributes, authentication,
-				result.getMethodInvocation(), result.getResult(), true);
-		if (target.query() != null) {
-			return authorizer.get().authorize(authentication.get(), target.query(), result.getMethodInvocation(),
-					target.tokenMode());
+		AvpExpressionEvaluator.Evaluation evaluation = evaluator.evaluateAfter(attributes, authentication,
+				result.getMethodInvocation(), result.getResult());
+		if (evaluation instanceof AvpExpressionEvaluator.Resolved resolved) {
+			return authorizer.get().authorize(authentication.get(), resolved.query());
 		}
-		if (target.resource() == null) {
-			return denyNullResource
-					? AvpAuthorizationResult.denied(target.action(), EntityRef.of("Unknown", "null"),
-							"post-authorization resource is null")
-					: null;
+		if (evaluation instanceof AvpExpressionEvaluator.NullResource nullResource) {
+			return denyNullResource ? AvpAuthorizationResult.denied(nullResource.action(),
+					EntityRef.of("Unknown", "null"), "post-authorization resource is null") : null;
 		}
-		return authorizer.get().authorize(authentication.get(),
-				evaluator.query(attributes, target, target.resource(), result.getResult()),
-				result.getMethodInvocation(), target.tokenMode());
+		throw new IllegalStateException("Unsupported AVP evaluation " + evaluation);
 	}
 
 	private static void rejectAsynchronousReturn(MethodInvocationResult result) {

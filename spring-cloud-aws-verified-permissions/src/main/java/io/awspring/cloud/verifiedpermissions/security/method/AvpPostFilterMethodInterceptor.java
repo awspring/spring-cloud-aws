@@ -19,7 +19,6 @@ import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
@@ -46,6 +45,7 @@ import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.Pointcut;
 import org.springframework.core.CollectionFactory;
+import org.springframework.expression.EvaluationContext;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.authentication.AuthenticationTrustResolver;
@@ -63,6 +63,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.util.Assert;
+import org.springframework.util.function.SingletonSupplier;
 
 /**
  * Applies {@link AvpPostFilter} to blocking methods. Runs right after Spring Security's own {@code @PostFilter}.
@@ -128,13 +129,23 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		VerifiedPermissionsAuthorizer authorizer = this.authorizer.get();
 		Function<Object, Object> resource = result instanceof Map ? element -> ((Map.Entry<?, ?>) element).getValue()
 				: Function.identity();
-		Function<Object, AuthorizationQuery> query = attributes.query() != null
-				? element -> evaluator.evaluateFilterQuery(attributes, () -> authentication, invocation, element)
-				: element -> new AuthorizationQuery(attributes.action(), resource.apply(element),
-						evaluator.evaluateFilterContext(attributes, () -> authentication, invocation, element), element,
-						List.of(), null, attributes.maxDepth());
+		Function<Object, AuthorizationQuery> query;
+		if (attributes.query() != null) {
+			Supplier<EvaluationContext> context = SingletonSupplier
+					.of(() -> evaluator.filterContext(() -> authentication, invocation));
+			query = element -> evaluator.evaluateFilterQuery(attributes, context.get(), element);
+		}
+		else if (attributes.context() != null) {
+			Supplier<EvaluationContext> context = SingletonSupplier
+					.of(() -> evaluator.filterContext(() -> authentication, invocation));
+			query = element -> new AuthorizationQuery(attributes.action(), resource.apply(element),
+					evaluator.evaluateFilterContext(attributes, context.get(), element));
+		}
+		else {
+			query = element -> new AuthorizationQuery(attributes.action(), resource.apply(element), Map.of());
+		}
 		Function<List<Object>, List<Object>> filter = elements -> filterQueries(elements, query, authorizer,
-				authentication, invocation, attributes.tokenMode());
+				authentication, invocation);
 		Class<?> returnType = invocation.getMethod().getReturnType();
 		boolean preserveRuntimeType = invocation.getMethod().getGenericReturnType() instanceof TypeVariable<?>;
 		if (result instanceof Collection<?> collection) {
@@ -232,8 +243,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 
 	private static boolean isSupported(Class<?> type) {
 		return type == Object.class || type.isArray() || Collection.class.isAssignableFrom(type)
-				|| Map.class.isAssignableFrom(type) || Optional.class.isAssignableFrom(type)
-				|| type.isAssignableFrom(Stream.class);
+				|| Map.class.isAssignableFrom(type) || Optional.class.isAssignableFrom(type) || type == Stream.class;
 	}
 
 	private static IllegalStateException unsupported(Class<?> type) {
@@ -280,8 +290,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	}
 
 	private List<Object> filterQueries(List<Object> elements, Function<Object, AuthorizationQuery> query,
-			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation,
-			TokenModeOverride tokenMode) {
+			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation) {
 		MethodInvocationResult observationObject = new MethodInvocationResult(invocation, elements);
 		AuthorizationObservationContext<MethodInvocationResult> observationContext = new AuthorizationObservationContext<>(
 				observationObject);
@@ -291,8 +300,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		Observation.Scope scope = observation.openScope();
 		try {
 			List<AuthorizationQuery> queries = elements.stream().map(query).toList();
-			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries, invocation,
-					tokenMode);
+			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries);
 			List<Object> allowed = new ArrayList<>();
 			boolean granted = true;
 			for (int i = 0; i < elements.size(); i++) {
@@ -336,7 +344,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			public boolean hasNext() {
 				while (!current.hasNext() && iterator.hasNext()) {
 					List<Object> chunk = new ArrayList<>(VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE);
-					while (iterator.hasNext() && chunk.size() < VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE) {
+					while (chunk.size() < VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE && iterator.hasNext()) {
 						chunk.add(iterator.next());
 					}
 					current = filter.apply(chunk).iterator();

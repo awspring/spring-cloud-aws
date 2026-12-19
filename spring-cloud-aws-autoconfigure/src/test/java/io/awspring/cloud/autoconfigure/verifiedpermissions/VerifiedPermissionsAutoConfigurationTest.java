@@ -23,7 +23,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import com.github.benmanes.caffeine.cache.Caffeine;
 import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
@@ -37,32 +36,28 @@ import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
-import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoadContext;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
-import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
+import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
+import io.awspring.cloud.verifiedpermissions.mapping.AvpAttribute;
+import io.awspring.cloud.verifiedpermissions.mapping.AvpEntity;
+import io.awspring.cloud.verifiedpermissions.mapping.AvpEntityId;
+import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
-import io.awspring.cloud.verifiedpermissions.security.PolicyStoreResolver;
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeResolver;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPostAuthorize;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorize;
 import java.net.URI;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
-import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
@@ -78,9 +73,12 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
+import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.Decision;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedResponse;
+import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenRequest;
+import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenResponse;
 
 /**
  * Tests for {@link VerifiedPermissionsAutoConfiguration}.
@@ -124,8 +122,21 @@ class VerifiedPermissionsAutoConfigurationTest {
 			assertThat(context).hasSingleBean(VerifiedPermissionsTemplate.class);
 			assertThat(context).hasSingleBean(DefaultPrincipalResolver.class);
 			assertThat(context).getBean("avp").isInstanceOf(VerifiedPermissionsAuthorizer.class);
-			PolicyStoreTarget target = context.getBean(PolicyStoreResolver.class).resolve(null);
-			assertThat(target.policyStoreId()).isEqualTo("policy-store-alias/photos");
+		});
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client).run(context -> {
+			TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
+			alice.setAuthenticated(true);
+
+			context.getBean("avp", VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
+					EntityRef.of("Photo", "1"), Map.of());
+
+			ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+			verify(client).isAuthorized(captor.capture());
+			assertThat(captor.getValue().policyStoreId()).isEqualTo("policy-store-alias/photos");
+			assertThat(captor.getValue().resource().entityType()).isEqualTo("PhotoFlash::Photo");
 		});
 	}
 
@@ -165,25 +176,35 @@ class VerifiedPermissionsAutoConfigurationTest {
 
 	@Test
 	void passesConfiguredAwsDomainStringsThrough() {
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.policy-store-id=",
-				"spring.cloud.aws.verified-permissions.namespace= ",
-				"spring.cloud.aws.verified-permissions.principal-entity-type=",
-				"spring.cloud.aws.verified-permissions.group-entity-type=").run(context -> {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		// TestPropertyValues trims values, so the blank namespace is bound as an empty string
+		contextRunner
+				.withPropertyValues("spring.cloud.aws.verified-permissions.policy-store-id=",
+						"spring.cloud.aws.verified-permissions.namespace= ",
+						"spring.cloud.aws.verified-permissions.principal-entity-type=",
+						"spring.cloud.aws.verified-permissions.group-entity-type=")
+				.withBean(VerifiedPermissionsClient.class, () -> client).run(context -> {
 					assertThat(context).hasNotFailed();
-					PolicyStoreTarget target = context.getBean(PolicyStoreResolver.class).resolve(null);
-					assertThat(target.policyStoreId()).isEmpty();
-					assertThat(target.namespace()).isEmpty();
-				});
-	}
+					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", "ROLE_USER");
 
-	@Test
-	void policyStoreIdIsOptionalWithACustomPolicyStoreResolver() {
-		new ApplicationContextRunner().withPropertyValues("spring.cloud.aws.region.static:eu-west-1")
-				.withConfiguration(CONFIGURATIONS)
-				.withBean(PolicyStoreResolver.class, () -> call -> new PolicyStoreTarget("tenant-store", null))
-				.run(context -> {
-					assertThat(context).hasNotFailed();
-					assertThat(context).hasBean("avp");
+					context.getBean("avp", VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
+							EntityRef.of("Photo", "1"), Map.of());
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client).isAuthorized(captor.capture());
+					IsAuthorizedRequest sent = captor.getValue();
+					assertThat(sent.policyStoreId()).isEmpty();
+					assertThat(sent.principal().entityType()).isEqualTo("::");
+					assertThat(sent.principal().entityId()).isEqualTo("alice");
+					assertThat(sent.action().actionType()).isEqualTo("::Action");
+					assertThat(sent.resource().entityType()).isEqualTo("::Photo");
+					assertThat(sent.entities().entityList()).singleElement()
+							.satisfies(principal -> assertThat(principal.parents()).singleElement().satisfies(group -> {
+								assertThat(group.entityType()).isEqualTo("::");
+								assertThat(group.entityId()).isEqualTo("USER");
+							}));
 				});
 	}
 
@@ -228,8 +249,6 @@ class VerifiedPermissionsAutoConfigurationTest {
 					assertThat(context).hasSingleBean(VerifiedPermissionsTemplate.class);
 					assertThat(context).getBean("avp").isInstanceOf(VerifiedPermissionsAuthorizer.class);
 					assertThat(context).hasSingleBean(PrincipalResolver.class);
-					assertThat(context).hasSingleBean(PolicyStoreResolver.class);
-					assertThat(context).hasSingleBean(TokenModeResolver.class);
 					assertThat(context).doesNotHaveBean("avpPreAuthorizeAdvisor");
 					assertThat(context).doesNotHaveBean("avpPostAuthorizeAdvisor");
 					assertThat(context).doesNotHaveBean("avpPostFilterAdvisor");
@@ -400,103 +419,165 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void rejectsInvalidBounds() {
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.entity-loading.max-depth:-1")
-				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("maxDepth"));
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.ttl:0s")
-				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("ttl"));
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.max-size:0")
-				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("maxSize"));
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.token-expiry-skew:-1s")
-				.run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("tokenExpirySkew"));
-	}
-
-	@Test
 	void bindsRenamedPropertiesAndDefaults() {
 		contextRunner.run(context -> {
 			VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
 			assertThat(properties.getTokenMode()).isEqualTo(TokenMode.ENTITY);
-			assertThat(properties.getRequestDeduplication().isEnabled()).isTrue();
-			assertThat(properties.getEntityLoading().getMaxDepth()).isEqualTo(2);
 		});
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.token-mode:entity",
-				"spring.cloud.aws.verified-permissions.request-deduplication.enabled:false",
-				"spring.cloud.aws.verified-permissions.entity-loading.max-depth:3").run(context -> {
-					VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
-					assertThat(properties.getTokenMode()).isEqualTo(TokenMode.ENTITY);
-					assertThat(properties.getRequestDeduplication().isEnabled()).isFalse();
-					assertThat(properties.getEntityLoading().getMaxDepth()).isEqualTo(3);
-				});
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.token-mode:entity").run(context -> {
+			VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
+			assertThat(properties.getTokenMode()).isEqualTo(TokenMode.ENTITY);
+		});
 	}
 
 	@Test
-	void configuredMaxDepthLimitsEntityLoading() {
-		EntityLoader hierarchy = new EntityLoader() {
-			@Override
-			public boolean supports(EntityRef ref) {
-				return ref.type().equals("Photo") || ref.type().equals("Album");
-			}
+	void exposesTheRequestFactoryAsABean() {
+		contextRunner.run(context -> assertThat(context).hasSingleBean(VerifiedPermissionsRequestFactory.class));
+	}
 
+	@Test
+	void customRequestFactoryReplacesTheDefaultAndIsUsedForRequests() {
+		AtomicInteger conversions = new AtomicInteger();
+		VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory() {
 			@Override
-			public Map<EntityRef, Entity> loadAll(Set<EntityRef> refs, EntityLoadContext context) {
-				Map<EntityRef, Entity> result = new LinkedHashMap<>();
-				refs.forEach(ref -> result.put(ref, new Entity(ref, Map.of(),
-						ref.type().equals("Photo") ? Set.of(EntityRef.of("Album", "a1")) : Set.of())));
-				return result;
+			protected ActionIdentifier action(PolicyStoreTarget target, String action, String actionType) {
+				conversions.incrementAndGet();
+				return super.action(target, action, actionType);
 			}
 		};
 		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.entity-loading.max-depth:0")
-				.withBean(VerifiedPermissionsClient.class, () -> client).withBean(EntityLoader.class, () -> hierarchy)
-				.run(context -> {
-					VerifiedPermissionsAuthorizer authorizer = context.getBean(VerifiedPermissionsAuthorizer.class);
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(VerifiedPermissionsRequestFactory.class, () -> requestFactory).run(context -> {
+					assertThat(context).hasSingleBean(VerifiedPermissionsRequestFactory.class);
+					assertThat(context.getBean(VerifiedPermissionsRequestFactory.class)).isSameAs(requestFactory);
 					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
 					alice.setAuthenticated(true);
 
-					authorizer.authorize(alice, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of());
-					authorizer.authorize(alice,
-							new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(), null)
-									.withMaxDepth(1),
-							null, TokenModeOverride.DEFAULT);
+					context.getBean(VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
+							EntityRef.of("Photo", "1"), Map.of());
 
-					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
-					verify(client, times(2)).isAuthorized(captor.capture());
-					assertThat(captor.getAllValues().get(0).entities().entityList())
-							.extracting(item -> item.identifier().entityType())
-							.containsExactlyInAnyOrder("PhotoFlash::User", "PhotoFlash::Photo");
-					assertThat(captor.getAllValues().get(1).entities().entityList())
-							.extracting(item -> item.identifier().entityType())
-							.containsExactlyInAnyOrder("PhotoFlash::User", "PhotoFlash::Photo", "PhotoFlash::Album");
+					assertThat(conversions).hasValue(1);
 				});
 	}
 
 	@Test
-	void doesNotExposeTheRequestFactoryAsABean() {
-		contextRunner.run(context -> assertThat(context).doesNotHaveBean(VerifiedPermissionsRequestFactory.class));
+	void authorizerUsesTheFactoryOfACustomTemplate() {
+		AtomicInteger conversions = new AtomicInteger();
+		VerifiedPermissionsRequestFactory templateFactory = new VerifiedPermissionsRequestFactory() {
+			@Override
+			protected ActionIdentifier action(PolicyStoreTarget target, String action, String actionType) {
+				conversions.incrementAndGet();
+				return super.action(target, action, actionType);
+			}
+		};
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+
+		contextRunner.withBean(VerifiedPermissionsTemplate.class,
+				() -> new VerifiedPermissionsTemplate(client, templateFactory)).run(context -> {
+					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
+					alice.setAuthenticated(true);
+
+					context.getBean(VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
+							EntityRef.of("Photo", "1"), Map.of());
+
+					assertThat(conversions).as("request built with the template's factory").hasValue(1);
+				});
 	}
 
 	@Test
-	void crossRequestCacheIsDisabledByDefault() {
-		contextRunner.run(context -> assertThat(context).hasSingleBean(NoOpDecisionCache.class));
+	void configuredTokenModeReachesThePrincipalResolver() {
+		AtomicReference<TokenMode> receivedTokenMode = new AtomicReference<>();
+		PrincipalResolver resolver = (authentication, tokenMode) -> {
+			receivedTokenMode.set(tokenMode);
+			return PrincipalSource.accessToken("access-token-value");
+		};
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorizedWithToken(any(IsAuthorizedWithTokenRequest.class)))
+				.thenReturn(IsAuthorizedWithTokenResponse.builder().decision(Decision.ALLOW).build());
+
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.token-mode:access-token")
+				.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(PrincipalResolver.class, () -> resolver).run(context -> {
+					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
+					alice.setAuthenticated(true);
+
+					assertThat(context.getBean(VerifiedPermissionsAuthorizer.class)
+							.authorize(alice, "ViewPhoto", EntityRef.of("Photo", "1"), Map.of()).isGranted()).isTrue();
+
+					assertThat(receivedTokenMode).hasValue(TokenMode.ACCESS_TOKEN);
+					ArgumentCaptor<IsAuthorizedWithTokenRequest> captor = ArgumentCaptor
+							.forClass(IsAuthorizedWithTokenRequest.class);
+					verify(client).isAuthorizedWithToken(captor.capture());
+					assertThat(captor.getValue().policyStoreId()).isEqualTo("policy-store-alias/photos");
+					assertThat(captor.getValue().accessToken()).isEqualTo("access-token-value");
+					verify(client, times(0)).isAuthorized(any(IsAuthorizedRequest.class));
+				});
 	}
 
 	@Test
-	void selectsCaffeineCacheByDefaultWhenEnabled() {
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.enabled:true")
-				.run(context -> assertThat(context).hasSingleBean(CaffeineDecisionCache.class));
+	void entityResolverBeansAndAnnotatedEntitiesAreMapped() {
+		EntityResolver tenants = domainObject -> domainObject instanceof TenantId tenant
+				? Entity.of(EntityRef.of("Tenant", tenant.value()))
+				: null;
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(EntityResolver.class, () -> tenants).run(context -> {
+					assertThat(context).hasSingleBean(AnnotatedEntityResolver.class);
+					VerifiedPermissionsAuthorizer authorizer = context.getBean(VerifiedPermissionsAuthorizer.class);
+					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
+					alice.setAuthenticated(true);
+
+					authorizer.authorize(alice, "ViewTenant", new TenantId("t1"), Map.of());
+					authorizer.authorize(alice, "ViewPhoto", new AnnotatedPhoto("1", "Sunset"), Map.of());
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client, times(2)).isAuthorized(captor.capture());
+					IsAuthorizedRequest tenantRequest = captor.getAllValues().get(0);
+					assertThat(tenantRequest.resource().entityType()).isEqualTo("PhotoFlash::Tenant");
+					assertThat(tenantRequest.resource().entityId()).isEqualTo("t1");
+					assertThat(tenantRequest.entities().entityList()).extracting(item -> item.identifier().entityType())
+							.containsExactlyInAnyOrder("PhotoFlash::User", "PhotoFlash::Tenant");
+					IsAuthorizedRequest photoRequest = captor.getAllValues().get(1);
+					assertThat(photoRequest.resource().entityType()).isEqualTo("PhotoFlash::Photo");
+					assertThat(photoRequest.resource().entityId()).isEqualTo("1");
+					assertThat(photoRequest.entities().entityList())
+							.filteredOn(item -> item.identifier().entityType().equals("PhotoFlash::Photo"))
+							.singleElement()
+							.satisfies(item -> assertThat(item.attributes().get("title").string()).isEqualTo("Sunset"));
+				});
 	}
 
 	@Test
-	void enabledCacheWithoutCaffeineFailsWithActionableError() {
-		contextRunner.withClassLoader(new FilteredClassLoader(Caffeine.class))
-				.withPropertyValues("spring.cloud.aws.verified-permissions.cache.enabled:true")
-				.run(context -> assertThat(context).getFailure().rootCause()
-						.isInstanceOf(InvalidConfigurationPropertyValueException.class)
-						.hasMessageContaining("spring.cloud.aws.verified-permissions.cache.enabled")
-						.hasMessageContaining("com.github.ben-manes.caffeine:caffeine")
-						.hasMessageContaining("cache.enabled=false").hasMessageContaining("custom DecisionCache bean"));
+	void customPrincipalResolverReplacesTheDefault() {
+		PrincipalResolver services = (authentication, tokenMode) -> PrincipalSource
+				.entity(EntityRef.of("Service", "batch-job"));
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(PrincipalResolver.class, () -> services).run(context -> {
+					assertThat(context).hasSingleBean(PrincipalResolver.class);
+					assertThat(context).doesNotHaveBean(DefaultPrincipalResolver.class);
+					TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", List.of());
+					alice.setAuthenticated(true);
+
+					context.getBean(VerifiedPermissionsAuthorizer.class).authorize(alice, "ViewPhoto",
+							EntityRef.of("Photo", "1"), Map.of());
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client).isAuthorized(captor.capture());
+					assertThat(captor.getValue().principal().entityType()).isEqualTo("PhotoFlash::Service");
+					assertThat(captor.getValue().principal().entityId()).isEqualTo("batch-job");
+				});
 	}
 
 	@Test
@@ -513,29 +594,6 @@ class VerifiedPermissionsAutoConfigurationTest {
 					assertThat(context).hasNotFailed();
 					assertThat(context).getBean("avp").isInstanceOf(VerifiedPermissionsAuthorizer.class);
 				});
-	}
-
-	@Test
-	void missingCaffeineIsIgnoredWhileCacheIsDisabled() {
-		contextRunner.withClassLoader(new FilteredClassLoader(Caffeine.class))
-				.run(context -> assertThat(context).hasSingleBean(NoOpDecisionCache.class));
-	}
-
-	@Test
-	void customDecisionCacheReplacesMissingCaffeine() {
-		DecisionCache custom = new NoOpDecisionCache();
-		contextRunner.withClassLoader(new FilteredClassLoader(Caffeine.class))
-				.withPropertyValues("spring.cloud.aws.verified-permissions.cache.enabled:true")
-				.withBean(DecisionCache.class, () -> custom)
-				.run(context -> assertThat(context.getBean(DecisionCache.class)).isSameAs(custom));
-	}
-
-	@Test
-	void customDecisionCacheOverridesBuiltInCache() {
-		DecisionCache custom = new NoOpDecisionCache();
-		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.cache.enabled:true")
-				.withBean(DecisionCache.class, () -> custom)
-				.run(context -> assertThat(context.getBean(DecisionCache.class)).isSameAs(custom));
 	}
 
 	private void assertAdvisorOrders(Class<?> configuration) {
@@ -640,5 +698,12 @@ class VerifiedPermissionsAutoConfigurationTest {
 		public EntityRef findNothingById() {
 			return null;
 		}
+	}
+
+	record TenantId(String value) {
+	}
+
+	@AvpEntity("Photo")
+	record AnnotatedPhoto(@AvpEntityId String id, @AvpAttribute String title) {
 	}
 }

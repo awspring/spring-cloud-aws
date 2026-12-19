@@ -19,9 +19,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -90,8 +95,25 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void sharedActionCustomizationAppliesToSingleAndBatchRequests() {
+		VerifiedPermissionsRequestFactory custom = new VerifiedPermissionsRequestFactory() {
+			@Override
+			protected ActionIdentifier action(PolicyStoreTarget target, String action, String actionType) {
+				return super.action(target, "custom-" + action, actionType);
+			}
+		};
+		AuthorizationRequest single = AuthorizationRequest.of(alice, "ViewPhoto", EntityRef.of("Photo", "1"));
+		BatchAuthorizationRequest batch = new BatchAuthorizationRequest(alice,
+				List.of(BatchAuthorizationRequest.Item.of("ViewPhoto", EntityRef.of("Photo", "1"))), List.of());
+
+		assertThat(custom.isAuthorized(target, single).action().actionId()).isEqualTo("custom-ViewPhoto");
+		assertThat(custom.batchIsAuthorized(target, batch).get(0).requests().get(0).action().actionId())
+				.isEqualTo("custom-ViewPhoto");
+	}
+
+	@Test
 	void passesAwsDomainStringsThrough() {
-		PolicyStoreTarget unvalidatedTarget = new PolicyStoreTarget(" ", " ", "");
+		PolicyStoreTarget unvalidatedTarget = new PolicyStoreTarget(" ", " ");
 		AuthorizationRequest request = AuthorizationRequest.of(alice, "", new EntityRef("", "42"));
 
 		IsAuthorizedRequest sdkRequest = factory.isAuthorized(unvalidatedTarget, request);
@@ -110,45 +132,50 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void unqualifyRemovesOnlyTheTargetNamespace() {
-		assertThat(target.unqualify(new EntityRef("PhotoFlash::Photo", "1"))).isEqualTo(new EntityRef("Photo", "1"));
-		assertThat(target.unqualify(new EntityRef("Other::Photo", "1"))).isEqualTo(new EntityRef("Other::Photo", "1"));
-		assertThat(target.unqualify(new EntityRef("Photo", "1"))).isEqualTo(new EntityRef("Photo", "1"));
-		assertThat(new PolicyStoreTarget("ps", null).unqualify(new EntityRef("PhotoFlash::Photo", "1")))
-				.isEqualTo(new EntityRef("PhotoFlash::Photo", "1"));
+	void qualifiesTypesWithTheTargetNamespace() {
+		assertThat(target.qualifyType("Photo")).isEqualTo("PhotoFlash::Photo");
+		assertThat(target.qualify(new EntityRef("Photo", "1"))).isEqualTo(new EntityRef("PhotoFlash::Photo", "1"));
+		EntityRef qualified = new EntityRef("Other::Photo", "1");
+		assertThat(target.qualify(qualified)).isSameAs(qualified);
+		assertThat(new PolicyStoreTarget("ps", null).qualify(new EntityRef("Photo", "1")))
+				.isEqualTo(new EntityRef("Photo", "1"));
+		assertThatThrownBy(() -> new PolicyStoreTarget(null, "PhotoFlash")).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("policyStoreId must not be null");
 	}
 
 	@Test
-	void mergesTwoDefinitionsOfTheSameEntity() {
-		Entity first = new Entity(new EntityRef("Photo", "42"), Map.of("owner", "alice", "size", 7),
-				Set.of(EntityRef.of("Album", "a1")));
-		Entity second = new Entity(new EntityRef("PhotoFlash::Photo", "42"), Map.of("size", 7L, "tag", "cat"),
-				Set.of(EntityRef.of("PhotoFlash::Album", "a1"), EntityRef.of("Album", "a2")));
-
-		Entity merged = factory.mergeEntities(target, first, second);
-
-		assertThat(merged.ref()).isEqualTo(first.ref());
-		assertThat(merged.attributes()).containsOnly(Map.entry("owner", "alice"), Map.entry("size", 7),
-				Map.entry("tag", "cat"));
-		assertThat(merged.parents()).containsExactly(EntityRef.of("Album", "a1"), EntityRef.of("Album", "a2"));
-		assertThatThrownBy(() -> factory.mergeEntities(target, first, Entity.of(first.ref(), Map.of("owner", "bob"))))
-				.isInstanceOf(IllegalArgumentException.class)
-				.hasMessage("Conflicting definitions for entity Photo::\"42\": attribute owner has different values");
+	void bigIntegerOutsideTheLongRangeFailsWithItsPath() {
+		assertThat(factory.attributeValue(target, BigInteger.valueOf(Long.MAX_VALUE), "context.size").longValue())
+				.isEqualTo(Long.MAX_VALUE);
+		assertThatThrownBy(() -> factory.attributeValue(target, BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE),
+				"context.size")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("context.size")
+				.hasMessageContaining("outside the supported range");
 	}
 
 	@Test
-	void nullAttributesDoNotConflictWithCedarValues() {
-		EntityRef ref = EntityRef.of("Photo", "42");
-		Map<String, Object> absentOwner = new LinkedHashMap<>();
-		absentOwner.put("owner", null);
-		Entity absent = Entity.of(ref, absentOwner);
-		Entity alsoAbsent = Entity.of(ref, new LinkedHashMap<>(absentOwner));
-		Entity defined = Entity.of(ref, Map.of("owner", "alice"));
+	void datetimesKeepTheirProlepticYear() {
+		assertThat(factory.attributeValue(target, Instant.parse("0000-06-01T12:00:00Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("0000-06-01T12:00:00.000Z"));
+		assertThat(factory.attributeValue(target, Instant.parse("0001-06-01T12:00:00Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("0001-06-01T12:00:00.000Z"));
+		assertThat(factory.attributeValue(target, Instant.parse("9999-12-31T23:59:59.999999Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("9999-12-31T23:59:59.999Z"));
+		assertThat(factory.attributeValue(target, LocalDate.of(0, 6, 1), "context.on"))
+				.isEqualTo(AttributeValue.fromDatetime("0000-06-01"));
+	}
 
-		assertThat(factory.mergeEntities(target, absent, defined).attributes()).containsEntry("owner", "alice");
-		assertThat(factory.mergeEntities(target, defined, absent).attributes()).containsEntry("owner", "alice");
-		Entity twoAbsent = factory.mergeEntities(target, absent, alsoAbsent);
-		assertThat(factory.mergeEntities(target, twoAbsent, defined).attributes()).containsEntry("owner", "alice");
+	@Test
+	void datetimesOutsideCedarYearsFailWithTheirPath() {
+		List<Object> outOfRange = List.of(Instant.parse("-0001-12-31T23:59:59.999Z"),
+				LocalDateTime.of(-2030, 6, 1, 12, 0), Instant.parse("+10000-01-01T00:00:00Z"),
+				OffsetDateTime.of(-5, 6, 1, 12, 0, 0, 0, ZoneOffset.UTC), LocalDate.of(-1, 6, 1),
+				LocalDate.of(10000, 1, 1), Instant.MIN, Instant.MAX);
+
+		for (Object value : outOfRange) {
+			assertThatThrownBy(() -> factory.attributeValue(target, value, "context.at"))
+					.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("context.at")
+					.hasMessageContaining("0000-01-01 to 9999-12-31");
+		}
 	}
 
 	@Test
@@ -264,49 +291,129 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void mergesEntitiesThatDifferOnlyByNamespacePrefix() {
+	void sendsIdenticalDuplicateEntitiesOnce() {
+		Entity photo = new Entity(new EntityRef("Photo", "42"), Map.of("private", true),
+				Set.of(new EntityRef("Album", "a1")));
+		Entity photoCopy = new Entity(new EntityRef("Photo", "42"), Map.of("private", true),
+				Set.of(new EntityRef("Album", "a1")));
+		Entity album = Entity.of(new EntityRef("Album", "a1"));
+		Entity principalCopy = new Entity(new EntityRef("User", "alice"), Map.of(),
+				Set.of(new EntityRef("Role", "ADMIN")));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", photo.ref(), Map.of(),
+				List.of(photo, album, photoCopy, principalCopy, album));
+
+		List<EntityItem> entities = factory.isAuthorized(target, request).entities().entityList();
+
+		assertThat(entities).extracting(EntityItem::identifier).containsExactly(id("PhotoFlash::User", "alice"),
+				id("PhotoFlash::Photo", "42"), id("PhotoFlash::Album", "a1"));
+		assertThat(entities.get(1).parents()).containsExactly(id("PhotoFlash::Album", "a1"));
+	}
+
+	@Test
+	void sendsAnEntitySharedByBatchItemsOncePerChunk() {
+		Entity album = new Entity(new EntityRef("Album", "a1"), Map.of("owner", "alice"), Set.of());
+		List<BatchAuthorizationRequest.Item> items = IntStream.range(0, 35)
+				.mapToObj(i -> new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "p" + i),
+						Map.of(), List.of(new Entity(album.ref(), Map.of("owner", "alice"), Set.of()))))
+				.toList();
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, items, List.of(album)));
+		List<BatchIsAuthorizedWithTokenRequest> tokenRequests = factory.batchIsAuthorizedWithToken(target,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"), items, List.of(album)));
+
+		assertThat(requests).extracting(request -> request.requests().size()).containsExactly(30, 5);
+		assertThat(requests)
+				.allSatisfy(request -> assertThat(request.entities().entityList()).extracting(EntityItem::identifier)
+						.containsExactly(id("PhotoFlash::User", "alice"), id("PhotoFlash::Album", "a1")));
+		assertThat(tokenRequests).hasSize(2).allSatisfy(request -> assertThat(request.entities().entityList())
+				.extracting(EntityItem::identifier).containsExactly(id("PhotoFlash::Album", "a1")));
+	}
+
+	@Test
+	void rejectsDifferentDefinitionsOfOneEntityInABatchChunk() {
+		Entity aliceAlbum = new Entity(new EntityRef("Album", "a1"), Map.of("owner", "alice"), Set.of());
+		Entity bobAlbum = new Entity(new EntityRef("Album", "a1"), Map.of("owner", "bob"), Set.of());
+		BatchAuthorizationRequest.Item first = new BatchAuthorizationRequest.Item("ViewPhoto",
+				new EntityRef("Photo", "1"), Map.of(), List.of(aliceAlbum));
+		BatchAuthorizationRequest.Item second = new BatchAuthorizationRequest.Item("ViewPhoto",
+				new EntityRef("Photo", "2"), Map.of(), List.of(bobAlbum));
+
+		assertThatThrownBy(() -> factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, List.of(first, second), List.of())))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Album::\"a1\" is defined more than once");
+		assertThatThrownBy(() -> factory.batchIsAuthorizedWithToken(target,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"), List.of(first, second), List.of())))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Album::\"a1\" is defined more than once");
+		assertThatThrownBy(() -> factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, List.of(first), List.of(bobAlbum))))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Album::\"a1\" is defined more than once");
+	}
+
+	@Test
+	void comparesEntitiesOnlyWithinOneBatchChunk() {
+		// Each SDK request is checked on its own, so items in different chunks may define an entity differently.
+		Entity aliceAlbum = new Entity(new EntityRef("Album", "a1"), Map.of("owner", "alice"), Set.of());
+		Entity bobAlbum = new Entity(new EntityRef("Album", "a1"), Map.of("owner", "bob"), Set.of());
+		List<BatchAuthorizationRequest.Item> items = IntStream.range(0, 31)
+				.mapToObj(i -> new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "p" + i),
+						Map.of(), List.of(i < 30 ? aliceAlbum : bobAlbum)))
+				.toList();
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
+				new BatchAuthorizationRequest(alice, items, List.of()));
+
+		assertThat(requests).hasSize(2);
+		assertThat(requests).extracting(request -> request.entities().entityList().get(1).attributes().get("owner"))
+				.containsExactly(AttributeValue.fromString("alice"), AttributeValue.fromString("bob"));
+	}
+
+	@Test
+	void rejectsQualifiedAndUnqualifiedRefsOfOneEntityWithDifferentContent() {
 		Entity plain = new Entity(new EntityRef("Photo", "42"), Map.of("private", true), Set.of());
 		Entity qualified = new Entity(new EntityRef("PhotoFlash::Photo", "42"), Map.of("owner", "alice"),
 				Set.of(new EntityRef("Album", "a1")));
 		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
 				List.of(plain, qualified));
 
-		List<EntityItem> entities = factory.isAuthorized(target, request).entities().entityList();
+		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("PhotoFlash::Photo::\"42\" is defined more than once");
 
-		assertThat(entities).extracting(EntityItem::identifier).containsExactly(id("PhotoFlash::User", "alice"),
-				id("PhotoFlash::Photo", "42"));
-		assertThat(entities.get(1).attributes()).containsKeys("private", "owner");
-		assertThat(entities.get(1).parents()).containsExactly(id("PhotoFlash::Album", "a1"));
-	}
-
-	@Test
-	void mergesCanonicalCedarSetsAndDeduplicatesParentAliases() {
-		Entity plain = new Entity(new EntityRef("Photo", "42"), Map.of("tags", List.of("a", "b", "a")),
-				Set.of(new EntityRef("Album", "a1")));
-		Entity qualified = new Entity(new EntityRef("PhotoFlash::Photo", "42"),
-				Map.of("tags",
-						AttributeValue
-								.fromSet(List.of(AttributeValue.fromString("b"), AttributeValue.fromString("a")))),
-				Set.of(new EntityRef("PhotoFlash::Album", "a1")));
-		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
-				List.of(plain, qualified));
-
-		EntityItem photo = factory.isAuthorized(target, request).entities().entityList().stream()
-				.filter(item -> item.identifier().equals(id("PhotoFlash::Photo", "42"))).findFirst().orElseThrow();
-
-		assertThat(photo.parents()).containsExactly(id("PhotoFlash::Album", "a1"));
-	}
-
-	@Test
-	void keepsExplicitSdkEntityNamespacesWhenComparingDuplicates() {
-		Entity plain = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
-		Entity rawSdk = Entity.of(new EntityRef("PhotoFlash::Photo", "42"),
+		Entity plainOwner = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
+		Entity rawSdkOwner = Entity.of(new EntityRef("PhotoFlash::Photo", "42"),
 				Map.of("owner", AttributeValue.fromEntityIdentifier(id("User", "alice"))));
+		AuthorizationRequest rawSdk = new AuthorizationRequest(alice, "ViewPhoto", plainOwner.ref(), Map.of(),
+				List.of(plainOwner, rawSdkOwner));
+
+		assertThatThrownBy(() -> factory.isAuthorized(target, rawSdk)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("is defined more than once");
+	}
+
+	@Test
+	void comparesDuplicatesWithEntityEqualsNotTheirWireForm() {
+		Entity plain = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
+		Entity rawSdk = Entity.of(new EntityRef("Photo", "42"),
+				Map.of("owner", AttributeValue.fromEntityIdentifier(id("PhotoFlash::User", "alice"))));
 		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
 				List.of(plain, rawSdk));
 
+		assertThat(factory.entityItem(target, plain)).isEqualTo(factory.entityItem(target, rawSdk));
 		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("Conflicting definitions");
+				.hasMessageContaining("is defined more than once");
+	}
+
+	@Test
+	void rejectsARequestEntityThatRedefinesThePrincipal() {
+		Entity redefined = new Entity(new EntityRef("PhotoFlash::User", "alice"), Map.of(),
+				Set.of(new EntityRef("Role", "ADMIN"), new EntityRef("Role", "OWNER")));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
+				Map.of(), List.of(redefined));
+
+		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("PhotoFlash::User::\"alice\" is defined more than once");
 	}
 
 	@Test
@@ -364,7 +471,7 @@ class VerifiedPermissionsRequestFactoryTests {
 
 	@Test
 	void tokenBatchesIncludeItemEntitiesForChunk() {
-		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash", "photos");
+		PolicyStoreTarget tokenTarget = new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash");
 		List<BatchAuthorizationRequest.Item> items = List.of(
 				new BatchAuthorizationRequest.Item("ViewPhoto", new EntityRef("Photo", "1"), Map.of(),
 						List.of(Entity.of(new EntityRef("Album", "a1")))),
@@ -404,7 +511,8 @@ class VerifiedPermissionsRequestFactoryTests {
 				List.of(alicePhoto, bobPhoto));
 
 		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("Conflicting definitions");
+				.hasMessage("Entity Photo::\"42\" is defined more than once with different attributes or parents."
+						+ " Define each entity once.");
 	}
 
 	@Test
@@ -467,12 +575,12 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void formatsDecimalsWithoutChangingTheirValues() {
+	void formatsValidCedarDecimalsWithoutScientificNotationOrRounding() {
 		assertThat(attributeValue(0.1f)).isEqualTo(AttributeValue.fromDecimal("0.1"));
 		assertThat(attributeValue(2.5d)).isEqualTo(AttributeValue.fromDecimal("2.5"));
-		assertThat(attributeValue(0.1 + 0.2)).isEqualTo(AttributeValue.fromDecimal("0.30000000000000004"));
-		assertThat(attributeValue(1.23455d)).isEqualTo(AttributeValue.fromDecimal("1.23455"));
-		assertThat(attributeValue(new BigDecimal("1.50000"))).isEqualTo(AttributeValue.fromDecimal("1.50000"));
+		assertThat(attributeValue(1.0E7)).isEqualTo(AttributeValue.fromDecimal("10000000.0"));
+		assertThat(attributeValue(0.0001)).isEqualTo(AttributeValue.fromDecimal("0.0001"));
+		assertThat(attributeValue(new BigDecimal("1.50000"))).isEqualTo(AttributeValue.fromDecimal("1.5"));
 		assertThat(attributeValue(new BigDecimal("100"))).isEqualTo(AttributeValue.fromDecimal("100.0"));
 		assertThat(attributeValue(new BigDecimal("-0.1234"))).isEqualTo(AttributeValue.fromDecimal("-0.1234"));
 		assertThat(attributeValue(new BigDecimal("922337203685477.5807")))
@@ -480,13 +588,21 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void leavesDecimalValidationToVerifiedPermissions() {
-		assertThat(attributeValue(new BigDecimal("1.23456"))).isEqualTo(AttributeValue.fromDecimal("1.23456"));
-		assertThat(attributeValue(new BigDecimal("922337203685477.5808")))
-				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5808"));
-		assertThat(attributeValue(1e20)).isEqualTo(AttributeValue.fromDecimal("1.0E20"));
-		assertThat(attributeValue(Double.NaN)).isEqualTo(AttributeValue.fromDecimal("NaN"));
-		assertThat(attributeValue(Double.POSITIVE_INFINITY)).isEqualTo(AttributeValue.fromDecimal("Infinity"));
+	void rejectsDecimalsThatRequireRoundingOrExceedCedarRange() {
+		assertThatThrownBy(() -> attributeValue(0.1 + 0.2)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("without rounding").hasMessageContaining("four fractional digits");
+		assertThatThrownBy(() -> attributeValue(1.23455d)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("without rounding");
+		assertThatThrownBy(() -> attributeValue(new BigDecimal("1.23456"))).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("without rounding");
+		assertThatThrownBy(() -> attributeValue(new BigDecimal("922337203685477.5808")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the supported range");
+		assertThatThrownBy(() -> attributeValue(1e20)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("outside the supported range");
+		assertThatThrownBy(() -> attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("to a Cedar decimal");
+		assertThatThrownBy(() -> attributeValue(Double.POSITIVE_INFINITY)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("to a Cedar decimal");
 	}
 
 	@Test

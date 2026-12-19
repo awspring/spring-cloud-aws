@@ -20,22 +20,46 @@ import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.PolicyStoreTarget;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
+import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedRequest;
 
 /**
  * In-memory policy store for tests: allows exactly the {@code "<action> <resource>"} pairs it was given, for example
- * {@code "ViewPhoto Photo::\"1\""}.
+ * {@code "ViewPhoto Photo::\"1\""}. Like {@code VerifiedPermissionsTemplate}, it converts every request with the
+ * default {@link VerifiedPermissionsRequestFactory} first, so requests the factory rejects fail here too.
  */
 public class PolicyStub {
 
 	private final Set<String> allowed;
 
+	private final VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
+
+	/**
+	 * Requests sent one at a time with {@code authorize}.
+	 */
 	final List<AuthorizationRequest> requests = new CopyOnWriteArrayList<>();
 
+	/**
+	 * Requests sent with {@code authorizeAll}, as the operations received them.
+	 */
 	final List<BatchAuthorizationRequest> batchRequests = new CopyOnWriteArrayList<>();
+
+	/**
+	 * Every authorization question in the order it was asked: single requests and batch items, each batch item with the
+	 * principal of its batch.
+	 */
+	final List<AuthorizationRequest> questions = new CopyOnWriteArrayList<>();
+
+	/**
+	 * The SDK batch requests the request factory built from {@link #batchRequests}, at most 30 items each.
+	 */
+	final List<BatchIsAuthorizedRequest> sdkBatches = new CopyOnWriteArrayList<>();
+
+	final AtomicInteger singleCalls = new AtomicInteger();
 
 	final AtomicInteger batchCalls = new AtomicInteger();
 
@@ -52,15 +76,22 @@ public class PolicyStub {
 		return new VerifiedPermissionsOperations() {
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				requestFactory.isAuthorized(target, request);
+				singleCalls.incrementAndGet();
 				requests.add(request);
+				questions.add(request);
 				return decide(request.action(), request.resource());
 			}
 
 			@Override
 			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
 					BatchAuthorizationRequest request) {
+				List<BatchIsAuthorizedRequest> sdkRequests = requestFactory.batchIsAuthorized(target, request);
 				batchCalls.incrementAndGet();
 				batchRequests.add(request);
+				sdkBatches.addAll(sdkRequests);
+				request.items().forEach(item -> questions.add(new AuthorizationRequest(request.principal(),
+						item.action(), item.resource(), item.context(), item.entities(), item.actionType())));
 				return request.items().stream().map(item -> decide(item.action(), item.resource())).toList();
 			}
 		};

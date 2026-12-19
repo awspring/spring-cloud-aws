@@ -95,7 +95,7 @@ class DefaultPrincipalResolverTests {
 	}
 
 	@Test
-	void readsOidcIdTokenAndItsTrustedExpiry() {
+	void readsOidcIdToken() {
 		Instant issuedAt = Instant.parse("2026-11-05T07:59:00Z");
 		Instant expiresAt = Instant.parse("2026-11-05T08:00:00Z");
 		OidcIdToken idToken = new OidcIdToken("raw.id.token", issuedAt, expiresAt, Map.of("sub", "alice"));
@@ -105,21 +105,6 @@ class DefaultPrincipalResolverTests {
 		PrincipalSource source = new DefaultPrincipalResolver().resolve(authentication, TokenMode.IDENTITY_TOKEN);
 
 		assertThat(source).isEqualTo(PrincipalSource.identityToken("raw.id.token"));
-		assertThat(DefaultPrincipalResolver.tokenExpiry(authentication, "raw.id.token")).isEqualTo(expiresAt);
-	}
-
-	@Test
-	void tokenExpiryIsTrustedOnlyForTheTokenTheAuthenticationHolds() {
-		Instant expiresAt = Instant.parse("2026-11-05T08:00:00Z");
-		Jwt jwt = Jwt.withTokenValue("raw.jwt.value").header("alg", "none").subject("alice")
-				.issuedAt(expiresAt.minusSeconds(60)).expiresAt(expiresAt).build();
-		JwtAuthenticationToken authentication = new JwtAuthenticationToken(jwt, List.of());
-
-		assertThat(DefaultPrincipalResolver.tokenExpiry(authentication, "raw.jwt.value")).isEqualTo(expiresAt);
-		assertThat(DefaultPrincipalResolver.tokenExpiry(authentication, "another.jwt.value")).isNull();
-		assertThat(DefaultPrincipalResolver.tokenExpiry(new TestingAuthenticationToken("alice", "pw"), "raw.jwt.value"))
-				.isNull();
-		assertThat(DefaultPrincipalResolver.tokenExpiry(null, "raw.jwt.value")).isNull();
 	}
 
 	@Test

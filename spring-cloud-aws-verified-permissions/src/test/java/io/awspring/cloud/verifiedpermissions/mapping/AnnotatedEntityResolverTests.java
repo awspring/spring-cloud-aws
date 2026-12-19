@@ -49,6 +49,17 @@ class AnnotatedEntityResolverTests {
 	}
 
 	@Test
+	void mapsArraysOfIdsLikeCollections() {
+		Entity entity = resolver.resolve(new Document("d1", new String[] { "f1", null, "f2" }, new long[] { 7L },
+				new String[] { "alice", "bob" }));
+
+		assertThat(entity.parents()).containsExactly(new EntityRef("Folder", "f1"), new EntityRef("Folder", "f2"),
+				new EntityRef("Team", "7"));
+		assertThat(entity.attributes()).containsEntry("editors",
+				List.of(new EntityRef("User", "alice"), new EntityRef("User", "bob")));
+	}
+
+	@Test
 	void ignoresUnannotatedTypes() {
 		assertThat(resolver.resolve("plain string")).isNull();
 	}
@@ -98,6 +109,11 @@ class AnnotatedEntityResolverTests {
 	@AvpEntity("Duplicate")
 	record DuplicateAttributes(@AvpEntityId String id, @AvpAttribute("owner") String first,
 			@AvpAttribute String owner) {
+	}
+
+	@AvpEntity("Document")
+	record Document(@AvpEntityId String id, @AvpParent("Folder") String[] folders, @AvpParent("Team") long[] teams,
+			@AvpAttribute(entityType = "User") String[] editors) {
 	}
 
 	@AvpEntity("Inherited")

@@ -19,23 +19,18 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 
 /**
- * Immutable destination and naming rules for one authorization call.
+ * The policy store an authorization request is sent to, and the Cedar namespace added to entity and action types that
+ * do not have one.
  *
  * @param policyStoreId policy store id or alias
  * @param namespace Cedar namespace, if any
- * @param cachePartition application-controlled cache partition or policy epoch
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace, String cachePartition) {
+public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
 
 	public PolicyStoreTarget {
 		Assert.notNull(policyStoreId, "policyStoreId must not be null");
-		Assert.notNull(cachePartition, "cachePartition must not be null");
-	}
-
-	public PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
-		this(policyStoreId, namespace, policyStoreId);
 	}
 
 	/**
@@ -51,16 +46,5 @@ public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace
 	public EntityRef qualify(EntityRef ref) {
 		String type = qualifyType(ref.type());
 		return type.equals(ref.type()) ? ref : new EntityRef(type, ref.id());
-	}
-
-	/**
-	 * Returns the reference with this target's namespace removed from its type, the form entity loaders are asked
-	 * about. Types in other namespaces are returned unchanged.
-	 */
-	public EntityRef unqualify(EntityRef ref) {
-		if (namespace != null && ref.type().startsWith(namespace + "::")) {
-			return new EntityRef(ref.type().substring(namespace.length() + 2), ref.id());
-		}
-		return ref;
 	}
 }

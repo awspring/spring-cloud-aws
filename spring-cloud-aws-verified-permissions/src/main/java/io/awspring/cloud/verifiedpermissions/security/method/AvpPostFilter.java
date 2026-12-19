@@ -15,7 +15,6 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
@@ -24,9 +23,8 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Removes the returned elements the current user may not perform the action on. Elements with identical effective
- * entity graphs are checked with {@code BatchIsAuthorized}, up to 30 per call. Elements with different graphs are
- * evaluated separately so that one element's entities cannot influence another element's decision. Order is preserved
+ * Removes the returned elements the current user may not perform the action on. Each element becomes one item of a
+ * Verified Permissions batch call, up to 30 items per call; a single element is sent as one request. Order is preserved
  * and a new collection is returned. A {@code Set} stays a set of the same kind; any other collection keeps its
  * duplicates, and the result is of the declared return type.
  * <p>
@@ -65,16 +63,4 @@ public @interface AvpPostFilter {
 	 * Per-item SpEL expression for Cedar context. The current element is {@code filterObject}.
 	 */
 	String context() default "";
-
-	/**
-	 * Principal mode for this call, or {@link TokenModeOverride#DEFAULT}.
-	 */
-	TokenModeOverride tokenMode() default TokenModeOverride.DEFAULT;
-
-	/**
-	 * Related-entity traversal depth for every element. The default, {@code -1}, uses
-	 * {@code spring.cloud.aws.verified-permissions.entity-loading.max-depth}. A depth set on the {@link #query()}
-	 * result takes precedence.
-	 */
-	int maxDepth() default -1;
 }
