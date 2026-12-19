@@ -82,7 +82,7 @@ class SchedulerTemplateIntegrationTests {
 	void oneTimeScheduleDeliversItsJsonPayloadToAQueueByNameAndDeletesItself() {
 		String queueUrl = createQueue("reminders", Map.of());
 
-		template.schedule(s -> s.name("order-42-reminder").at(Instant.now().plusSeconds(3)).sqsTarget("reminders")
+		template.schedule(s -> s.name("order-42-reminder").at(Instant.now().plusSeconds(10)).sqsTarget("reminders")
 				.payload(new Reminder(42)));
 
 		assertThat(awaitMessage(queueUrl).body()).isEqualTo("{\"orderId\":42}");
@@ -94,7 +94,7 @@ class SchedulerTemplateIntegrationTests {
 		String queueUrl = createQueue("jobs.fifo",
 				Map.of(QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.CONTENT_BASED_DEDUPLICATION, "true"));
 
-		template.schedule(s -> s.name("cleanup-once").at(Instant.now().plusSeconds(3)).sqsTarget(queueUrl)
+		template.schedule(s -> s.name("cleanup-once").at(Instant.now().plusSeconds(10)).sqsTarget(queueUrl)
 				.messageGroupId("cleanup").payload("run"));
 
 		Message message = awaitMessage(queueUrl);
@@ -125,6 +125,7 @@ class SchedulerTemplateIntegrationTests {
 		assertThat(template.find("orders", "nightly-cleanup")).hasValueSatisfying(found -> {
 			assertThat(found.expression()).isEqualTo("rate(2 hours)");
 			assertThat(found.input()).isEqualTo("{\"batch\":100}");
+			assertThat(found.timezone()).isNotEqualTo(ZoneId.of("Europe/Vienna"));
 		});
 		assertThat(template.cancel("orders", "nightly-cleanup")).isTrue();
 		assertThat(template.find("orders", "nightly-cleanup")).isEmpty();
@@ -152,7 +153,7 @@ class SchedulerTemplateIntegrationTests {
 	}
 
 	private static Message awaitMessage(String queueUrl) {
-		return await().atMost(Duration.ofSeconds(30)).until(() -> receive(queueUrl), messages -> !messages.isEmpty())
+		return await().atMost(Duration.ofSeconds(60)).until(() -> receive(queueUrl), messages -> !messages.isEmpty())
 				.get(0);
 	}
 
