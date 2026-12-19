@@ -52,6 +52,9 @@ import software.amazon.awssdk.services.scheduler.model.ThrottlingException;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.UpdateScheduleResponse;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Tests for {@link SchedulerTemplate}.
@@ -149,6 +152,27 @@ class SchedulerTemplateTests {
 	}
 
 	@Test
+	void customJsonMapperIsUsed() {
+		JsonMapper snakeCaseMapper = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+				.build();
+		SchedulerTemplate snakeCaseTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).jsonMapper(snakeCaseMapper).build();
+
+		snakeCaseTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload(new Reminder(42)));
+
+		assertThat(capturedCreateRequest().target().input()).isEqualTo("{\"order_id\":42}");
+	}
+
+	@Test
+	void payloadSerializationFailurePropagatesUnwrapped() {
+		assertThatThrownBy(() -> this.template.schedule(
+				s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload(new FailingPayload())))
+				.isInstanceOf(JacksonException.class).isNotInstanceOf(SchedulerOperationException.class);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
 	void sqsTargetWithMessageGroupIdSetsSqsParameters() {
 		String fifoQueueArn = "arn:aws:sqs:eu-west-1:123456789012:jobs.fifo";
 
@@ -219,7 +243,9 @@ class SchedulerTemplateTests {
 						s -> s.name("n").rate(daily).timezone(vienna).target(QUEUE_ARN).payload("{}")),
 				invalid("timezone can only be used with cron",
 						s -> s.name("n").at(time).timezone(vienna).target(QUEUE_ARN).payload("{}")),
-				invalid("payload must be set", s -> s.name("n").rate(daily).target(QUEUE_ARN)));
+				invalid("payload must be set", s -> s.name("n").rate(daily).target(QUEUE_ARN)),
+				invalid("without the cron(...) wrapper",
+						s -> s.name("n").cron("cron(0 2 * * ? *)").target(QUEUE_ARN).payload("{}")));
 	}
 
 	@ParameterizedTest
@@ -237,8 +263,9 @@ class SchedulerTemplateTests {
 
 		assertThatThrownBy(() -> this.template.schedule(
 				s -> s.name("reminder").groupName("orders").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
-				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("schedule")
-				.hasMessageContaining("orders/reminder").cause().isSameAs(conflict);
+				.isInstanceOf(SchedulerOperationException.class)
+				.hasMessageStartingWith("EventBridge Scheduler schedule failed").hasMessageContaining("orders/reminder")
+				.cause().isSameAs(conflict);
 	}
 
 	@Test
@@ -420,6 +447,14 @@ class SchedulerTemplateTests {
 	}
 
 	record Reminder(int orderId) {
+	}
+
+	static class FailingPayload {
+
+		public String getName() {
+			throw new IllegalStateException("boom");
+		}
+
 	}
 
 }

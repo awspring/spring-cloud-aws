@@ -112,6 +112,15 @@ class SchedulerTemplateObservationTests {
 	}
 
 	@Test
+	void sqsTargetWithoutResolverIsNotObserved() {
+		assertThatThrownBy(() -> this.template
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}")))
+				.isInstanceOf(IllegalStateException.class);
+
+		TestObservationRegistryAssert.then(this.registry).doesNotHaveAnyObservation();
+	}
+
+	@Test
 	void customConventionAddsKeyValues() {
 		SchedulerTemplate customTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
 				.defaultRoleArn(ROLE_ARN).observationRegistry(this.registry)
