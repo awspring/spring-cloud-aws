@@ -31,7 +31,8 @@ public interface SchedulerOperations {
 	 * @param options sets the schedule's name, expression, target and payload, see {@link ScheduleOptions}
 	 * @return the created schedule
 	 * @throws IllegalArgumentException if the options are incomplete or contradict each other
-	 * @throws IllegalStateException if sqsTarget is a queue name or URL and no SqsQueueResolver is configured
+	 * @throws IllegalStateException if no SqsQueueResolver is configured and sqsTarget is a queue name or URL, or
+	 *     propagateTraceContext is set
 	 * @throws SchedulerOperationException if AWS rejects the call, for example because a schedule with the same name
 	 *     already exists in the group
 	 */
@@ -43,7 +44,8 @@ public interface SchedulerOperations {
 	 * @param options sets the schedule's name, expression, target and payload, see {@link ScheduleOptions}
 	 * @return the replaced schedule
 	 * @throws IllegalArgumentException if the options are incomplete or contradict each other
-	 * @throws IllegalStateException if sqsTarget is a queue name or URL and no SqsQueueResolver is configured
+	 * @throws IllegalStateException if no SqsQueueResolver is configured and sqsTarget is a queue name or URL, or
+	 *     propagateTraceContext is set
 	 * @throws SchedulerOperationException if AWS rejects the call, for example because the schedule does not exist
 	 */
 	Schedule reschedule(Consumer<ScheduleOptions> options);

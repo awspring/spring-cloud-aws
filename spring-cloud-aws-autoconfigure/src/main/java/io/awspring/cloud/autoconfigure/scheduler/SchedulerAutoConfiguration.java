@@ -96,7 +96,7 @@ public class SchedulerAutoConfiguration {
 
 		@Bean
 		@ConditionalOnMissingBean
-		SqsQueueResolver queueResolver(SqsAsyncClient sqsAsyncClient) {
+		SqsQueueResolver sqsQueueResolver(SqsAsyncClient sqsAsyncClient) {
 			return new SqsAsyncClientQueueResolver(sqsAsyncClient);
 		}
 

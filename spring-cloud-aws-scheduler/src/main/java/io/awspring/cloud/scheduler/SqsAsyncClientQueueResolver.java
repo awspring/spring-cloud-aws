@@ -32,9 +32,9 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * <li>a URL with {@code GetQueueAttributes(QueueArn)},</li>
  * <li>an ARN with {@code GetQueueUrl} for the queue name and owner account in the ARN.</li>
  * </ul>
- * The ARN is not derived from the URL, because the URLs of local emulators carry no region. Concurrent first lookups of
- * the same queue may each call SQS; the first result is kept. Failed lookups are not cached, and the SDK exception is
- * rethrown as is.
+ * The ARN is not derived from the URL, because the URLs of local emulators carry no region. A queue ARN is looked up in
+ * the region of the {@code SqsAsyncClient}. Concurrent first lookups of the same queue may each call SQS; the first
+ * result is kept. Failed lookups are not cached, and the SDK exception is rethrown as is.
  *
  * @author Dominik Kovács
  * @since 4.3.0
@@ -79,7 +79,7 @@ public class SqsAsyncClientQueueResolver implements SqsQueueResolver {
 	private String lookUpUrlOfArn(String queueArn) {
 		// arn:partition:sqs:region:account:name
 		String[] parts = queueArn.split(":", 6);
-		Assert.isTrue(parts.length == 6 && !parts[4].isEmpty() && !parts[5].isEmpty(),
+		Assert.isTrue(parts.length == 6 && "sqs".equals(parts[2]) && !parts[4].isEmpty() && !parts[5].isEmpty(),
 				() -> "Queue ARN '" + queueArn + "' must have the form arn:<partition>:sqs:<region>:<account>:<name>");
 		return join(this.sqsAsyncClient
 				.getQueueUrl(GetQueueUrlRequest.builder().queueName(parts[5]).queueOwnerAWSAccountId(parts[4]).build()))

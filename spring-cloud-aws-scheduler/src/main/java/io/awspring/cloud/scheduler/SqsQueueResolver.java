@@ -29,8 +29,11 @@ package io.awspring.cloud.scheduler;
 public interface SqsQueueResolver {
 
 	/**
+	 * Throws if the queue cannot be resolved; {@link SchedulerTemplate} wraps an {@code SdkException} in a
+	 * {@link SchedulerOperationException}.
 	 * @param queue a queue name, URL or ARN
 	 * @return the queue's ARN and URL
+	 * @throws RuntimeException if the queue does not exist or cannot be looked up
 	 */
 	SqsQueue resolve(String queue);
 

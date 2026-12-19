@@ -157,7 +157,7 @@ class SchedulerAutoConfigurationTests {
 	}
 
 	@Test
-	void sqsAsyncClientBeanEnablesQueueArnResolution() {
+	void sqsAsyncClientBeanEnablesQueueResolution() {
 		this.contextRunner.withBean(SqsAsyncClient.class, () -> mock(SqsAsyncClient.class))
 				.run(context -> assertThat(context).getBean(SqsQueueResolver.class)
 						.isInstanceOf(SqsAsyncClientQueueResolver.class));
