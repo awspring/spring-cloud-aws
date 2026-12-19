@@ -38,19 +38,21 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
 
 /**
- * Tests for {@link SqsQueueArnResolver}.
+ * Tests for {@link SqsAsyncClientQueueResolver}.
  *
  * @author Dominik Kovács
  */
-class SqsQueueArnResolverTests {
+class SqsAsyncClientQueueResolverTests {
 
 	private static final String QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/reminders";
 
 	private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:123456789012:reminders";
 
+	private static final SqsQueue QUEUE = new SqsQueue(QUEUE_ARN, QUEUE_URL);
+
 	private final SqsAsyncClient sqsAsyncClient = mock(SqsAsyncClient.class);
 
-	private final SqsQueueArnResolver resolver = new SqsQueueArnResolver(this.sqsAsyncClient);
+	private final SqsAsyncClientQueueResolver resolver = new SqsAsyncClientQueueResolver(this.sqsAsyncClient);
 
 	@BeforeEach
 	void stubSqs() {
@@ -63,11 +65,12 @@ class SqsQueueArnResolverTests {
 
 	@Test
 	void resolvesQueueNameThroughItsUrl() {
-		assertThat(this.resolver.resolveQueueArn("reminders")).isEqualTo(QUEUE_ARN);
+		assertThat(this.resolver.resolve("reminders")).isEqualTo(QUEUE);
 
 		ArgumentCaptor<GetQueueUrlRequest> urlRequest = ArgumentCaptor.forClass(GetQueueUrlRequest.class);
 		verify(this.sqsAsyncClient).getQueueUrl(urlRequest.capture());
 		assertThat(urlRequest.getValue().queueName()).isEqualTo("reminders");
+		assertThat(urlRequest.getValue().queueOwnerAWSAccountId()).isNull();
 		ArgumentCaptor<GetQueueAttributesRequest> attributesRequest = ArgumentCaptor
 				.forClass(GetQueueAttributesRequest.class);
 		verify(this.sqsAsyncClient).getQueueAttributes(attributesRequest.capture());
@@ -77,22 +80,41 @@ class SqsQueueArnResolverTests {
 
 	@Test
 	void resolvesQueueUrlWithoutLookingUpTheUrl() {
-		assertThat(this.resolver.resolveQueueArn(QUEUE_URL)).isEqualTo(QUEUE_ARN);
+		assertThat(this.resolver.resolve(QUEUE_URL)).isEqualTo(QUEUE);
 
 		verify(this.sqsAsyncClient, never()).getQueueUrl(any(GetQueueUrlRequest.class));
 	}
 
 	@Test
 	void resolvesAnHttpQueueUrl() {
-		assertThat(this.resolver.resolveQueueArn("http://localhost:4566/000000000000/reminders")).isEqualTo(QUEUE_ARN);
+		String localUrl = "http://localhost:4566/000000000000/reminders";
+
+		assertThat(this.resolver.resolve(localUrl)).isEqualTo(new SqsQueue(QUEUE_ARN, localUrl));
 
 		verify(this.sqsAsyncClient, never()).getQueueUrl(any(GetQueueUrlRequest.class));
 	}
 
 	@Test
-	void cachesResolvedArns() {
-		this.resolver.resolveQueueArn("reminders");
-		this.resolver.resolveQueueArn("reminders");
+	void resolvesQueueArnThroughTheOwnerAccount() {
+		assertThat(this.resolver.resolve(QUEUE_ARN)).isEqualTo(QUEUE);
+
+		ArgumentCaptor<GetQueueUrlRequest> urlRequest = ArgumentCaptor.forClass(GetQueueUrlRequest.class);
+		verify(this.sqsAsyncClient).getQueueUrl(urlRequest.capture());
+		assertThat(urlRequest.getValue().queueName()).isEqualTo("reminders");
+		assertThat(urlRequest.getValue().queueOwnerAWSAccountId()).isEqualTo("123456789012");
+		verify(this.sqsAsyncClient, never()).getQueueAttributes(any(GetQueueAttributesRequest.class));
+	}
+
+	@Test
+	void rejectsAMalformedQueueArn() {
+		assertThatThrownBy(() -> this.resolver.resolve("arn:aws:sqs:eu-west-1"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("arn:aws:sqs:eu-west-1");
+	}
+
+	@Test
+	void cachesResolvedQueues() {
+		this.resolver.resolve("reminders");
+		this.resolver.resolve("reminders");
 
 		verify(this.sqsAsyncClient, times(1)).getQueueUrl(any(GetQueueUrlRequest.class));
 		verify(this.sqsAsyncClient, times(1)).getQueueAttributes(any(GetQueueAttributesRequest.class));
@@ -104,8 +126,8 @@ class SqsQueueArnResolverTests {
 		when(this.sqsAsyncClient.getQueueUrl(any(GetQueueUrlRequest.class)))
 				.thenReturn(CompletableFuture.failedFuture(missing));
 
-		assertThatThrownBy(() -> this.resolver.resolveQueueArn("missing")).isSameAs(missing);
-		assertThatThrownBy(() -> this.resolver.resolveQueueArn("missing")).isSameAs(missing);
+		assertThatThrownBy(() -> this.resolver.resolve("missing")).isSameAs(missing);
+		assertThatThrownBy(() -> this.resolver.resolve("missing")).isSameAs(missing);
 		verify(this.sqsAsyncClient, times(2)).getQueueUrl(any(GetQueueUrlRequest.class));
 	}
 
@@ -114,7 +136,7 @@ class SqsQueueArnResolverTests {
 		when(this.sqsAsyncClient.getQueueAttributes(any(GetQueueAttributesRequest.class))).thenReturn(
 				CompletableFuture.completedFuture(GetQueueAttributesResponse.builder().attributes(Map.of()).build()));
 
-		assertThatThrownBy(() -> this.resolver.resolveQueueArn("reminders")).isInstanceOf(IllegalStateException.class)
+		assertThatThrownBy(() -> this.resolver.resolve("reminders")).isInstanceOf(IllegalStateException.class)
 				.hasMessageContaining("reminders");
 	}
 

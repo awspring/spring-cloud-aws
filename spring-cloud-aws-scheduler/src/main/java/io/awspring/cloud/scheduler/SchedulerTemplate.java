@@ -68,7 +68,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 	private final JsonMapper jsonMapper;
 
 	@Nullable
-	private final QueueArnResolver queueArnResolver;
+	private final SqsQueueResolver queueResolver;
 
 	@Nullable
 	private final String defaultRoleArn;
@@ -83,7 +83,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		Assert.notNull(builder.schedulerClient, "schedulerClient must be set");
 		this.schedulerClient = builder.schedulerClient;
 		this.jsonMapper = builder.jsonMapper;
-		this.queueArnResolver = builder.queueArnResolver;
+		this.queueResolver = builder.queueResolver;
 		this.defaultRoleArn = builder.defaultRoleArn;
 		this.defaultGroupName = builder.defaultGroupName;
 		this.observationRegistry = builder.observationRegistry;
@@ -186,11 +186,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
 		options.accept(schedule);
 		schedule.validate();
-		Assert.state(
-				schedule.sqsTarget == null || schedule.sqsTarget.startsWith("arn:") || this.queueArnResolver != null,
+		Assert.state(schedule.sqsTarget == null || schedule.sqsTarget.startsWith("arn:") || this.queueResolver != null,
 				() -> "sqsTarget '" + schedule.sqsTarget
-						+ "' is not a queue ARN and no QueueArnResolver is configured; "
-						+ "pass the queue ARN or configure an SqsQueueArnResolver");
+						+ "' is not a queue ARN and no SqsQueueResolver is configured; "
+						+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
 		return schedule;
 	}
 
@@ -211,7 +210,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		if (queue.startsWith("arn:")) {
 			return queue;
 		}
-		return this.queueArnResolver.resolveQueueArn(queue);
+		return this.queueResolver.resolve(queue).arn();
 	}
 
 	private String serialize(Object payload) {
@@ -244,7 +243,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		private JsonMapper jsonMapper = new JsonMapper();
 
 		@Nullable
-		private QueueArnResolver queueArnResolver;
+		private SqsQueueResolver queueResolver;
 
 		@Nullable
 		private String defaultRoleArn;
@@ -277,12 +276,12 @@ public class SchedulerTemplate implements SchedulerOperations {
 		}
 
 		/**
-		 * Resolves SQS queue names and URLs passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, SQS
-		 * targets must be queue ARNs.
+		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, SQS targets must be
+		 * queue ARNs, and {@code propagateTraceContext()} cannot be used.
 		 */
-		public Builder queueArnResolver(QueueArnResolver queueArnResolver) {
-			Assert.notNull(queueArnResolver, "queueArnResolver must not be null");
-			this.queueArnResolver = queueArnResolver;
+		public Builder queueResolver(SqsQueueResolver queueResolver) {
+			Assert.notNull(queueResolver, "queueResolver must not be null");
+			this.queueResolver = queueResolver;
 			return this;
 		}
 

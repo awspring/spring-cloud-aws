@@ -120,7 +120,7 @@ boolean cancelled = schedulerOperations.cancel("order-42-reminder");
 A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state and description.
 
 Invalid options throw an `IllegalArgumentException` before AWS is called.
-An SQS queue name or URL without a `QueueArnResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, throws an `IllegalStateException`.
+An SQS queue name or URL without an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, throws an `IllegalStateException`.
 Failed AWS calls throw a `SchedulerOperationException` with the AWS SDK exception as its cause.
 
 For anything `SchedulerTemplate` does not cover, such as listing schedules or managing schedule groups, use the auto-configured `SchedulerClient`.
@@ -133,12 +133,12 @@ Without Spring Boot, depend on `io.awspring.cloud:spring-cloud-aws-scheduler` an
 ----
 SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
     .schedulerClient(SchedulerClient.create())
-    .queueArnResolver(new SqsQueueArnResolver(SqsAsyncClient.create()))
+    .queueResolver(new SqsAsyncClientQueueResolver(SqsAsyncClient.create()))
     .defaultRoleArn("arn:aws:iam::123456789012:role/scheduler")
     .build();
 ----
 
-`queueArnResolver` is only needed to target queues by name or URL. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
+`queueResolver` is only needed to target queues by name or URL. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
 
 === Observability
 

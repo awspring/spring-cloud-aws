@@ -21,11 +21,11 @@ import io.awspring.cloud.autoconfigure.core.AwsConnectionDetails;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.sqs.SqsAutoConfiguration;
-import io.awspring.cloud.scheduler.QueueArnResolver;
 import io.awspring.cloud.scheduler.SchedulerOperations;
 import io.awspring.cloud.scheduler.SchedulerTemplate;
 import io.awspring.cloud.scheduler.SchedulerTemplateObservation;
-import io.awspring.cloud.scheduler.SqsQueueArnResolver;
+import io.awspring.cloud.scheduler.SqsAsyncClientQueueResolver;
+import io.awspring.cloud.scheduler.SqsQueueResolver;
 import io.micrometer.observation.ObservationRegistry;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -44,7 +44,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * {@link org.springframework.boot.autoconfigure.EnableAutoConfiguration Auto-configuration} for Amazon EventBridge
  * Scheduler: a {@link SchedulerClient}, a {@link SchedulerTemplate} and, if an {@link SqsAsyncClient} bean exists, an
- * {@link SqsQueueArnResolver}.
+ * {@link SqsAsyncClientQueueResolver}.
  *
  * @author Dominik Kovács
  * @since 4.3.0
@@ -72,7 +72,7 @@ public class SchedulerAutoConfiguration {
 	@Bean
 	@ConditionalOnMissingBean(SchedulerOperations.class)
 	public SchedulerTemplate schedulerTemplate(SchedulerClient schedulerClient, SchedulerProperties properties,
-			ObjectProvider<JsonMapper> jsonMapper, ObjectProvider<QueueArnResolver> queueArnResolver,
+			ObjectProvider<JsonMapper> jsonMapper, ObjectProvider<SqsQueueResolver> queueResolver,
 			ObjectProvider<ObservationRegistry> observationRegistry,
 			ObjectProvider<SchedulerTemplateObservation.Convention> observationConvention) {
 		SchedulerTemplate.Builder builder = SchedulerTemplate.builder().schedulerClient(schedulerClient)
@@ -81,7 +81,7 @@ public class SchedulerAutoConfiguration {
 		if (StringUtils.hasText(roleArn)) {
 			builder.defaultRoleArn(roleArn);
 		}
-		queueArnResolver.ifAvailable(builder::queueArnResolver);
+		queueResolver.ifAvailable(builder::queueResolver);
 		if (properties.isObservationEnabled()) {
 			observationRegistry.ifAvailable(builder::observationRegistry);
 			observationConvention.ifAvailable(builder::observationConvention);
@@ -92,12 +92,12 @@ public class SchedulerAutoConfiguration {
 	@Configuration(proxyBeanMethods = false)
 	@ConditionalOnClass(SqsAsyncClient.class)
 	@ConditionalOnBean(SqsAsyncClient.class)
-	static class SqsQueueArnResolverConfiguration {
+	static class SqsQueueResolverConfiguration {
 
 		@Bean
 		@ConditionalOnMissingBean
-		QueueArnResolver queueArnResolver(SqsAsyncClient sqsAsyncClient) {
-			return new SqsQueueArnResolver(sqsAsyncClient);
+		SqsQueueResolver queueResolver(SqsAsyncClient sqsAsyncClient) {
+			return new SqsAsyncClientQueueResolver(sqsAsyncClient);
 		}
 
 	}

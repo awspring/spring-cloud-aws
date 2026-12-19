@@ -15,21 +15,21 @@
  */
 package io.awspring.cloud.scheduler;
 
+import org.springframework.util.Assert;
+
 /**
- * Resolves an SQS queue name or URL to the queue ARN, so that {@link ScheduleOptions#sqsTarget(String)} accepts names
- * and URLs as well as ARNs.
+ * An SQS queue resolved by a {@link SqsQueueResolver}.
  *
+ * @param arn the queue ARN
+ * @param url the queue URL
  * @author Dominik Kovács
  * @since 4.3.0
- * @see SqsQueueArnResolver
  */
-@FunctionalInterface
-public interface QueueArnResolver {
+public record SqsQueue(String arn, String url) {
 
-	/**
-	 * @param queue a queue name or URL
-	 * @return the queue ARN
-	 */
-	String resolveQueueArn(String queue);
+	public SqsQueue {
+		Assert.hasText(arn, "arn must not be empty");
+		Assert.hasText(url, "url must not be empty");
+	}
 
 }

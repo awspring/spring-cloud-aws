@@ -69,7 +69,7 @@ class SchedulerTemplateIntegrationTests {
 		sqsAsyncClient = client(SqsAsyncClient.builder());
 		schedulerClient.createScheduleGroup(group -> group.name("orders"));
 		template = SchedulerTemplate.builder().schedulerClient(schedulerClient)
-				.queueArnResolver(new SqsQueueArnResolver(sqsAsyncClient)).defaultRoleArn(ROLE_ARN).build();
+				.queueResolver(new SqsAsyncClientQueueResolver(sqsAsyncClient)).defaultRoleArn(ROLE_ARN).build();
 	}
 
 	@AfterAll
