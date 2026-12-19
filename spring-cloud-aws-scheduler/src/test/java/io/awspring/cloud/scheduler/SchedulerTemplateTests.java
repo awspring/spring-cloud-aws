@@ -1,0 +1,460 @@
+/*
+ * Copyright 2013-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.awspring.cloud.scheduler;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.services.scheduler.SchedulerClient;
+import software.amazon.awssdk.services.scheduler.model.ActionAfterCompletion;
+import software.amazon.awssdk.services.scheduler.model.ConflictException;
+import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.CreateScheduleResponse;
+import software.amazon.awssdk.services.scheduler.model.DeleteScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindowMode;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleResponse;
+import software.amazon.awssdk.services.scheduler.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.scheduler.model.Target;
+import software.amazon.awssdk.services.scheduler.model.ThrottlingException;
+import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.UpdateScheduleResponse;
+import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Tests for {@link SchedulerTemplate}.
+ *
+ * @author Dominik Kovács
+ */
+class SchedulerTemplateTests {
+
+	private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:123456789012:reminders";
+
+	private static final String ROLE_ARN = "arn:aws:iam::123456789012:role/scheduler";
+
+	private static final String SCHEDULE_ARN = "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/reminder";
+
+	private final SchedulerClient client = mock(SchedulerClient.class);
+
+	private final SchedulerTemplate template = SchedulerTemplate.builder().schedulerClient(this.client)
+			.defaultRoleArn(ROLE_ARN).build();
+
+	@BeforeEach
+	void stubCreateSchedule() {
+		when(this.client.createSchedule(any(CreateScheduleRequest.class)))
+				.thenReturn(CreateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+	}
+
+	@Test
+	void oneTimeScheduleFiresInUtcAndDeletesItself() {
+		Schedule schedule = this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00.750Z"))
+				.target(QUEUE_ARN).payload("hello"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.name()).isEqualTo("reminder");
+		assertThat(request.groupName()).isEqualTo("default");
+		assertThat(request.scheduleExpression()).isEqualTo("at(2027-01-05T09:00:00)");
+		assertThat(request.scheduleExpressionTimezone()).isEqualTo("UTC");
+		assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.DELETE);
+		assertThat(request.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
+		assertThat(request.state()).isEqualTo(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED);
+		assertThat(request.description()).isNull();
+		assertThat(request.target().arn()).isEqualTo(QUEUE_ARN);
+		assertThat(request.target().roleArn()).isEqualTo(ROLE_ARN);
+		assertThat(request.target().input()).isEqualTo("hello");
+		assertThat(request.target().sqsParameters()).isNull();
+		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-05T09:00:00)",
+				ZoneId.of("UTC"), QUEUE_ARN, "hello", ScheduleState.ENABLED, null));
+	}
+
+	@Test
+	void cronScheduleRunsInGivenTimezoneAndIsKept() {
+		this.template.schedule(s -> s.name("nightly").cron("0 2 * * ? *").timezone(ZoneId.of("Europe/Vienna"))
+				.target(QUEUE_ARN).payload("{}"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.scheduleExpression()).isEqualTo("cron(0 2 * * ? *)");
+		assertThat(request.scheduleExpressionTimezone()).isEqualTo("Europe/Vienna");
+		assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.NONE);
+	}
+
+	@Test
+	void cronScheduleWithoutTimezoneLeavesTheTimezoneToAws() {
+		Schedule schedule = this.template
+				.schedule(s -> s.name("nightly").cron("0 2 * * ? *").target(QUEUE_ARN).payload("{}"));
+
+		assertThat(capturedCreateRequest().scheduleExpressionTimezone()).isNull();
+		assertThat(schedule.timezone()).isNull();
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "PT1M, rate(1 minute)", "PT90M, rate(90 minutes)", "PT2H, rate(2 hours)", "PT1440M, rate(1 day)",
+			"P3D, rate(3 days)" })
+	void rateIsWrittenInTheLargestWholeUnit(Duration rate, String expression) {
+		this.template.schedule(s -> s.name("recurring").rate(rate).target(QUEUE_ARN).payload("{}"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.scheduleExpression()).isEqualTo(expression);
+		assertThat(request.scheduleExpressionTimezone()).isNull();
+		assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.NONE);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "PT30S", "PT90S", "PT0S", "-PT5M" })
+	void rateMustBeAtLeastOneMinuteAndWholeMinutes(Duration rate) {
+		assertThatThrownBy(
+				() -> this.template.schedule(s -> s.name("recurring").rate(rate).target(QUEUE_ARN).payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("rate");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void payloadOtherThanStringIsSentAsJson() {
+		this.template
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload(new Reminder(42)));
+
+		assertThat(capturedCreateRequest().target().input()).isEqualTo("{\"orderId\":42}");
+	}
+
+	@Test
+	void customJsonMapperIsUsed() {
+		JsonMapper snakeCaseMapper = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+				.build();
+		SchedulerTemplate snakeCaseTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).jsonMapper(snakeCaseMapper).build();
+
+		snakeCaseTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload(new Reminder(42)));
+
+		assertThat(capturedCreateRequest().target().input()).isEqualTo("{\"order_id\":42}");
+	}
+
+	@Test
+	void payloadSerializationFailurePropagatesUnwrapped() {
+		assertThatThrownBy(() -> this.template.schedule(
+				s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload(new FailingPayload())))
+				.isInstanceOf(JacksonException.class).isNotInstanceOf(SchedulerOperationException.class);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void sqsTargetWithMessageGroupIdSetsSqsParameters() {
+		String fifoQueueArn = "arn:aws:sqs:eu-west-1:123456789012:jobs.fifo";
+
+		this.template.schedule(s -> s.name("cleanup").rate(Duration.ofDays(1)).sqsTarget(fifoQueueArn)
+				.messageGroupId("cleanup").payload("{}"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.target().arn()).isEqualTo(fifoQueueArn);
+		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("cleanup");
+	}
+
+	@Test
+	void sqsTargetThatIsNotAnArnFailsWithoutResolver() {
+		assertThatThrownBy(() -> this.template
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void optionsOverrideTemplateDefaults() {
+		String ordersRoleArn = "arn:aws:iam::123456789012:role/orders";
+
+		Schedule schedule = this.template.schedule(s -> s.name("reminder").groupName("orders").roleArn(ordersRoleArn)
+				.description("Reminder for order 42").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.groupName()).isEqualTo("orders");
+		assertThat(request.target().roleArn()).isEqualTo(ordersRoleArn);
+		assertThat(request.description()).isEqualTo("Reminder for order 42");
+		assertThat(schedule.groupName()).isEqualTo("orders");
+		assertThat(schedule.description()).isEqualTo("Reminder for order 42");
+	}
+
+	@Test
+	void templateDefaultGroupIsUsedWhenOptionsSetNone() {
+		SchedulerTemplate ordersTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).defaultGroupName("orders").build();
+
+		ordersTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}"));
+
+		assertThat(capturedCreateRequest().groupName()).isEqualTo("orders");
+	}
+
+	@Test
+	void roleIsRequiredWhenTemplateHasNoDefault() {
+		SchedulerTemplate templateWithoutRole = SchedulerTemplate.builder().schedulerClient(this.client).build();
+
+		assertThatThrownBy(() -> templateWithoutRole
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("roleArn");
+	}
+
+	static Stream<Arguments> invalidOptions() {
+		Duration daily = Duration.ofDays(1);
+		Instant time = Instant.parse("2027-01-05T09:00:00Z");
+		ZoneId vienna = ZoneId.of("Europe/Vienna");
+		return Stream.of(invalid("name must be set", s -> s.rate(daily).target(QUEUE_ARN).payload("{}")),
+				invalid("exactly one of at, cron or rate", s -> s.name("n").target(QUEUE_ARN).payload("{}")),
+				invalid("exactly one of at, cron or rate",
+						s -> s.name("n").rate(daily).cron("0 2 * * ? *").target(QUEUE_ARN).payload("{}")),
+				invalid("exactly one of sqsTarget or target", s -> s.name("n").rate(daily).payload("{}")),
+				invalid("exactly one of sqsTarget or target",
+						s -> s.name("n").rate(daily).target(QUEUE_ARN).sqsTarget(QUEUE_ARN).payload("{}")),
+				invalid("messageGroupId can only be used with sqsTarget",
+						s -> s.name("n").rate(daily).target(QUEUE_ARN).messageGroupId("g").payload("{}")),
+				invalid("timezone can only be used with cron",
+						s -> s.name("n").rate(daily).timezone(vienna).target(QUEUE_ARN).payload("{}")),
+				invalid("timezone can only be used with cron",
+						s -> s.name("n").at(time).timezone(vienna).target(QUEUE_ARN).payload("{}")),
+				invalid("payload must be set", s -> s.name("n").rate(daily).target(QUEUE_ARN)),
+				invalid("without the cron(...) wrapper",
+						s -> s.name("n").cron("cron(0 2 * * ? *)").target(QUEUE_ARN).payload("{}")));
+	}
+
+	@ParameterizedTest
+	@MethodSource("invalidOptions")
+	void invalidOptionsAreRejectedBeforeCallingAws(String message, Consumer<ScheduleOptions> options) {
+		assertThatThrownBy(() -> this.template.schedule(options)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining(message);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void awsFailureIsWrappedWithTheScheduleItConcerns() {
+		ConflictException conflict = ConflictException.builder().message("Schedule already exists").build();
+		when(this.client.createSchedule(any(CreateScheduleRequest.class))).thenThrow(conflict);
+
+		assertThatThrownBy(() -> this.template.schedule(
+				s -> s.name("reminder").groupName("orders").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
+				.isInstanceOf(SchedulerOperationException.class)
+				.hasMessageStartingWith("EventBridge Scheduler schedule failed").hasMessageContaining("orders/reminder")
+				.cause().isSameAs(conflict);
+	}
+
+	@Test
+	void rescheduleReplacesTheWholeDefinition() {
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class)))
+				.thenReturn(UpdateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+		String fifoQueueArn = "arn:aws:sqs:eu-west-1:123456789012:jobs.fifo";
+
+		Schedule schedule = this.template.reschedule(s -> s.name("reminder").at(Instant.parse("2027-01-06T09:00:00Z"))
+				.sqsTarget(fifoQueueArn).messageGroupId("orders").description("Moved").payload("{}"));
+
+		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
+		verify(this.client).updateSchedule(captor.capture());
+		UpdateScheduleRequest request = captor.getValue();
+		assertThat(request.name()).isEqualTo("reminder");
+		assertThat(request.groupName()).isEqualTo("default");
+		assertThat(request.scheduleExpression()).isEqualTo("at(2027-01-06T09:00:00)");
+		assertThat(request.scheduleExpressionTimezone()).isEqualTo("UTC");
+		assertThat(request.actionAfterCompletion()).isEqualTo(ActionAfterCompletion.DELETE);
+		assertThat(request.flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.OFF);
+		assertThat(request.state()).isEqualTo(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED);
+		assertThat(request.description()).isEqualTo("Moved");
+		assertThat(request.target().arn()).isEqualTo(fifoQueueArn);
+		assertThat(request.target().roleArn()).isEqualTo(ROLE_ARN);
+		assertThat(request.target().input()).isEqualTo("{}");
+		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("orders");
+		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-06T09:00:00)",
+				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED, "Moved"));
+	}
+
+	@Test
+	void rescheduleOfMissingScheduleFails() {
+		ResourceNotFoundException notFound = ResourceNotFoundException.builder().message("Schedule not found").build();
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class))).thenThrow(notFound);
+
+		assertThatThrownBy(() -> this.template
+				.reschedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
+				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("reschedule")
+				.hasMessageContaining("default/reminder").cause().isSameAs(notFound);
+	}
+
+	@Test
+	void cancelDeletesFromTheDefaultGroup() {
+		assertThat(this.template.cancel("reminder")).isTrue();
+
+		DeleteScheduleRequest request = capturedDeleteRequest();
+		assertThat(request.groupName()).isEqualTo("default");
+		assertThat(request.name()).isEqualTo("reminder");
+	}
+
+	@Test
+	void cancelDeletesFromTheGivenGroup() {
+		assertThat(this.template.cancel("orders", "reminder")).isTrue();
+
+		assertThat(capturedDeleteRequest().groupName()).isEqualTo("orders");
+	}
+
+	@Test
+	void cancelOfMissingScheduleReturnsFalse() {
+		when(this.client.deleteSchedule(any(DeleteScheduleRequest.class)))
+				.thenThrow(ResourceNotFoundException.builder().message("Schedule not found").build());
+
+		assertThat(this.template.cancel("reminder")).isFalse();
+	}
+
+	@Test
+	void otherCancelFailuresAreWrapped() {
+		ThrottlingException throttled = ThrottlingException.builder().message("Rate exceeded").build();
+		when(this.client.deleteSchedule(any(DeleteScheduleRequest.class))).thenThrow(throttled);
+
+		assertThatThrownBy(() -> this.template.cancel("orders", "reminder"))
+				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("cancel")
+				.hasMessageContaining("orders/reminder").cause().isSameAs(throttled);
+	}
+
+	@Test
+	void findMapsTheSchedule() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("nightly").groupName("orders").arn(SCHEDULE_ARN).scheduleExpression("cron(0 2 * * ? *)")
+				.scheduleExpressionTimezone("Europe/Vienna").description("Nightly cleanup")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.DISABLED)
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).input("{}").build()).build());
+
+		assertThat(this.template.find("orders", "nightly"))
+				.contains(new Schedule("nightly", "orders", SCHEDULE_ARN, "cron(0 2 * * ? *)",
+						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED, "Nightly cleanup"));
+		GetScheduleRequest request = capturedGetRequest();
+		assertThat(request.groupName()).isEqualTo("orders");
+		assertThat(request.name()).isEqualTo("nightly");
+	}
+
+	@Test
+	void findInTheDefaultGroupMapsMissingOptionalFieldsToNull() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("daily").groupName("default").arn(SCHEDULE_ARN).scheduleExpression("rate(1 day)")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).build()).build());
+
+		assertThat(this.template.find("daily")).contains(new Schedule("daily", "default", SCHEDULE_ARN,
+				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED, null));
+		assertThat(capturedGetRequest().groupName()).isEqualTo("default");
+	}
+
+	@Test
+	void findOfMissingScheduleIsEmpty() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class)))
+				.thenThrow(ResourceNotFoundException.builder().message("Schedule not found").build());
+
+		assertThat(this.template.find("reminder")).isEmpty();
+	}
+
+	@Test
+	void otherFindFailuresAreWrapped() {
+		ThrottlingException throttled = ThrottlingException.builder().message("Rate exceeded").build();
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenThrow(throttled);
+
+		assertThatThrownBy(() -> this.template.find("reminder")).isInstanceOf(SchedulerOperationException.class)
+				.hasMessageContaining("find").hasMessageContaining("default/reminder").cause().isSameAs(throttled);
+	}
+
+	private DeleteScheduleRequest capturedDeleteRequest() {
+		ArgumentCaptor<DeleteScheduleRequest> request = ArgumentCaptor.forClass(DeleteScheduleRequest.class);
+		verify(this.client).deleteSchedule(request.capture());
+		return request.getValue();
+	}
+
+	private GetScheduleRequest capturedGetRequest() {
+		ArgumentCaptor<GetScheduleRequest> request = ArgumentCaptor.forClass(GetScheduleRequest.class);
+		verify(this.client).getSchedule(request.capture());
+		return request.getValue();
+	}
+
+	@Test
+	void sqsTargetByNameIsResolvedToTheQueueArn() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> "arn:aws:sqs:eu-west-1:123456789012:" + queue)
+				.build();
+
+		resolvingTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}"));
+
+		assertThat(capturedCreateRequest().target().arn()).isEqualTo(QUEUE_ARN);
+	}
+
+	@Test
+	void sqsTargetArnSkipsTheResolver() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+					throw new AssertionError("resolver must not be called for an ARN");
+				}).build();
+
+		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_ARN).payload("{}"));
+
+		assertThat(capturedCreateRequest().target().arn()).isEqualTo(QUEUE_ARN);
+	}
+
+	@Test
+	void resolverFailureIsWrapped() {
+		QueueDoesNotExistException missing = QueueDoesNotExistException.builder().message("missing").build();
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+					throw missing;
+				}).build();
+
+		assertThatThrownBy(() -> resolvingTemplate
+				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("missing").payload("{}")))
+				.isInstanceOf(SchedulerOperationException.class).cause().isSameAs(missing);
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	private CreateScheduleRequest capturedCreateRequest() {
+		ArgumentCaptor<CreateScheduleRequest> request = ArgumentCaptor.forClass(CreateScheduleRequest.class);
+		verify(this.client).createSchedule(request.capture());
+		return request.getValue();
+	}
+
+	private static Arguments invalid(String message, Consumer<ScheduleOptions> options) {
+		return arguments(message, options);
+	}
+
+	record Reminder(int orderId) {
+	}
+
+	static class FailingPayload {
+
+		public String getName() {
+			throw new IllegalStateException("boom");
+		}
+
+	}
+
+}
