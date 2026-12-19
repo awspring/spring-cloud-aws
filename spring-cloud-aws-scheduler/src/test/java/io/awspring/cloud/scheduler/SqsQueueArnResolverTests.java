@@ -83,6 +83,13 @@ class SqsQueueArnResolverTests {
 	}
 
 	@Test
+	void resolvesAnHttpQueueUrl() {
+		assertThat(this.resolver.resolveQueueArn("http://localhost:4566/000000000000/reminders")).isEqualTo(QUEUE_ARN);
+
+		verify(this.sqsAsyncClient, never()).getQueueUrl(any(GetQueueUrlRequest.class));
+	}
+
+	@Test
 	void cachesResolvedArns() {
 		this.resolver.resolveQueueArn("reminders");
 		this.resolver.resolveQueueArn("reminders");
@@ -100,6 +107,15 @@ class SqsQueueArnResolverTests {
 		assertThatThrownBy(() -> this.resolver.resolveQueueArn("missing")).isSameAs(missing);
 		assertThatThrownBy(() -> this.resolver.resolveQueueArn("missing")).isSameAs(missing);
 		verify(this.sqsAsyncClient, times(2)).getQueueUrl(any(GetQueueUrlRequest.class));
+	}
+
+	@Test
+	void failsWhenTheQueueHasNoArnAttribute() {
+		when(this.sqsAsyncClient.getQueueAttributes(any(GetQueueAttributesRequest.class))).thenReturn(
+				CompletableFuture.completedFuture(GetQueueAttributesResponse.builder().attributes(Map.of()).build()));
+
+		assertThatThrownBy(() -> this.resolver.resolveQueueArn("reminders")).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("reminders");
 	}
 
 }
