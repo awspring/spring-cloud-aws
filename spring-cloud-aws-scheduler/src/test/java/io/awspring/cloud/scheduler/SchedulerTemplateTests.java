@@ -505,6 +505,16 @@ class SchedulerTemplateTests {
 		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 
+	@Test
+	void propagatingScheduleWithAQueueNameNeedsAResolver() {
+		assertThatThrownBy(
+				() -> this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
+						.sqsTarget("reminders").propagateTraceContext().payload("{}")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders")
+				.hasMessageContaining("propagateTraceContext");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
 	private CreateScheduleRequest capturedCreateRequest() {
 		ArgumentCaptor<CreateScheduleRequest> request = ArgumentCaptor.forClass(CreateScheduleRequest.class);
 		verify(this.client).createSchedule(request.capture());

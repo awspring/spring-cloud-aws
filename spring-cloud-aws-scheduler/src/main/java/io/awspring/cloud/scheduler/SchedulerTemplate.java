@@ -196,13 +196,13 @@ public class SchedulerTemplate implements SchedulerOperations {
 		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
 		options.accept(schedule);
 		schedule.validate();
+		Assert.state(!schedule.propagateTraceContext || this.queueResolver != null,
+				() -> "sqsTarget '" + schedule.sqsTarget + "' needs an SqsQueueResolver to look up the queue URL "
+						+ "for propagateTraceContext; configure an SqsAsyncClientQueueResolver");
 		Assert.state(schedule.sqsTarget == null || schedule.sqsTarget.startsWith("arn:") || this.queueResolver != null,
 				() -> "sqsTarget '" + schedule.sqsTarget
 						+ "' is not a queue ARN and no SqsQueueResolver is configured; "
 						+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
-		Assert.state(!schedule.propagateTraceContext || this.queueResolver != null,
-				() -> "sqsTarget '" + schedule.sqsTarget + "' needs an SqsQueueResolver to look up the queue URL "
-						+ "for propagateTraceContext; configure an SqsAsyncClientQueueResolver");
 		return schedule;
 	}
 

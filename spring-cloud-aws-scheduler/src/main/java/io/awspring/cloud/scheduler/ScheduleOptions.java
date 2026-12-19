@@ -67,7 +67,7 @@ public interface ScheduleOptions {
 	ScheduleOptions description(String description);
 
 	/**
-	 * Targets an SQS queue, given as a queue ARN, or as a queue name or URL if the template has a
+	 * Targets an SQS queue, given as a queue ARN, or as a queue name or URL if the template has an
 	 * {@link SqsQueueResolver}.
 	 */
 	ScheduleOptions sqsTarget(String queue);

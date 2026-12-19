@@ -112,6 +112,24 @@ class SqsAsyncClientQueueResolverTests {
 	}
 
 	@Test
+	void rejectsANonSqsArn() {
+		String topicArn = "arn:aws:sns:eu-west-1:123456789012:topic";
+
+		assertThatThrownBy(() -> this.resolver.resolve(topicArn)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining(topicArn);
+		verify(this.sqsAsyncClient, never()).getQueueUrl(any(GetQueueUrlRequest.class));
+	}
+
+	@Test
+	void rejectsAnArnWithoutAccount() {
+		String arn = "arn:aws:sqs:eu-west-1::reminders";
+
+		assertThatThrownBy(() -> this.resolver.resolve(arn)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining(arn);
+		verify(this.sqsAsyncClient, never()).getQueueUrl(any(GetQueueUrlRequest.class));
+	}
+
+	@Test
 	void cachesResolvedQueues() {
 		this.resolver.resolve("reminders");
 		this.resolver.resolve("reminders");

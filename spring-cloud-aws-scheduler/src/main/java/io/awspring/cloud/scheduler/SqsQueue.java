@@ -18,7 +18,7 @@ package io.awspring.cloud.scheduler;
 import org.springframework.util.Assert;
 
 /**
- * An SQS queue resolved by a {@link SqsQueueResolver}.
+ * An SQS queue resolved by an {@link SqsQueueResolver}.
  *
  * @param arn the queue ARN
  * @param url the queue URL
