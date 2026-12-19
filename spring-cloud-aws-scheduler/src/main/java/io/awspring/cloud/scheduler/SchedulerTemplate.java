@@ -186,6 +186,11 @@ public class SchedulerTemplate implements SchedulerOperations {
 		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
 		options.accept(schedule);
 		schedule.validate();
+		Assert.state(
+				schedule.sqsTarget == null || schedule.sqsTarget.startsWith("arn:") || this.queueArnResolver != null,
+				() -> "sqsTarget '" + schedule.sqsTarget
+						+ "' is not a queue ARN and no QueueArnResolver is configured; "
+						+ "pass the queue ARN or configure an SqsQueueArnResolver");
 		return schedule;
 	}
 
@@ -206,8 +211,6 @@ public class SchedulerTemplate implements SchedulerOperations {
 		if (queue.startsWith("arn:")) {
 			return queue;
 		}
-		Assert.state(this.queueArnResolver != null, () -> "sqsTarget '" + queue
-				+ "' is not a queue ARN and no QueueArnResolver is configured; pass the queue ARN or configure an SqsQueueArnResolver");
 		return this.queueArnResolver.resolveQueueArn(queue);
 	}
 
@@ -399,6 +402,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 		@Override
 		public ScheduleOptions cron(String expression) {
 			Assert.hasText(expression, "expression must not be empty");
+			Assert.isTrue(!expression.startsWith("cron("),
+					"expression must be the six cron fields without the cron(...) wrapper");
 			this.cron = expression;
 			return this;
 		}

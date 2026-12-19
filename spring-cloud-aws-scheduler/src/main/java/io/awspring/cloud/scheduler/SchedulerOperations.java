@@ -31,6 +31,7 @@ public interface SchedulerOperations {
 	 * @param options sets the schedule's name, expression, target and payload, see {@link ScheduleOptions}
 	 * @return the created schedule
 	 * @throws IllegalArgumentException if the options are incomplete or contradict each other
+	 * @throws IllegalStateException if sqsTarget is a queue name or URL and no QueueArnResolver is configured
 	 * @throws SchedulerOperationException if AWS rejects the call, for example because a schedule with the same name
 	 *     already exists in the group
 	 */
@@ -42,34 +43,37 @@ public interface SchedulerOperations {
 	 * @param options sets the schedule's name, expression, target and payload, see {@link ScheduleOptions}
 	 * @return the replaced schedule
 	 * @throws IllegalArgumentException if the options are incomplete or contradict each other
+	 * @throws IllegalStateException if sqsTarget is a queue name or URL and no QueueArnResolver is configured
 	 * @throws SchedulerOperationException if AWS rejects the call, for example because the schedule does not exist
 	 */
 	Schedule reschedule(Consumer<ScheduleOptions> options);
 
 	/**
 	 * Deletes a schedule from the default group.
-	 * @return {@code false} if the schedule does not exist, which includes a one-time schedule that has already fired
+	 * @return {@code false} if the schedule or its group does not exist, which includes a one-time schedule that has
+	 * already fired
 	 * @throws SchedulerOperationException if AWS rejects the call
 	 */
 	boolean cancel(String name);
 
 	/**
 	 * Deletes a schedule from the given group.
-	 * @return {@code false} if the schedule does not exist, which includes a one-time schedule that has already fired
+	 * @return {@code false} if the schedule or its group does not exist, which includes a one-time schedule that has
+	 * already fired
 	 * @throws SchedulerOperationException if AWS rejects the call
 	 */
 	boolean cancel(String groupName, String name);
 
 	/**
 	 * Looks up a schedule in the default group.
-	 * @return the schedule, or empty if it does not exist
+	 * @return the schedule, or empty if the schedule or its group does not exist
 	 * @throws SchedulerOperationException if AWS rejects the call
 	 */
 	Optional<Schedule> find(String name);
 
 	/**
 	 * Looks up a schedule in the given group.
-	 * @return the schedule, or empty if it does not exist
+	 * @return the schedule, or empty if the schedule or its group does not exist
 	 * @throws SchedulerOperationException if AWS rejects the call
 	 */
 	Optional<Schedule> find(String groupName, String name);
