@@ -178,7 +178,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 				: ScheduleState.ENABLED;
 		return new Schedule(response.name(), response.groupName(), response.arn(), response.scheduleExpression(),
 				timezone != null ? ZoneId.of(timezone) : null, response.target().arn(), response.target().input(),
-				state);
+				state, response.description());
 	}
 
 	private ScheduleOptionsImpl prepare(Consumer<ScheduleOptions> options) {
@@ -519,7 +519,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 			String expressionTimezone = expressionTimezone();
 			return new Schedule(this.name, this.groupName, arn, expression(),
 					expressionTimezone != null ? ZoneId.of(expressionTimezone) : null, target.arn(), target.input(),
-					ScheduleState.ENABLED);
+					ScheduleState.ENABLED, this.description);
 		}
 
 	}
