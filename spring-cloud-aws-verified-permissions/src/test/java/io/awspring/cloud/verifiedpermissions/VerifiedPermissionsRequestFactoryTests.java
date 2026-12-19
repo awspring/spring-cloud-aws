@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
@@ -114,16 +115,16 @@ class VerifiedPermissionsRequestFactoryTests {
 
 	@Test
 	void passesAwsDomainStringsThrough() {
-		PolicyStoreTarget unvalidatedTarget = new PolicyStoreTarget(" ", " ");
+		PolicyStoreTarget unvalidatedTarget = new PolicyStoreTarget(" ps ", " ns ");
 		AuthorizationRequest request = AuthorizationRequest.of(alice, "", new EntityRef("", "42"));
 
 		IsAuthorizedRequest sdkRequest = factory.isAuthorized(unvalidatedTarget, request);
 
-		assertThat(sdkRequest.policyStoreId()).isEqualTo(" ");
+		assertThat(sdkRequest.policyStoreId()).isEqualTo(" ps ");
 		assertThat(sdkRequest.action())
-				.isEqualTo(ActionIdentifier.builder().actionType(" ::Action").actionId("").build());
-		assertThat(sdkRequest.resource()).isEqualTo(id(" ::", "42"));
-		assertThat(unvalidatedTarget.namespace()).isEqualTo(" ");
+				.isEqualTo(ActionIdentifier.builder().actionType(" ns ::Action").actionId("").build());
+		assertThat(sdkRequest.resource()).isEqualTo(id(" ns ::", "42"));
+		assertThat(unvalidatedTarget.namespace()).isEqualTo(" ns ");
 	}
 
 	@Test
@@ -138,7 +139,11 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThat(target.qualifyType("Other::Photo")).isEqualTo("Other::Photo");
 		assertThat(new PolicyStoreTarget("ps", null).qualifyType("Photo")).isEqualTo("Photo");
 		assertThatThrownBy(() -> new PolicyStoreTarget(null, "PhotoFlash")).isInstanceOf(IllegalArgumentException.class)
-				.hasMessage("policyStoreId must not be null");
+				.hasMessage("policyStoreId must not be blank");
+		assertThatThrownBy(() -> new PolicyStoreTarget(" ", null)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("policyStoreId must not be blank");
+		assertThatThrownBy(() -> new PolicyStoreTarget("ps", "")).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("namespace must be null or not blank");
 	}
 
 	@Test
@@ -148,6 +153,48 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThatThrownBy(() -> factory.attributeValue(target, BigInteger.valueOf(Long.MAX_VALUE).add(BigInteger.ONE),
 				"context.size")).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("context.size")
 				.hasMessageContaining("outside the supported range");
+	}
+
+	@Test
+	void sendsAScopedIpv6AddressWithoutItsScopeId() throws Exception {
+		// Finding: InetAddress.getHostAddress() keeps the scope id, which is not part of a Cedar ipaddr.
+		byte[] linkLocal = InetAddress.getByName("fe80::1").getAddress();
+		InetAddress scoped = Inet6Address.getByAddress(null, linkLocal, 1);
+
+		assertThat(factory.attributeValue(target, scoped, "context.ip").ipaddr()).isEqualTo("fe80:0:0:0:0:0:0:1");
+	}
+
+	@Test
+	void rejectsAnEntityAsAnAttributeValueInsteadOfDroppingItsData() {
+		Entity owner = Entity.of(new EntityRef("User", "bob"), Map.of("suspended", true));
+
+		assertThatThrownBy(() -> factory.attributeValue(target, Map.of("owner", owner), "entity Photo::\"1\""))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cannot send an Entity as the value at entity Photo::\"1\".owner. Use its EntityRef and add"
+						+ " the Entity to the entities of the request.");
+	}
+
+	@Test
+	void durationOutsideTheLongMillisecondRangeFailsWithItsPath() {
+		assertThat(factory.attributeValue(target, Duration.ofNanos(1_500_000), "context.ttl"))
+				.isEqualTo(AttributeValue.fromDuration("1ms"));
+		assertThatThrownBy(() -> factory.attributeValue(target, Duration.ofSeconds(Long.MAX_VALUE), "context.ttl"))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cedar duration at context.ttl is outside the supported range");
+	}
+
+	@Test
+	void conversionErrorsNameTheTypeButNotTheValue() {
+		BigDecimal salary = new BigDecimal("98765.43219");
+
+		assertThatThrownBy(() -> factory.attributeValue(target, salary, "entity User::\"bob\".salary"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("java.math.BigDecimal")
+				.hasMessageNotContaining("98765");
+		assertThatThrownBy(() -> factory.attributeValue(target, new BigDecimal("1E+20"), "context.amount"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("1E+20")
+				.hasMessageNotContaining("100000000000000000000");
+		assertThatThrownBy(() -> factory.attributeValue(target, Instant.parse("+10000-01-01T00:00:00Z"), "context.at"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageEndingWith("java.time.Instant");
 	}
 
 	@Test
@@ -207,10 +254,10 @@ class VerifiedPermissionsRequestFactoryTests {
 		cyclicMap.put("self", cyclicMap);
 		Map<String, Object> context = new LinkedHashMap<>();
 		context.put("details", cyclicMap);
-		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"),
-				context, List.of());
 
-		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
+		assertThatThrownBy(
+				() -> new AuthorizationRequest(alice, "ViewPhoto", new EntityRef("Photo", "42"), context, List.of()))
+				.isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("Cyclic Cedar value at context.details.self refers back to context.details");
 
 		List<Object> selfYieldingCollection = new ArrayList<>();

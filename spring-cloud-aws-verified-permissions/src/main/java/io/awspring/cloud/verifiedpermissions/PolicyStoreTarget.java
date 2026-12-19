@@ -17,20 +17,23 @@ package io.awspring.cloud.verifiedpermissions;
 
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
+import org.springframework.util.StringUtils;
 
 /**
  * The policy store an authorization request is sent to, and the Cedar namespace added to entity and action types that
  * do not have one.
  *
- * @param policyStoreId policy store id or alias
- * @param namespace Cedar namespace, if any
+ * @param policyStoreId policy store id or alias; must not be blank
+ * @param namespace Cedar namespace, or {@code null} for none; must not be blank
  * @author Matej Nedic
  * @since 4.3.0
  */
 public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
 
 	public PolicyStoreTarget {
-		Assert.notNull(policyStoreId, "policyStoreId must not be null");
+		Assert.hasText(policyStoreId, "policyStoreId must not be blank");
+		Assert.isTrue(namespace == null || StringUtils.hasText(namespace),
+				"namespace must be null or not blank");
 	}
 
 	/**

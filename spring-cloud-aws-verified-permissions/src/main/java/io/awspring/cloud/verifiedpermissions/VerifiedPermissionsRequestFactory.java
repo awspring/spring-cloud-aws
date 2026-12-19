@@ -369,8 +369,7 @@ public class VerifiedPermissionsRequestFactory {
 		}
 		if (value instanceof BigInteger integer) {
 			if (integer.bitLength() > 63) {
-				throw new IllegalArgumentException(
-						"Cedar long at " + path + " is outside the supported range: " + integer);
+				throw new IllegalArgumentException("Cedar long at " + path + " is outside the supported range");
 			}
 			return AttributeValue.fromLongValue(integer.longValue());
 		}
@@ -380,8 +379,10 @@ public class VerifiedPermissionsRequestFactory {
 		if (value instanceof EntityRef ref) {
 			return AttributeValue.fromEntityIdentifier(identifier(target, ref));
 		}
-		if (value instanceof Entity entity) {
-			return AttributeValue.fromEntityIdentifier(identifier(target, entity.ref()));
+		if (value instanceof Entity) {
+			// Only a reference could be sent here: the attributes and parents would be lost without an error.
+			throw new IllegalArgumentException("Cannot send an Entity as the value at " + path
+					+ ". Use its EntityRef and add the Entity to the entities of the request.");
 		}
 		if (value instanceof ExtensionValue extension) {
 			return switch (extension.kind()) {
@@ -392,7 +393,10 @@ public class VerifiedPermissionsRequestFactory {
 			};
 		}
 		if (value instanceof InetAddress address) {
-			return AttributeValue.fromIpaddr(address.getHostAddress());
+			// A scope id (fe80::1%en0) names a local network interface and is not part of a Cedar ipaddr.
+			String host = address.getHostAddress();
+			int scope = host.indexOf('%');
+			return AttributeValue.fromIpaddr(scope >= 0 ? host.substring(0, scope) : host);
 		}
 		if (value instanceof Instant instant) {
 			Instant millis = instant.truncatedTo(ChronoUnit.MILLIS);
@@ -418,7 +422,13 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromDatetime(date.toString());
 		}
 		if (value instanceof Duration duration) {
-			return AttributeValue.fromDuration(duration.toMillis() + "ms");
+			try {
+				// Cedar durations are sent in milliseconds; finer precision is dropped, as for datetimes.
+				return AttributeValue.fromDuration(duration.toMillis() + "ms");
+			}
+			catch (ArithmeticException ex) {
+				throw new IllegalArgumentException("Cedar duration at " + path + " is outside the supported range", ex);
+			}
 		}
 		if (value instanceof Map<?, ?> map) {
 			return AttributeValue.fromRecord(attributes(target, map, path, activeContainers));
@@ -471,9 +481,12 @@ public class VerifiedPermissionsRequestFactory {
 		activeContainers.put(container, path);
 	}
 
+	/**
+	 * Error messages name the path but not the value, which can be sensitive and end up in logs.
+	 */
 	private static IllegalArgumentException datetimeOutOfRange(Object value, String path) {
 		return new IllegalArgumentException("Cedar datetime at " + path
-				+ " is outside the supported range 0000-01-01 to 9999-12-31 (UTC): " + value);
+				+ " is outside the supported range 0000-01-01 to 9999-12-31 (UTC): " + value.getClass().getName());
 	}
 
 	/**
@@ -488,16 +501,17 @@ public class VerifiedPermissionsRequestFactory {
 							: BigDecimal.valueOf((Double) value);
 		}
 		catch (NumberFormatException ex) {
-			throw new IllegalArgumentException("Cannot convert " + value + " at " + path + " to a Cedar decimal", ex);
+			throw new IllegalArgumentException("Cannot convert the non-finite " + value.getClass().getName() + " at "
+					+ path + " to a Cedar decimal", ex);
 		}
 		BigDecimal normalized = number.stripTrailingZeros();
 		if (normalized.scale() > 4) {
-			throw new IllegalArgumentException("Cannot convert " + value + " at " + path
+			throw new IllegalArgumentException("Cannot convert the " + value.getClass().getName() + " at " + path
 					+ " to a Cedar decimal without rounding; Cedar supports at most four fractional digits");
 		}
 		if (normalized.compareTo(MIN_DECIMAL) < 0 || normalized.compareTo(MAX_DECIMAL) > 0) {
 			throw new IllegalArgumentException("Cedar decimal at " + path + " is outside the supported range "
-					+ MIN_DECIMAL + " to " + MAX_DECIMAL + ": " + value);
+					+ MIN_DECIMAL + " to " + MAX_DECIMAL);
 		}
 		String decimal = normalized.toPlainString();
 		return normalized.scale() <= 0 ? decimal + ".0" : decimal;

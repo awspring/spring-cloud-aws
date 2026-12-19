@@ -24,6 +24,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -161,6 +162,25 @@ class VerifiedPermissionsTemplateTests {
 
 		assertThatThrownBy(() -> template.authorize(null, viewPhoto)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("target must not be null");
+	}
+
+	@Test
+	void wrapsAResponseThatCannotBeReadButNotARequestThatCannotBeConverted() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.batchIsAuthorized(any(BatchIsAuthorizedRequest.class)))
+				.thenReturn(BatchIsAuthorizedResponse.builder().results(List.of()).build());
+		VerifiedPermissionsTemplate template = new VerifiedPermissionsTemplate(client);
+		BatchAuthorizationRequest batch = BatchAuthorizationRequest.builder(alice)
+				.items(BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "1"))).build();
+		AuthorizationRequest unconvertible = AuthorizationRequest
+				.builder(alice, "ViewPhoto", new EntityRef("Photo", "1")).context(Map.of("value", new Object()))
+				.build();
+
+		assertThatThrownBy(() -> template.authorizeAll(target, batch)).isInstanceOf(VerifiedPermissionsException.class)
+				.hasMessage("Verified Permissions BatchIsAuthorized call for policy store ps failed")
+				.hasCauseInstanceOf(IllegalStateException.class);
+		assertThatThrownBy(() -> template.authorize(target, unconvertible)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("Cannot convert");
 	}
 
 	private static BatchIsAuthorizedResponse allow(BatchIsAuthorizedRequest request) {

@@ -45,7 +45,9 @@ import org.aopalliance.aop.Advice;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
 import org.springframework.aop.Pointcut;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.core.CollectionFactory;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.expression.EvaluationContext;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
@@ -56,6 +58,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.util.Assert;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.function.SingletonSupplier;
 
 /**
@@ -64,8 +67,10 @@ import org.springframework.util.function.SingletonSupplier;
  * <p>
  * The declared return type must be {@code Collection}, {@code List}, {@code Set}, {@code SortedSet},
  * {@code NavigableSet}, {@code Map}, {@code SortedMap}, {@code NavigableMap}, {@code Optional}, {@code Stream} or an
- * array; other return types are rejected before the method runs. The allowed elements are returned in a new list, or in
- * a new set or map of the same kind as the returned one.
+ * array; other return types are rejected before the method runs. With a class-level annotation, methods that return
+ * {@code void}, a primitive or its wrapper, such as {@code long count()}, are not filtered. The allowed elements are
+ * returned in a new list, or in a new set or map of the same kind as the returned one. {@code null} elements, and in
+ * the {@code action} form map entries with a {@code null} value, are removed without a check.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -104,6 +109,10 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		}
 		Method method = invocation.getMethod();
 		if (!isSupported(method)) {
+			if (hasNothingToFilter(method) && !annotatedOnMethod(invocation)) {
+				// A class-level annotation covers methods such as void save() or long count(): nothing to filter.
+				return invocation.proceed();
+			}
 			throw new IllegalStateException("@AvpPostFilter supports the declared return types Collection, List, Set,"
 					+ " SortedSet, NavigableSet, Map, SortedMap, NavigableMap, Optional, Stream and arrays, got "
 					+ method.getGenericReturnType().getTypeName() + " on " + method);
@@ -119,7 +128,7 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		if (result == null) {
 			return null;
 		}
-		Function<Object, AuthorizationQuery> query = queries(result, attributes, authentication, invocation);
+		Function<Object, @Nullable AuthorizationQuery> query = queries(result, attributes, authentication, invocation);
 		return filter(result, elements -> allowed(elements, query, authorizer, authentication));
 	}
 
@@ -130,25 +139,53 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	}
 
 	/**
-	 * Returns the function that turns one element into its authorization query. For a map, the element is the
-	 * {@code Map.Entry} and its value is the resource of the {@code action} form.
+	 * Whether the method returns nothing that could be filtered: {@code void}, a primitive or its wrapper.
 	 */
-	private Function<Object, AuthorizationQuery> queries(Object result, AvpExpressionEvaluator.Attributes attributes,
-			Authentication authentication, MethodInvocation invocation) {
+	private static boolean hasNothingToFilter(Method method) {
+		Class<?> type = method.getReturnType();
+		return type == Void.class || ClassUtils.isPrimitiveOrWrapper(type);
+	}
+
+	/**
+	 * Whether the annotation is on the method itself, or on a method it overrides, rather than only on its class.
+	 */
+	private static boolean annotatedOnMethod(MethodInvocation invocation) {
+		Method method = invocation.getMethod();
+		Object target = invocation.getThis();
+		Method specific = target != null ? AopUtils.getMostSpecificMethod(method, target.getClass()) : method;
+		return AnnotatedElementUtils.findMergedAnnotation(specific, AvpPostFilter.class) != null
+				|| AnnotatedElementUtils.findMergedAnnotation(method, AvpPostFilter.class) != null;
+	}
+
+	/**
+	 * Returns the function that turns one element into its authorization query, or into {@code null} when there is
+	 * nothing to authorize: a {@code null} element, or a map entry with a {@code null} value in the {@code action}
+	 * form. Such elements are removed. For a map, the element is the {@code Map.Entry} and its value is the resource of
+	 * the {@code action} form.
+	 */
+	private Function<Object, @Nullable AuthorizationQuery> queries(Object result,
+			AvpExpressionEvaluator.Attributes attributes, Authentication authentication, MethodInvocation invocation) {
 		Supplier<EvaluationContext> context = SingletonSupplier
 				.of(() -> evaluator.filterContext(() -> authentication, invocation));
 		if (attributes instanceof AvpExpressionEvaluator.Query query) {
-			return element -> AvpExpressionEvaluator.evaluateFilterQuery(query, context.get(), element);
+			return element -> element != null
+					? AvpExpressionEvaluator.evaluateFilterQuery(query, context.get(), element)
+					: null;
 		}
 		if (attributes instanceof AvpExpressionEvaluator.Filter filter) {
-			Function<Object, Object> resource = result instanceof Map
+			Function<Object, @Nullable Object> resource = result instanceof Map
 					? element -> ((Map.Entry<?, ?>) element).getValue()
-					: Function.identity();
-			if (filter.context() == null) {
-				return element -> new AuthorizationQuery(filter.action(), resource.apply(element), Map.of());
-			}
-			return element -> new AuthorizationQuery(filter.action(), resource.apply(element),
-					AvpExpressionEvaluator.evaluateFilterContext(filter, context.get(), element));
+					: element -> element;
+			return element -> {
+				Object value = element != null ? resource.apply(element) : null;
+				if (value == null) {
+					return null;
+				}
+				Map<String, @Nullable Object> cedarContext = filter.context() != null
+						? AvpExpressionEvaluator.evaluateFilterContext(filter, context.get(), element)
+						: Map.of();
+				return new AuthorizationQuery(filter.action(), value, cedarContext);
+			};
 		}
 		throw new IllegalStateException("Cannot filter with " + attributes);
 	}
@@ -199,18 +236,26 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		return authentication;
 	}
 
-	private static List<Object> allowed(List<Object> elements, Function<Object, AuthorizationQuery> query,
+	private static List<Object> allowed(List<Object> elements, Function<Object, @Nullable AuthorizationQuery> query,
 			VerifiedPermissionsAuthorizer authorizer, Authentication authentication) {
-		List<AuthorizationQuery> queries = elements.stream().map(query).toList();
-		List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries);
-		List<Object> allowed = new ArrayList<>();
+		List<Integer> indexes = new ArrayList<>(elements.size());
+		List<AuthorizationQuery> queries = new ArrayList<>(elements.size());
 		for (int i = 0; i < elements.size(); i++) {
+			AuthorizationQuery elementQuery = query.apply(elements.get(i));
+			if (elementQuery != null) {
+				indexes.add(i);
+				queries.add(elementQuery);
+			}
+		}
+		List<AvpAuthorizationResult> results = authorizer.authorizeEach(authentication, queries);
+		List<Object> allowed = new ArrayList<>();
+		for (int i = 0; i < queries.size(); i++) {
 			AvpAuthorizationResult result = results.get(i);
 			if (result.isUnauthenticated()) {
 				throw new AuthorizationDeniedException(String.valueOf(result.getReason()), result);
 			}
 			if (result.isGranted()) {
-				allowed.add(elements.get(i));
+				allowed.add(elements.get(indexes.get(i)));
 			}
 		}
 		return allowed;

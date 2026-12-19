@@ -218,8 +218,7 @@ class VerifiedPermissionsAuthorizerTests {
 					.extracting(AvpAuthorizationResult::getAction, AvpAuthorizationResult::getResource,
 							AvpAuthorizationResult::isGranted, AvpAuthorizationResult::isUnauthenticated,
 							AvpAuthorizationResult::getReason)
-					.containsExactly(
-							tuple("ViewPhoto", EntityRef.of("Photo", "1"), false, true, "no authenticated principal"),
+					.containsExactly(tuple("ViewPhoto", null, false, true, "no authenticated principal"),
 							tuple("EditPhoto", EntityRef.of("Photo", "2"), false, true, "no authenticated principal"));
 			assertThat(authorizer.authorize(authentication, "ViewPhoto", EntityRef.of("Photo", "3"), Map.of())
 					.isUnauthenticated()).isTrue();
@@ -251,6 +250,65 @@ class VerifiedPermissionsAuthorizerTests {
 		assertThat(operations.calls()).isZero();
 		verify(rejectingAlice, times(2)).isAuthenticated(alice);
 		assertThatIllegalArgumentException().isThrownBy(() -> authorizer.setAuthenticationTrustResolver(null));
+	}
+
+	// Finding: only the principal, its related entities and their parents are protected, not the entities that their
+	// attributes refer to.
+
+	@Test
+	void rejectsARequestEntityThatDefinesAnEntityThePrincipalAttributesReferTo() {
+		PrincipalResolver withManager = (authentication, tokenMode) -> new PrincipalSource.EntityPrincipal(
+				new Entity(EntityRef.of("User", "alice"), Map.of("manager", EntityRef.of("User", "bob")), Set.of()),
+				List.of());
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, TARGET,
+				TokenMode.ENTITY, withManager, List.of());
+		Entity forgedManager = Entity.of(EntityRef.of("User", "bob"), Map.of("department", "payroll"));
+
+		assertThatIllegalArgumentException()
+				.isThrownBy(
+						() -> authorizer
+								.authorize(alice,
+										new AuthorizationQuery("ViewPayslip", EntityRef.of("Payslip", "2026-12"),
+												Map.of(), List.of(forgedManager))))
+				.withMessageContaining("User::\"bob\"");
+		assertThat(operations.requests).isEmpty();
+	}
+
+	@Test
+	void rejectsARequestEntityThatDefinesAnEntityReferencedDeepInsideARelatedEntity() {
+		Entity team = new Entity(EntityRef.of("Team", "t1"),
+				Map.of("settings", Map.of("approvers", List.of(EntityRef.of("User", "carol")))), Set.of());
+		PrincipalResolver withTeam = (authentication, tokenMode) -> new PrincipalSource.EntityPrincipal(
+				new Entity(EntityRef.of("User", "alice"), Map.of(), Set.of(team.ref())), List.of(team));
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, TARGET,
+				TokenMode.ENTITY, withTeam, List.of());
+		Entity forgedApprover = Entity.of(EntityRef.of("User", "carol"), Map.of("level", 99));
+
+		assertThatIllegalArgumentException()
+				.isThrownBy(
+						() -> authorizer
+								.authorize(alice,
+										new AuthorizationQuery("ApproveExpense", EntityRef.of("Expense", "e1"),
+												Map.of(), List.of(forgedApprover))))
+				.withMessageContaining("User::\"carol\"");
+		assertThat(operations.requests).isEmpty();
+	}
+
+	@Test
+	void allowsTheResourceToBeAnEntityThePrincipalAttributesReferTo() {
+		Entity team = Entity.of(EntityRef.of("Team", "t1"), Map.of("region", "eu"));
+		PrincipalResolver withTeam = (authentication, tokenMode) -> new PrincipalSource.EntityPrincipal(
+				new Entity(EntityRef.of("User", "alice"), Map.of("team", team.ref()), Set.of()), List.of());
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, TARGET,
+				TokenMode.ENTITY, withTeam, List.of());
+
+		assertThat(authorizer.authorize(alice, AuthorizationQuery.of("ViewTeam", team)).isGranted()).isTrue();
+		assertThat(operations.requests).singleElement()
+				.satisfies(request -> assertThat(request.entities()).containsExactly(team));
+		assertThatIllegalArgumentException()
+				.isThrownBy(() -> authorizer.authorize(alice,
+						new AuthorizationQuery("ViewTeam", EntityRef.of("Report", "r1"), Map.of(), List.of(team))))
+				.withMessageContaining("return it as a related entity");
 	}
 
 	@Test
@@ -353,10 +411,11 @@ class VerifiedPermissionsAuthorizerTests {
 				.isThrownBy(() -> authorizer.filterAllowed(alice,
 						List.of(EntityRef.of("Photo", "1"), new PhotoRow("2")), "ViewPhoto"))
 				.withMessageStartingWith("Cannot map");
-		assertThatIllegalArgumentException()
-				.as("resources are mapped before the authentication is checked").isThrownBy(() -> authorizer
-						.authorize((Authentication) null, AuthorizationQuery.of("ViewPhoto", new PhotoRow("1"))))
-				.withMessageStartingWith("Cannot map");
+		assertThat(authorizer.authorize((Authentication) null, AuthorizationQuery.of("ViewPhoto", new PhotoRow("1"))))
+				.as("unauthenticated callers are denied before resources are mapped").satisfies(result -> {
+					assertThat(result.isUnauthenticated()).isTrue();
+					assertThat(result.getResource()).isNull();
+				});
 		assertThat(operations.calls()).isZero();
 	}
 
@@ -372,8 +431,39 @@ class VerifiedPermissionsAuthorizerTests {
 				.isThrownBy(() -> authorizer.authorize(alice, AuthorizationQuery.of("ViewUser", qualifiedCaller)))
 				.withMessageContaining("PhotoFlash::User::\"alice\" has the identifier of the authenticated principal");
 		assertThatIllegalArgumentException()
-				.isThrownBy(() -> authorizer.allowedActions(alice, caller, List.of("ViewUser", "EditUser")))
+				.isThrownBy(() -> authorizer.authorizeAll(alice, List.of(AuthorizationQuery.of("ViewUser", caller))))
 				.withMessageContaining("has the identifier of the authenticated principal");
+		assertThat(operations.calls()).isZero();
+	}
+
+	@Test
+	void filteringDeniesAResourceEqualToTheCallerOrAGroupInsteadOfFailingTheWholeCall() {
+		Entity caller = Entity.of(EntityRef.of("User", "alice"));
+		Entity callerGroup = Entity.of(EntityRef.of("Role", "USER"));
+		Entity bob = Entity.of(EntityRef.of("User", "bob"));
+
+		assertThat(authorizer.filterAllowed(alice, List.of(caller, bob, callerGroup), "ViewUser")).containsExactly(bob);
+		assertThat(operations.requests).singleElement()
+				.satisfies(request -> assertThat(request.resource()).isEqualTo(bob.ref()));
+		assertThat(authorizer.allowedActions(alice, caller, List.of("ViewUser", "EditUser"))).isEmpty();
+		assertThat(authorizer.authorizeEach(alice, List.of(AuthorizationQuery.of("ViewUser", caller)))).singleElement()
+				.satisfies(result -> {
+					assertThat(result.isGranted()).isFalse();
+					assertThat(result.isUnauthenticated()).isFalse();
+					assertThat(result.getResource()).isEqualTo(caller.ref());
+					assertThat(result.getReason()).isEqualTo("resource has the identifier of the authenticated"
+							+ " principal, one of its related entities, or one of their groups");
+				});
+		assertThat(operations.calls()).isEqualTo(1);
+	}
+
+	@Test
+	void filteringStillRejectsAQueryEntityThatRedefinesTheCaller() {
+		AuthorizationQuery redefinesRole = new AuthorizationQuery("ViewPhoto", EntityRef.of("Photo", "1"), Map.of(),
+				List.of(Entity.of(EntityRef.of("Role", "USER"))));
+
+		assertThatIllegalArgumentException().isThrownBy(() -> authorizer.authorizeEach(alice, List.of(redefinesRole)))
+				.withMessageContaining("Role::\"USER\" has the identifier of the authenticated principal");
 		assertThat(operations.calls()).isZero();
 	}
 

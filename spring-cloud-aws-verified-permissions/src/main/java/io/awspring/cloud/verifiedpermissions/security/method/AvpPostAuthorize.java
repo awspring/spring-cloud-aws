@@ -33,7 +33,8 @@ import java.lang.annotation.Target;
  * </pre>
  *
  * A {@code null} resource is denied unless {@code method-security.deny-null-post-resource} is {@code false}, in which
- * case it is not checked.
+ * case it is not checked. An {@link java.util.Optional} resource or resource id is unwrapped first, so an empty
+ * {@code Optional} counts as a {@code null} resource.
  * <p>
  * The return type is checked when the method has returned, so a method that returns a {@code CompletionStage} or a
  * reactive type runs before the call fails with {@link IllegalStateException}. Annotate blocking methods only.

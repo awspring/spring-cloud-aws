@@ -39,7 +39,6 @@ import org.springframework.security.access.expression.method.MethodSecurityExpre
 import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.authorization.AuthorizationEventPublisher;
 import org.springframework.security.authorization.AuthorizationManager;
-import org.springframework.security.authorization.ObservationAuthorizationManager;
 import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
@@ -82,8 +81,8 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		AvpPreAuthorizeAuthorizationManager avpManager = new AvpPreAuthorizeAuthorizationManager(authorizer(context),
 				expressionHandler(handlers, context));
 		avpManager.setApplicationContext(context);
-		ObservationRegistry registry = observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
-		AuthorizationManager<MethodInvocation> manager = new ObservationAuthorizationManager<>(registry, avpManager);
+		AuthorizationManager<MethodInvocation> manager = new DeferringObservationAuthorizationManager<>(
+				observationRegistry, avpManager);
 		AuthorizationManagerBeforeMethodInterceptor interceptor = AvpPreAuthorizeAuthorizationManager
 				.interceptor(manager);
 		interceptor
@@ -103,9 +102,8 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		AvpPostAuthorizeAuthorizationManager avpManager = new AvpPostAuthorizeAuthorizationManager(authorizer(context),
 				expressionHandler(handlers, context), properties.getMethodSecurity().isDenyNullPostResource());
 		avpManager.setApplicationContext(context);
-		ObservationRegistry registry = observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
-		AuthorizationManager<MethodInvocationResult> manager = new ObservationAuthorizationManager<>(registry,
-				avpManager);
+		AuthorizationManager<MethodInvocationResult> manager = new DeferringObservationAuthorizationManager<>(
+				observationRegistry, avpManager);
 		AuthorizationManagerAfterMethodInterceptor interceptor = AvpPostAuthorizeAuthorizationManager
 				.interceptor(manager);
 		interceptor
@@ -113,6 +111,14 @@ public class VerifiedPermissionsMethodSecurityAutoConfiguration {
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
 		eventPublisher.ifAvailable(interceptor::setAuthorizationEventPublisher);
 		return interceptor;
+	}
+
+	@Bean
+	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+	static Advisor avpPostAuthorizeAsynchronousReturnCheck(ObjectProvider<MethodSecurityExpressionHandler> handlers,
+			VerifiedPermissionsProperties properties, ApplicationContext context) {
+		return new AvpPostAuthorizeAuthorizationManager(authorizer(context), expressionHandler(handlers, context),
+				properties.getMethodSecurity().isDenyNullPostResource()).asynchronousReturnCheck();
 	}
 
 	@Bean

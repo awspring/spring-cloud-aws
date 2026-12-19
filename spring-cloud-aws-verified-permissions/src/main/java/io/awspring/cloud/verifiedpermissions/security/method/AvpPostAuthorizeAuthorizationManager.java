@@ -19,13 +19,17 @@ import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
+import org.aopalliance.aop.Advice;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
+import org.springframework.aop.Pointcut;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.ReactiveAdapterRegistry;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.method.AuthorizationAdvisor;
+import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
 import org.springframework.security.authorization.method.HandleAuthorizationDenied;
 import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
@@ -129,11 +133,70 @@ public final class AvpPostAuthorizeAuthorizationManager
 	private static void rejectAsynchronousReturn(MethodInvocationResult result) {
 		Class<?> declaredType = result.getMethodInvocation().getMethod().getReturnType();
 		Object value = result.getResult();
-		if (CompletionStage.class.isAssignableFrom(declaredType) || REACTIVE_ADAPTERS.getAdapter(declaredType) != null
-				|| value != null && (value instanceof CompletionStage<?>
-						|| REACTIVE_ADAPTERS.getAdapter(value.getClass()) != null)) {
-			throw new IllegalStateException("@AvpPostAuthorize supports blocking return values only, got "
-					+ declaredType.getName() + " on " + result.getMethodInvocation().getMethod());
+		if (isAsynchronous(declaredType)
+				|| value != null && (value instanceof CompletionStage<?> || isAsynchronous(value.getClass()))) {
+			throw asynchronousReturn(result.getMethodInvocation());
+		}
+	}
+
+	private static boolean isAsynchronous(Class<?> type) {
+		return CompletionStage.class.isAssignableFrom(type) || REACTIVE_ADAPTERS.getAdapter(type) != null;
+	}
+
+	private static IllegalStateException asynchronousReturn(MethodInvocation invocation) {
+		return new IllegalStateException("@AvpPostAuthorize supports blocking return values only, got "
+				+ invocation.getMethod().getReturnType().getName() + " on " + invocation.getMethod());
+	}
+
+	/**
+	 * Returns an advisor that rejects an {@link AvpPostAuthorize} method whose declared return type is a
+	 * {@code CompletionStage} or a reactive type before the method runs, so that its side effects do not happen.
+	 * Without it, such a method is rejected only after it returned. A method declared to return {@code Object} that
+	 * returns such a value is still rejected after it returned. Publish it from a {@code static} {@code @Bean} method
+	 * with {@code @Role(BeanDefinition.ROLE_INFRASTRUCTURE)}, next to {@link #interceptor}; the auto-configuration does
+	 * this for you.
+	 * @return the advisor
+	 */
+	public AuthorizationAdvisor asynchronousReturnCheck() {
+		return new AsynchronousReturnCheck();
+	}
+
+	/**
+	 * Checks the declared return type of an {@link AvpPostAuthorize} method before it runs.
+	 */
+	private final class AsynchronousReturnCheck implements AuthorizationAdvisor {
+
+		private final Pointcut pointcut = AvpMethodSecurityAdvisors.pointcut(AvpPostAuthorize.class);
+
+		@Override
+		@Nullable
+		public Object invoke(MethodInvocation invocation) throws Throwable {
+			if (isAsynchronous(invocation.getMethod().getReturnType())
+					&& evaluator.authorizationAttributes(invocation, AvpPostAuthorize.class) != null) {
+				throw asynchronousReturn(invocation);
+			}
+			return invocation.proceed();
+		}
+
+		@Override
+		public int getOrder() {
+			// Runs before the method like every advisor; outside the post-authorization interceptor.
+			return AuthorizationInterceptorsOrder.POST_AUTHORIZE.getOrder() - 2;
+		}
+
+		@Override
+		public Pointcut getPointcut() {
+			return pointcut;
+		}
+
+		@Override
+		public Advice getAdvice() {
+			return this;
+		}
+
+		@Override
+		public boolean isPerInstance() {
+			return true;
 		}
 	}
 }

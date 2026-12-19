@@ -17,7 +17,6 @@ package io.awspring.cloud.verifiedpermissions;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,7 +115,7 @@ public record BatchAuthorizationRequest(PrincipalSource principal, List<Item> it
 	 *
 	 * @param action action id without namespace
 	 * @param resource resource identifier
-	 * @param context Cedar context
+	 * @param context Cedar context, copied deeply so later changes to nested values do not change the item
 	 * @param entities entities needed by this item
 	 * @param actionType action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the configured
 	 * namespace's {@code Action} type. Verified Permissions validates this value.
@@ -129,7 +128,7 @@ public record BatchAuthorizationRequest(PrincipalSource principal, List<Item> it
 			Assert.notNull(resource, "resource must not be null");
 			Assert.notNull(context, "context must not be null");
 			Assert.notNull(entities, "entities must not be null");
-			context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
+			context = NestedValues.copy(context, "context");
 			entities = List.copyOf(entities);
 		}
 

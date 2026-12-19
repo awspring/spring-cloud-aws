@@ -16,7 +16,6 @@
 package io.awspring.cloud.verifiedpermissions;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +28,7 @@ import org.springframework.util.Assert;
  * @param principal where the principal comes from
  * @param action the action id without namespace, for example {@code ViewPhoto}
  * @param resource the resource
- * @param context the Cedar context
+ * @param context the Cedar context, copied deeply so later changes to nested values do not change the request
  * @param entities entities the policies need, for example the resource with its attributes
  * @param actionType the action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
  * configured namespace's {@code Action} type. Verified Permissions validates this value.
@@ -46,7 +45,7 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 		Assert.notNull(resource, "resource must not be null");
 		Assert.notNull(context, "context must not be null");
 		Assert.notNull(entities, "entities must not be null");
-		context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
+		context = NestedValues.copy(context, "context");
 		entities = List.copyOf(entities);
 	}
 

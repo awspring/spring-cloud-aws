@@ -21,11 +21,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
 import org.springframework.security.authentication.TestingAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
 import org.springframework.security.oauth2.core.OAuth2AccessToken;
@@ -141,5 +143,42 @@ class DefaultPrincipalResolverTests {
 		assertThatThrownBy(() -> new DefaultPrincipalResolver()
 				.resolve(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"), TokenMode.IDENTITY_TOKEN))
 				.isInstanceOf(IllegalStateException.class).hasMessageContaining("IDENTITY_TOKEN");
+	}
+
+	@Test
+	void rejectsAnAuthenticationWithoutANameInsteadOfSharingOnePrincipal() {
+		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver();
+
+		assertThatThrownBy(() -> resolver.resolve(new TestingAuthenticationToken("", "pw"), TokenMode.ENTITY))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("has no name");
+		assertThatThrownBy(() -> resolver.resolve(new TestingAuthenticationToken(" ", "pw"), TokenMode.ENTITY))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("has no name");
+	}
+
+	@Test
+	void treatsNullAuthoritiesAsNone() {
+		TestingAuthenticationToken authentication = new TestingAuthenticationToken("alice", "pw") {
+			@Override
+			public Collection<GrantedAuthority> getAuthorities() {
+				return null;
+			}
+		};
+
+		assertThat(new DefaultPrincipalResolver().resolve(authentication, TokenMode.ENTITY)).isInstanceOfSatisfying(
+				PrincipalSource.EntityPrincipal.class,
+				principal -> assertThat(principal.principal().parents()).isEmpty());
+	}
+
+	@Test
+	void tokenModeErrorsNameWhatEachModeAccepts() {
+		TestingAuthenticationToken password = new TestingAuthenticationToken("alice", "pw", "ROLE_USER");
+		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver();
+
+		assertThatThrownBy(() -> resolver.resolve(password, TokenMode.ACCESS_TOKEN))
+				.isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("a resource-server bearer token authentication, such as JwtAuthenticationToken")
+				.hasMessageNotContaining("OIDC");
+		assertThatThrownBy(() -> resolver.resolve(password, TokenMode.IDENTITY_TOKEN))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("an OIDC login");
 	}
 }

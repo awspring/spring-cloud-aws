@@ -36,6 +36,7 @@ import org.springframework.context.annotation.Role;
 import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
+import org.springframework.util.StringUtils;
 
 /**
  * Security-dependent Verified Permissions infrastructure. Kept separate from
@@ -59,7 +60,9 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 	static BeanFactoryPostProcessor verifiedPermissionsAuthorizerAlias() {
 		return beanFactory -> {
-			if (beanFactory.containsBean(AUTHORIZER_BEAN)) {
+			// Local lookups only: an 'avp' bean of a parent context must not stop this context from aliasing its own
+			// authorizer, or the AVP annotations here would use the parent's policy store.
+			if (beanFactory.containsLocalBean(AUTHORIZER_BEAN)) {
 				if (!beanFactory.isTypeMatch(AUTHORIZER_BEAN, VerifiedPermissionsAuthorizer.class)) {
 					throw new IllegalStateException("Bean named '" + AUTHORIZER_BEAN
 							+ "' must be a VerifiedPermissionsAuthorizer, got " + beanFactory.getType(AUTHORIZER_BEAN));
@@ -101,7 +104,7 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 			ObjectProvider<AuthenticationTrustResolver> trustResolver, VerifiedPermissionsProperties properties) {
 		String policyStoreId = properties.getPolicyStoreId();
-		if (policyStoreId == null) {
+		if (!StringUtils.hasText(policyStoreId)) {
 			throw new InvalidConfigurationPropertyValueException(
 					VerifiedPermissionsProperties.PREFIX + ".policy-store-id", null,
 					"A policy store id must be provided, or a VerifiedPermissionsAuthorizer bean declared");

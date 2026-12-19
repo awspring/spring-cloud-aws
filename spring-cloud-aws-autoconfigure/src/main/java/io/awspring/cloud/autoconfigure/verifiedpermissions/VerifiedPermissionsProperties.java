@@ -19,6 +19,7 @@ import io.awspring.cloud.autoconfigure.AwsClientProperties;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.util.StringUtils;
 import org.springframework.validation.Errors;
 import org.springframework.validation.Validator;
 
@@ -120,6 +121,12 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		}
 		if (properties.getRolePrefix() == null) {
 			errors.rejectValue("rolePrefix", "required", "Role prefix must not be null");
+		}
+		if (properties.getPolicyStoreId() != null && !StringUtils.hasText(properties.getPolicyStoreId())) {
+			errors.rejectValue("policyStoreId", "blank", "Policy store id must not be blank");
+		}
+		if (properties.getNamespace() != null && !StringUtils.hasText(properties.getNamespace())) {
+			errors.rejectValue("namespace", "blank", "Namespace must not be blank; leave it unset for no namespace");
 		}
 	}
 

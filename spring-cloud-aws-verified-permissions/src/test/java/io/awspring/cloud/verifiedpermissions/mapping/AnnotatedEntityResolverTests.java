@@ -21,6 +21,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class AnnotatedEntityResolverTests {
@@ -71,6 +74,137 @@ class AnnotatedEntityResolverTests {
 	@Test
 	void ignoresUnannotatedTypes() {
 		assertThat(resolver.resolve("plain string")).isNull();
+	}
+
+	@Test
+	void readsABooleanIsFieldThroughItsIsGetterSoALazyProxyIsNotReadAsFalse() {
+		Entity entity = resolver.resolve(new LazyPrivatePhotoProxy());
+
+		assertThat(entity.ref()).isEqualTo(new EntityRef("Photo", "p1"));
+		assertThat(entity.attributes()).containsEntry("isPrivate", true);
+	}
+
+	@Test
+	void readsRecordComponentsThroughTheirAccessor() {
+		Entity entity = resolver.resolve(new NormalizedTag("t1", " Cats "));
+
+		assertThat(entity.attributes()).containsEntry("label", "cats");
+	}
+
+	// Finding: ids are built with String.valueOf, so a non-scalar value becomes its toString().
+
+	@Test
+	void sendsTheIdOfAnEntityRefOrOptionalInsteadOfItsToString() {
+		Entity entity = resolver.resolve(
+				new LinkedPhoto("p1", EntityRef.of("Album", "a1"), Optional.of("a2"), EntityRef.of("User", "alice")));
+
+		assertThat(entity.parents()).containsExactly(EntityRef.of("Album", "a1"), EntityRef.of("Album", "a2"));
+		assertThat(entity.attributes()).containsEntry("owner", EntityRef.of("User", "alice"));
+	}
+
+	@Test
+	void rejectsANonScalarIdInsteadOfSendingItsToString() {
+		AlbumObject album = new AlbumObject("secret");
+
+		assertThatThrownBy(() -> resolver.resolve(new PhotoInAlbumObject("p1", album)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("album");
+		assertThatThrownBy(() -> resolver.resolve(new ObjectIdPhoto(album)))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("id");
+		assertThatThrownBy(() -> resolver.resolve(new SharedPhoto("p1", List.of(album))))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("sharedWith");
+	}
+
+	@Test
+	void keepsAcceptingStringsNumbersUuidsAndEnumsAsIds() {
+		UUID id = UUID.fromString("00000000-0000-0000-0000-000000000042");
+
+		Entity entity = resolver.resolve(new ScalarIdPhoto(id, 7L, Visibility.PUBLIC));
+
+		assertThat(entity.ref()).isEqualTo(EntityRef.of("Photo", id));
+		assertThat(entity.parents()).containsExactly(EntityRef.of("Team", "7"), EntityRef.of("Visibility", "PUBLIC"));
+	}
+
+	@AvpEntity("Photo")
+	record LinkedPhoto(@AvpEntityId String id, @AvpParent("Album") EntityRef album,
+			@AvpParent("Album") Optional<String> backupAlbum, @AvpAttribute(entityType = "User") EntityRef owner) {
+	}
+
+	record AlbumObject(String id) {
+	}
+
+	@AvpEntity("Photo")
+	record PhotoInAlbumObject(@AvpEntityId String id, @AvpParent("Album") AlbumObject album) {
+	}
+
+	@AvpEntity("Photo")
+	record ObjectIdPhoto(@AvpEntityId AlbumObject id) {
+	}
+
+	@AvpEntity("Photo")
+	record SharedPhoto(@AvpEntityId String id, @AvpAttribute(entityType = "Album") List<AlbumObject> sharedWith) {
+	}
+
+	enum Visibility {
+
+		PUBLIC
+
+	}
+
+	@AvpEntity("Photo")
+	record ScalarIdPhoto(@AvpEntityId UUID id, @AvpParent("Team") long team,
+			@AvpParent("Visibility") Visibility visibility) {
+	}
+
+	@AvpEntity("Photo")
+	static class PrivatePhoto {
+
+		@AvpEntityId
+		private final String id;
+
+		@AvpAttribute
+		private final boolean isPrivate;
+
+		PrivatePhoto(String id, boolean isPrivate) {
+			this.id = id;
+			this.isPrivate = isPrivate;
+		}
+
+		public String getId() {
+			return id;
+		}
+
+		public boolean isPrivate() {
+			return isPrivate;
+		}
+	}
+
+	/**
+	 * Like an uninitialized JPA proxy: its own fields hold defaults, and only the getters return loaded values.
+	 */
+	static class LazyPrivatePhotoProxy extends PrivatePhoto {
+
+		LazyPrivatePhotoProxy() {
+			super(null, false);
+		}
+
+		@Override
+		public String getId() {
+			return "p1";
+		}
+
+		@Override
+		public boolean isPrivate() {
+			return true;
+		}
+	}
+
+	@AvpEntity("Tag")
+	record NormalizedTag(@AvpEntityId String id, @AvpAttribute String label) {
+
+		@Override
+		public String label() {
+			return label.trim().toLowerCase(Locale.ROOT);
+		}
 	}
 
 	@Test

@@ -18,6 +18,7 @@ package io.awspring.cloud.verifiedpermissions.security;
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.PrincipalSource;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -31,13 +32,15 @@ import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.oauth2.server.resource.authentication.AbstractOAuth2TokenAuthenticationToken;
 import org.springframework.util.Assert;
 import org.springframework.util.ClassUtils;
+import org.springframework.util.StringUtils;
 
 /**
  * Default {@link PrincipalResolver}.
  * <ul>
- * <li>{@link TokenMode#ENTITY}: the principal is {@code <principalEntityType>::"<authentication name>"}. Each granted
- * authority that starts with the role prefix becomes a parent of type {@code groupEntityType} with the prefix removed,
- * so {@code ROLE_ADMIN} becomes {@code Role::"ADMIN"}.</li>
+ * <li>{@link TokenMode#ENTITY}: the principal is {@code <principalEntityType>::"<authentication name>"}. An
+ * authentication without a name is rejected with {@link IllegalStateException}. Each granted authority that starts with
+ * the role prefix becomes a parent of type {@code groupEntityType} with the prefix removed, so {@code ROLE_ADMIN}
+ * becomes {@code Role::"ADMIN"}.</li>
  * <li>{@link TokenMode#IDENTITY_TOKEN}: the raw OIDC ID token ({@code token_use} = {@code id}) is sent, normally from
  * an OIDC login. A resource-server JWT is usually an access token and belongs to {@code ACCESS_TOKEN} mode.</li>
  * <li>{@link TokenMode#ACCESS_TOKEN}: the raw access token of a resource server authentication (for example
@@ -111,14 +114,23 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 
 	private PrincipalSource entityPrincipal(Authentication authentication) {
 		Set<EntityRef> groups = new LinkedHashSet<>();
+		Collection<? extends GrantedAuthority> authorities = authentication.getAuthorities();
+		// A custom Authentication may return null; NullRoleHierarchy returns its argument unchanged.
 		for (GrantedAuthority authority : roleHierarchy
-				.getReachableGrantedAuthorities(authentication.getAuthorities())) {
-			String name = authority.getAuthority();
+				.getReachableGrantedAuthorities(authorities != null ? authorities : List.of())) {
+			String name = authority != null ? authority.getAuthority() : null;
 			if (name != null && name.startsWith(rolePrefix) && name.length() > rolePrefix.length()) {
 				groups.add(new EntityRef(groupEntityType, name.substring(rolePrefix.length())));
 			}
 		}
-		Entity principal = new Entity(new EntityRef(principalEntityType, authentication.getName()), Map.of(), groups);
+		String name = authentication.getName();
+		if (!StringUtils.hasText(name)) {
+			// An empty name would give every such caller the same principal.
+			throw new IllegalStateException("The authentication " + authentication.getClass().getName()
+					+ " has no name, so it cannot be sent as a " + principalEntityType
+					+ " entity. Provide a PrincipalResolver bean that maps it to a principal.");
+		}
+		Entity principal = new Entity(new EntityRef(principalEntityType, name), Map.of(), groups);
 		return new PrincipalSource.EntityPrincipal(principal, List.of());
 	}
 
@@ -135,9 +147,11 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 				return token;
 			}
 		}
-		throw new IllegalStateException("token-mode " + tokenMode + " needs a JWT bearer token or an OIDC login, but"
-				+ " the authentication is a " + authentication.getClass().getName()
-				+ ". Use token-mode entity or provide a PrincipalResolver bean.");
+		String needs = tokenMode == TokenMode.ACCESS_TOKEN
+				? "a resource-server bearer token authentication, such as JwtAuthenticationToken"
+				: "an OIDC login (an OidcUser principal) or a resource-server bearer token authentication";
+		throw new IllegalStateException("token-mode " + tokenMode + " needs " + needs + ", but the authentication is a "
+				+ authentication.getClass().getName() + ". Use token-mode entity or provide a PrincipalResolver bean.");
 	}
 
 	private static final class ResourceServerTokens {

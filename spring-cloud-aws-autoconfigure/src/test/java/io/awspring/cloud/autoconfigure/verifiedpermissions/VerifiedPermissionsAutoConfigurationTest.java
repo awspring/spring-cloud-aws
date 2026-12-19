@@ -68,6 +68,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationListener;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -83,6 +84,7 @@ import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.authorization.SpringAuthorizationEventPublisher;
 import org.springframework.security.authorization.event.AuthorizationDeniedEvent;
 import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
+import org.springframework.security.authorization.method.AuthorizeReturnObject;
 import org.springframework.security.authorization.method.HandleAuthorizationDenied;
 import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
 import org.springframework.security.authorization.method.MethodInvocationResult;
@@ -196,15 +198,25 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
+	void rejectsABlankPolicyStoreIdOrNamespace() {
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.policy-store-id=").run(context -> {
+			assertThat(context).hasFailed();
+			assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("policyStoreId");
+		});
+		// TestPropertyValues trims values, so the blank namespace is bound as an empty string
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.namespace= ").run(context -> {
+			assertThat(context).hasFailed();
+			assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("namespace");
+		});
+	}
+
+	@Test
 	void passesConfiguredAwsDomainStringsThrough() {
 		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
 		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
 				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
-		// TestPropertyValues trims values, so the blank namespace is bound as an empty string
 		contextRunner
-				.withPropertyValues("spring.cloud.aws.verified-permissions.policy-store-id=",
-						"spring.cloud.aws.verified-permissions.namespace= ",
-						"spring.cloud.aws.verified-permissions.principal-entity-type=",
+				.withPropertyValues("spring.cloud.aws.verified-permissions.principal-entity-type=",
 						"spring.cloud.aws.verified-permissions.group-entity-type=")
 				.withBean(VerifiedPermissionsClient.class, () -> client).run(context -> {
 					assertThat(context).hasNotFailed();
@@ -216,17 +228,32 @@ class VerifiedPermissionsAutoConfigurationTest {
 					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
 					verify(client).isAuthorized(captor.capture());
 					IsAuthorizedRequest sent = captor.getValue();
-					assertThat(sent.policyStoreId()).isEmpty();
-					assertThat(sent.principal().entityType()).isEqualTo("::");
+					assertThat(sent.policyStoreId()).isEqualTo("policy-store-alias/photos");
+					assertThat(sent.principal().entityType()).isEqualTo("PhotoFlash::");
 					assertThat(sent.principal().entityId()).isEqualTo("alice");
-					assertThat(sent.action().actionType()).isEqualTo("::Action");
-					assertThat(sent.resource().entityType()).isEqualTo("::Photo");
 					assertThat(sent.entities().entityList()).singleElement()
 							.satisfies(principal -> assertThat(principal.parents()).singleElement().satisfies(group -> {
-								assertThat(group.entityType()).isEqualTo("::");
+								assertThat(group.entityType()).isEqualTo("PhotoFlash::");
 								assertThat(group.entityId()).isEqualTo("USER");
 							}));
 				});
+	}
+
+	@Test
+	void avpAliasIgnoresAnAvpBeanOfTheParentContext() {
+		VerifiedPermissionsAuthorizer parentAuthorizer = mock(VerifiedPermissionsAuthorizer.class);
+		VerifiedPermissionsAuthorizer tenantAuthorizer = mock(VerifiedPermissionsAuthorizer.class);
+		try (AnnotationConfigApplicationContext parent = new AnnotationConfigApplicationContext()) {
+			parent.registerBean("avp", VerifiedPermissionsAuthorizer.class, () -> parentAuthorizer);
+			parent.refresh();
+
+			contextRunner.withParent(parent)
+					.withBean("tenantAuthorizer", VerifiedPermissionsAuthorizer.class, () -> tenantAuthorizer)
+					.run(context -> {
+						assertThat(context).hasNotFailed();
+						assertThat(context.getBean("avp")).isSameAs(tenantAuthorizer);
+					});
+		}
 	}
 
 	@Test
@@ -325,6 +352,26 @@ class VerifiedPermissionsAutoConfigurationTest {
 					assertThat(sent.action().actionType()).isEqualTo("PhotoFlash::Action");
 					assertThat(sent.action().actionId()).isEqualTo("DeletePhoto");
 					assertThat(sent.resource().entityType()).isEqualTo("PhotoFlash::Photo");
+				});
+	}
+
+	@Test
+	void avpAnnotationsApplyToObjectsReturnedFromAuthorizeReturnObjectMethods() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class))).thenAnswer(invocation -> {
+			IsAuthorizedRequest request = invocation.getArgument(0);
+			return IsAuthorizedResponse.builder()
+					.decision("1".equals(request.resource().entityId()) ? Decision.ALLOW : Decision.DENY).build();
+		});
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withUserConfiguration(ReturnObjectSecurityConfig.class).run(context -> {
+					SecurityContextHolder.getContext()
+							.setAuthentication(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"));
+					PhotoAlbum album = context.getBean(PhotoLibrary.class).album();
+
+					assertThat(album.delete("1")).isEqualTo("deleted 1");
+					assertThatThrownBy(() -> album.delete("2")).isInstanceOf(AuthorizationDeniedException.class);
+					verify(client, times(2)).isAuthorized(any(IsAuthorizedRequest.class));
 				});
 	}
 
@@ -847,6 +894,32 @@ class VerifiedPermissionsAutoConfigurationTest {
 	@Configuration(proxyBeanMethods = false)
 	@EnableMethodSecurity(offset = -37)
 	static class NegativeOffsetSecurityConfig {
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	@EnableMethodSecurity
+	static class ReturnObjectSecurityConfig {
+
+		@Bean
+		PhotoLibrary photoLibrary() {
+			return new PhotoLibrary();
+		}
+	}
+
+	public static class PhotoLibrary {
+
+		@AuthorizeReturnObject
+		public PhotoAlbum album() {
+			return new PhotoAlbum();
+		}
+	}
+
+	public static class PhotoAlbum {
+
+		@AvpPreAuthorize(action = "DeletePhoto", resourceType = "Photo", resourceId = "#id")
+		public String delete(String id) {
+			return "deleted " + id;
+		}
 	}
 
 	@Configuration(proxyBeanMethods = false)

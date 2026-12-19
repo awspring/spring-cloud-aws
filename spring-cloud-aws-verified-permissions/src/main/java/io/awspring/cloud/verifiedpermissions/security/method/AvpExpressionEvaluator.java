@@ -309,13 +309,22 @@ final class AvpExpressionEvaluator {
 		@Override
 		@Nullable
 		public Object value(EvaluationContext context) {
-			return expression.getValue(context);
+			return unwrap(expression.getValue(context));
 		}
 
 		@Override
 		public String description() {
 			return "resource expression '" + expression.getExpressionString() + "'";
 		}
+	}
+
+	/**
+	 * Returns the value of an {@link Optional}, or {@code null} when it is empty, so an {@code Optional<Photo>} return
+	 * value is authorized as its photo, and an empty one as a {@code null} resource.
+	 */
+	@Nullable
+	private static Object unwrap(@Nullable Object value) {
+		return value instanceof Optional<?> optional ? optional.orElse(null) : value;
 	}
 
 	/**
@@ -335,7 +344,7 @@ final class AvpExpressionEvaluator {
 		@Override
 		@Nullable
 		public Object value(EvaluationContext context) {
-			Object value = id.getValue(context);
+			Object value = unwrap(id.getValue(context));
 			return value != null ? EntityRef.of(type, value) : null;
 		}
 

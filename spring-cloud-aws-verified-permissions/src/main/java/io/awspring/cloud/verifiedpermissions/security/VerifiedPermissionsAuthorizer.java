@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +43,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import org.springframework.util.Assert;
+import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 import software.amazon.awssdk.services.verifiedpermissions.model.EntityIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.EntityItem;
 
@@ -54,14 +56,19 @@ import software.amazon.awssdk.services.verifiedpermissions.model.EntityItem;
  * {@value VerifiedPermissionsRequestFactory#MAX_BATCH_SIZE} items. Resources and additional entities are sent as given.
  * <p>
  * In {@link TokenMode#ENTITY entity mode}, a resource or additional entity must not have the wire identifier of the
- * authenticated principal, one of its related entities, or one of their direct parents (groups), so request data cannot
- * redefine the caller. Such a request fails with an {@link IllegalArgumentException}; pass the resource as an
- * {@link EntityRef} instead. Callers that are not authenticated are denied without calling Verified Permissions.
+ * authenticated principal, one of its related entities, or one of their direct parents (groups), and an additional
+ * entity must not have the identifier of an entity their attributes refer to, so request data cannot redefine the
+ * caller or what the policies read about it. Such a request fails with an {@link IllegalArgumentException}; pass the
+ * resource as an {@link EntityRef} instead. Callers that are not authenticated are denied without calling Verified
+ * Permissions, and before resources are mapped, so entity resolvers do not run for them.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public class VerifiedPermissionsAuthorizer {
+
+	private static final String PRINCIPAL_RESOURCE_REASON = "resource has the identifier of the authenticated principal, one of"
+			+ " its related entities, or one of their groups";
 
 	private final VerifiedPermissionsOperations operations;
 
@@ -172,7 +179,7 @@ public class VerifiedPermissionsAuthorizer {
 	 * @return the authorization result
 	 */
 	public AvpAuthorizationResult authorize(@Nullable Authentication authentication, String action, Object resource,
-			Map<String, ?> context) {
+			Map<String, ? extends @Nullable Object> context) {
 		return authorize(authentication, new AuthorizationQuery(action, resource, context));
 	}
 
@@ -192,25 +199,78 @@ public class VerifiedPermissionsAuthorizer {
 	 * @param authentication the authentication, if any
 	 * @param queries the queries to authorize
 	 * @return one result per query, in query order
+	 * @throws IllegalArgumentException when a resource or entity of a query has the identifier of the principal, as
+	 *     described in the class documentation
 	 */
 	public List<AvpAuthorizationResult> authorizeAll(@Nullable Authentication authentication,
 			List<AuthorizationQuery> queries) {
+		return authorizeQueries(authentication, queries, false);
+	}
+
+	/**
+	 * Authorizes several queries for one principal, as {@link #authorizeAll} does, for filtering a list of resources. A
+	 * query whose resource has the identifier of the authenticated principal, one of its related entities, or one of
+	 * their groups is denied, with a reason, instead of failing the whole call, so that, for example, a list of users
+	 * can contain the caller. Such a query is not sent. {@link #filterAllowed}, {@link #allowedActions} and
+	 * {@code @AvpPostFilter} use this method.
+	 * @param authentication the authentication, if any
+	 * @param queries the queries to authorize
+	 * @return one result per query, in query order
+	 * @throws IllegalArgumentException when an additional entity of a query has the identifier of the principal
+	 */
+	public List<AvpAuthorizationResult> authorizeEach(@Nullable Authentication authentication,
+			List<AuthorizationQuery> queries) {
+		return authorizeQueries(authentication, queries, true);
+	}
+
+	private List<AvpAuthorizationResult> authorizeQueries(@Nullable Authentication authentication,
+			List<AuthorizationQuery> queries, boolean denyPrincipalResources) {
 		Assert.notNull(queries, "queries must not be null");
 		Assert.noNullElements(queries, "queries must not contain null elements");
 		List<AuthorizationQuery> items = List.copyOf(queries);
 		if (items.isEmpty()) {
 			return List.of();
 		}
-		List<MappedResource> resources = items.stream().map(query -> resource(query.resource())).toList();
 		PrincipalSource principal = authentication != null && isAuthenticated(authentication)
 				? principalResolver.resolve(authentication, tokenMode)
 				: null;
 		if (principal == null) {
 			List<AvpAuthorizationResult> results = new ArrayList<>(items.size());
-			for (int i = 0; i < items.size(); i++) {
-				results.add(AvpAuthorizationResult.unauthenticated(items.get(i).action(), resources.get(i).ref()));
+			for (AuthorizationQuery item : items) {
+				results.add(AvpAuthorizationResult.unauthenticated(item.action(), knownRef(item.resource())));
 			}
 			return results;
+		}
+		List<MappedResource> resources = items.stream().map(query -> resource(query.resource())).toList();
+		boolean[] principalResources = principal instanceof PrincipalSource.EntityPrincipal entityPrincipal
+				? rejectPrincipalEntities(entityPrincipal, resources, items, denyPrincipalResources)
+				: new boolean[items.size()];
+		List<AuthorizationQuery> sentItems = new ArrayList<>(items.size());
+		List<MappedResource> sentResources = new ArrayList<>(items.size());
+		for (int i = 0; i < items.size(); i++) {
+			if (!principalResources[i]) {
+				sentItems.add(items.get(i));
+				sentResources.add(resources.get(i));
+			}
+		}
+		Iterator<AuthorizationOutcome> outcomes = send(principal, sentItems, sentResources).iterator();
+		List<AvpAuthorizationResult> results = new ArrayList<>(items.size());
+		for (int i = 0; i < items.size(); i++) {
+			results.add(principalResources[i]
+					? AvpAuthorizationResult.denied(items.get(i).action(), resources.get(i).ref(),
+							PRINCIPAL_RESOURCE_REASON)
+					: AvpAuthorizationResult.of(items.get(i).action(), resources.get(i).ref(), outcomes.next()));
+		}
+		return results;
+	}
+
+	/**
+	 * Sends the queries as one request, or as one batch call when there are several.
+	 */
+	private List<AuthorizationOutcome> send(PrincipalSource principal, List<AuthorizationQuery> items,
+			List<MappedResource> resources) {
+		if (items.isEmpty()) {
+			return List.of();
 		}
 		List<List<Entity>> entities = new ArrayList<>(items.size());
 		for (int i = 0; i < items.size(); i++) {
@@ -221,9 +281,6 @@ public class VerifiedPermissionsAuthorizer {
 			}
 			itemEntities.addAll(items.get(i).entities());
 			entities.add(itemEntities);
-		}
-		if (principal instanceof PrincipalSource.EntityPrincipal entityPrincipal) {
-			rejectPrincipalEntities(entityPrincipal, entities);
 		}
 		List<AuthorizationOutcome> outcomes;
 		if (items.size() == 1) {
@@ -237,11 +294,7 @@ public class VerifiedPermissionsAuthorizer {
 			throw new IllegalStateException("Verified Permissions returned " + outcomes.size() + " outcomes for "
 					+ items.size() + " authorization items");
 		}
-		List<AvpAuthorizationResult> results = new ArrayList<>(items.size());
-		for (int i = 0; i < items.size(); i++) {
-			results.add(AvpAuthorizationResult.of(items.get(i).action(), resources.get(i).ref(), outcomes.get(i)));
-		}
-		return results;
+		return outcomes;
 	}
 
 	public boolean isAuthorized(String action, Object resource) {
@@ -253,7 +306,9 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Returns the actions the current authentication may perform on the resource, asked in one batch call.
+	 * Returns the actions the current authentication may perform on the resource, asked in one batch call. A resource
+	 * with the identifier of the caller or one of its groups is denied instead of failing the call, as in
+	 * {@link #authorizeEach}.
 	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
 	 * @param actions the action ids to check
 	 * @return the allowed actions, in input order
@@ -264,7 +319,9 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Returns the actions the authentication may perform on the resource, asked in one batch call.
+	 * Returns the actions the authentication may perform on the resource, asked in one batch call. A resource with the
+	 * identifier of the caller or one of its groups is denied instead of failing the call, as in
+	 * {@link #authorizeEach}.
 	 * @param authentication the authentication, if any
 	 * @param resource an {@link EntityRef}, an {@link Entity}, or an object an {@link EntityResolver} maps
 	 * @param actions the action ids to check
@@ -274,7 +331,7 @@ public class VerifiedPermissionsAuthorizer {
 			Collection<String> actions) {
 		Assert.notNull(actions, "actions must not be null");
 		List<String> candidates = new ArrayList<>(actions);
-		List<AvpAuthorizationResult> results = authorizeAll(authentication,
+		List<AvpAuthorizationResult> results = authorizeEach(authentication,
 				candidates.stream().map(action -> new AuthorizationQuery(action, resource, Map.of())).toList());
 		Set<String> allowed = new LinkedHashSet<>();
 		for (int i = 0; i < candidates.size(); i++) {
@@ -286,7 +343,9 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Returns the resources the current authentication may perform the action on, asked in one batch call.
+	 * Returns the resources the current authentication may perform the action on, asked in one batch call. A resource
+	 * with the identifier of the caller or one of its groups is denied instead of failing the call, as in
+	 * {@link #authorizeEach}.
 	 * @param resources the resources to check
 	 * @param action the action id
 	 * @return the allowed resources, in input order
@@ -296,7 +355,9 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Returns the resources the authentication may perform the action on, asked in one batch call.
+	 * Returns the resources the authentication may perform the action on, asked in one batch call. A resource with the
+	 * identifier of the caller or one of its groups is denied instead of failing the call, as in
+	 * {@link #authorizeEach}.
 	 * @param authentication the authentication, if any
 	 * @param resources the resources to check
 	 * @param action the action id
@@ -306,7 +367,7 @@ public class VerifiedPermissionsAuthorizer {
 			String action) {
 		Assert.notNull(resources, "resources must not be null");
 		List<T> candidates = new ArrayList<>(resources);
-		List<AvpAuthorizationResult> results = authorizeAll(authentication,
+		List<AvpAuthorizationResult> results = authorizeEach(authentication,
 				candidates.stream().map(resource -> new AuthorizationQuery(action, resource, Map.of())).toList());
 		List<T> allowed = new ArrayList<>();
 		for (int i = 0; i < candidates.size(); i++) {
@@ -335,6 +396,14 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
+	 * Returns the identifier of an {@link EntityRef} or {@link Entity} resource without running entity resolvers.
+	 */
+	@Nullable
+	private static EntityRef knownRef(Object resource) {
+		return resource instanceof EntityRef ref ? ref : resource instanceof Entity entity ? entity.ref() : null;
+	}
+
+	/**
 	 * Maps a query resource to its entity reference and, unless it is an {@link EntityRef}, its entity.
 	 */
 	private MappedResource resource(Object resource) {
@@ -356,14 +425,28 @@ public class VerifiedPermissionsAuthorizer {
 	}
 
 	/**
-	 * Rejects request entities with the wire identifier of the principal, one of its related entities, or one of their
-	 * direct parents. Identifiers come from the request factory, so they match the request that is sent.
+	 * Rejects request entities that could change what the policies see about the caller. Identifiers come from the
+	 * request factory, so they match the request that is sent.
+	 * <ul>
+	 * <li>No resource or query entity may have the identifier of the principal, one of its related entities, or one of
+	 * their direct parents.</li>
+	 * <li>No query entity may have the identifier of an entity that their attributes refer to, at any depth: the
+	 * {@code PrincipalResolver} returns such entities as related entities. The resource may, because it is the object
+	 * being authorized and cannot be sent with its attributes any other way.</li>
+	 * </ul>
+	 * @param denyPrincipalResources whether a resource with the identifier of the principal, a related entity, or one
+	 *     of their groups is reported instead of rejected
+	 * @return for each query, whether its resource is such a resource and the query must be denied
 	 */
-	private void rejectPrincipalEntities(PrincipalSource.EntityPrincipal principal, List<List<Entity>> entities) {
-		if (entities.stream().allMatch(List::isEmpty)) {
-			return;
+	private boolean[] rejectPrincipalEntities(PrincipalSource.EntityPrincipal principal, List<MappedResource> resources,
+			List<AuthorizationQuery> queries, boolean denyPrincipalResources) {
+		boolean[] principalResources = new boolean[queries.size()];
+		if (resources.stream().allMatch(resource -> resource.entity() == null)
+				&& queries.stream().allMatch(query -> query.entities().isEmpty())) {
+			return principalResources;
 		}
 		Set<EntityIdentifier> principalIdentifiers = new HashSet<>();
+		Set<EntityIdentifier> referencedIdentifiers = new HashSet<>();
 		List<Entity> principalEntities = new ArrayList<>();
 		principalEntities.add(principal.principal());
 		principalEntities.addAll(principal.relatedEntities());
@@ -371,16 +454,52 @@ public class VerifiedPermissionsAuthorizer {
 			EntityItem item = requestFactory.entityItem(target, entity);
 			principalIdentifiers.add(item.identifier());
 			principalIdentifiers.addAll(item.parents());
+			item.attributes().values().forEach(value -> addReferences(value, referencedIdentifiers));
 		}
-		for (List<Entity> itemEntities : entities) {
-			for (Entity entity : itemEntities) {
-				if (principalIdentifiers.contains(requestFactory.entityItem(target, entity).identifier())) {
-					throw new IllegalArgumentException("Authorization request entity " + entity.ref()
-							+ " has the identifier of the authenticated principal, one of its related entities, or one"
-							+ " of their groups. Principal entities come only from the PrincipalResolver; pass such a"
-							+ " resource as an EntityRef instead.");
+		for (int i = 0; i < queries.size(); i++) {
+			Entity resource = resources.get(i).entity();
+			if (resource != null && hasPrincipalIdentifier(resource, principalIdentifiers)) {
+				if (!denyPrincipalResources) {
+					throw principalIdentifierUsed(resource);
+				}
+				principalResources[i] = true;
+			}
+			for (Entity entity : queries.get(i).entities()) {
+				if (hasPrincipalIdentifier(entity, principalIdentifiers)) {
+					throw principalIdentifierUsed(entity);
+				}
+				if (referencedIdentifiers.contains(requestFactory.entityItem(target, entity).identifier())) {
+					throw new IllegalArgumentException("Authorization query entity " + entity.ref()
+							+ " is an entity that the attributes of the authenticated principal or of one of its"
+							+ " related entities refer to. Such entities come only from the PrincipalResolver; return"
+							+ " it as a related entity instead.");
 				}
 			}
+		}
+		return principalResources;
+	}
+
+	private boolean hasPrincipalIdentifier(Entity entity, Set<EntityIdentifier> principalIdentifiers) {
+		return principalIdentifiers.contains(requestFactory.entityItem(target, entity).identifier());
+	}
+
+	private static IllegalArgumentException principalIdentifierUsed(Entity entity) {
+		return new IllegalArgumentException("Authorization request entity " + entity.ref()
+				+ " has the identifier of the authenticated principal, one of its related entities, or one"
+				+ " of their groups. Principal entities come only from the PrincipalResolver; pass such a"
+				+ " resource as an EntityRef instead.");
+	}
+
+	/**
+	 * Adds the entity identifiers inside a Cedar value, including those nested in sets and records.
+	 */
+	private static void addReferences(AttributeValue value, Set<EntityIdentifier> identifiers) {
+		switch (value.type()) {
+		case ENTITY_IDENTIFIER -> identifiers.add(value.entityIdentifier());
+		case SET -> value.set().forEach(element -> addReferences(element, identifiers));
+		case RECORD -> value.record().values().forEach(element -> addReferences(element, identifiers));
+		default -> {
+		}
 		}
 	}
 

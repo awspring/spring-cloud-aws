@@ -33,13 +33,13 @@ import org.springframework.util.Assert;
  * {@link io.awspring.cloud.verifiedpermissions.mapping.EntityResolver} maps
  * @param context Cedar context for this query; {@code null} values are allowed and left out of the request
  * @param entities additional entities the policies need, sent as given. They must not have the identifier of the
- * authenticated principal, one of its related entities, or one of their groups.
+ * authenticated principal, one of its related entities, one of their groups, or an entity their attributes refer to.
  * @param actionType Cedar action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
  * configured namespace's {@code Action} type. Verified Permissions validates this value.
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record AuthorizationQuery(String action, Object resource, Map<String, ?> context, List<Entity> entities,
+public record AuthorizationQuery(String action, Object resource, Map<String, ? extends @Nullable Object> context, List<Entity> entities,
 		@Nullable String actionType) {
 
 	public AuthorizationQuery {
@@ -51,11 +51,11 @@ public record AuthorizationQuery(String action, Object resource, Map<String, ?> 
 		entities = List.copyOf(entities);
 	}
 
-	public AuthorizationQuery(String action, Object resource, Map<String, ?> context, List<Entity> entities) {
+	public AuthorizationQuery(String action, Object resource, Map<String, ? extends @Nullable Object> context, List<Entity> entities) {
 		this(action, resource, context, entities, null);
 	}
 
-	public AuthorizationQuery(String action, Object resource, Map<String, ?> context) {
+	public AuthorizationQuery(String action, Object resource, Map<String, ? extends @Nullable Object> context) {
 		this(action, resource, context, List.of(), null);
 	}
 

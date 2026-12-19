@@ -44,7 +44,8 @@ public interface VerifiedPermissionsOperations {
 	/**
 	 * Answers one authorization question with {@code IsAuthorized}, or {@code IsAuthorizedWithToken} when the principal
 	 * is a token.
-	 * @throws VerifiedPermissionsException when the call fails
+	 * @throws VerifiedPermissionsException when the call fails or its response cannot be read
+	 * @throws IllegalArgumentException when the request cannot be converted, before any call is made
 	 */
 	AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request);
 
@@ -52,7 +53,8 @@ public interface VerifiedPermissionsOperations {
 	 * Answers several questions for one principal with {@code BatchIsAuthorized} or {@code BatchIsAuthorizedWithToken},
 	 * 30 items per call.
 	 * @return one outcome per item, in item order
-	 * @throws VerifiedPermissionsException when a call fails
+	 * @throws VerifiedPermissionsException when a call fails or its response cannot be read
+	 * @throws IllegalArgumentException when the request cannot be converted, before any call is made
 	 */
 	List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target, BatchAuthorizationRequest request);
 }

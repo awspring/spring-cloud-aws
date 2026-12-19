@@ -32,6 +32,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,7 +77,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 class AvpMethodSecurityTests {
 
 	private final PolicyStub policies = new PolicyStub("ViewPhoto Photo::\"1\"", "DeletePhoto Photo::\"1\"",
-			"ViewPhoto Photo::\"3\"", "EditPhoto Photo::\"1\"", "Search Album::\"a1\"", "ViewPhoto Album::\"a1\"");
+			"ViewPhoto Photo::\"3\"", "EditPhoto Photo::\"1\"", "Search Album::\"a1\"", "ViewPhoto Album::\"a1\"",
+			"ViewUser User::\"bob\"");
 
 	private final ExpressionHandlerProbe probe = new ExpressionHandlerProbe();
 
@@ -152,6 +154,58 @@ class AvpMethodSecurityTests {
 	void rejectsTwoAnnotationsOfTheSameTypeOnOneMethod() {
 		assertThatThrownBy(() -> service.deleteAndView("1")).isInstanceOf(AnnotationConfigurationException.class);
 		assertThat(policies.requests).isEmpty();
+	}
+
+	@Test
+	void postFilterDeniesTheCallerAndItsGroupsInsteadOfFailingTheList() {
+		Entity caller = Entity.of(EntityRef.of("User", "alice"));
+		Entity bob = Entity.of(EntityRef.of("User", "bob"));
+		Entity callerGroup = Entity.of(EntityRef.of("Role", "USER"));
+
+		assertThat(service.users(List.of(caller, bob, callerGroup))).containsExactly(bob);
+		assertThat(policies.questions).extracting(AuthorizationRequest::resource).containsExactly(bob.ref());
+	}
+
+	@Test
+	void classLevelPostFilterLeavesMethodsWithNothingToFilterAlone() {
+		FilteredRepository repository = context.getBean(FilteredRepository.class);
+		List<Photo> photos = List.of(new Photo("1", "alice"), new Photo("2", "bob"));
+
+		assertThat(repository.count()).isEqualTo(2L);
+		assertThat(repository.exists("1")).isTrue();
+		repository.save(photos.get(0));
+		assertThat(repository.all(photos)).containsExactly(photos.get(0));
+		assertThatThrownBy(() -> repository.iterable(photos)).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("java.lang.Iterable");
+		assertThatThrownBy(() -> service.countVisible()).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("countVisible");
+	}
+
+	@Test
+	void postFilterRemovesNullElementsAndNullMapValuesWithoutAskingAboutThem() {
+		Photo one = new Photo("1", "alice");
+		Photo two = new Photo("2", "bob");
+		Map<String, Photo> map = new LinkedHashMap<>();
+		map.put("one", one);
+		map.put("missing", null);
+
+		assertThat(service.album(Arrays.asList(null, one, null, two))).containsExactly(one);
+		assertThat(service.albumMapWithNulls(map)).containsOnlyKeys("one");
+		assertThat(policies.questions).extracting(AuthorizationRequest::resource)
+				.containsExactly(EntityRef.of("Photo", "1"), EntityRef.of("Photo", "2"), EntityRef.of("Photo", "1"));
+	}
+
+	@Test
+	void postAuthorizeUnwrapsAnOptionalReturnValue() {
+		assertThat(service.findOptionalPhoto("1")).contains(new Photo("1", "bob"));
+		assertThatThrownBy(() -> service.findOptionalPhoto("2")).isInstanceOf(AuthorizationDeniedException.class);
+		assertThatThrownBy(() -> service.findOptionalPhoto("none")).isInstanceOfSatisfying(
+				AuthorizationDeniedException.class,
+				denied -> assertThat(denied.getAuthorizationResult()).isInstanceOfSatisfying(
+						AvpAuthorizationResult.class,
+						result -> assertThat(result.getReason()).isEqualTo("post-authorization resource is null")));
+		assertThat(policies.requests).extracting(AuthorizationRequest::resource)
+				.containsExactly(EntityRef.of("Photo", "1"), EntityRef.of("Photo", "2"));
 	}
 
 	@Test
@@ -326,9 +380,10 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void postAuthorizeRejectsAsynchronousReturnValues() {
+	void postAuthorizeRejectsAsynchronousReturnValuesBeforeTheMethodRuns() {
 		assertThatThrownBy(() -> service.findAsync("1")).isInstanceOf(IllegalStateException.class)
 				.hasMessageContaining("blocking return values only").hasMessageContaining("CompletableFuture");
+		assertThat(service.asyncCallCount()).isZero();
 		assertThat(policies.requests).isEmpty();
 	}
 
@@ -545,6 +600,11 @@ class AvpMethodSecurityTests {
 		}
 
 		@Bean
+		FilteredRepository filteredRepository() {
+			return new FilteredRepository();
+		}
+
+		@Bean
 		ObjectMethodAlbumService objectMethodAlbumService() {
 			return new ObjectMethodAlbumService();
 		}
@@ -586,6 +646,14 @@ class AvpMethodSecurityTests {
 
 		@Bean
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+		static Advisor avpPostAsynchronousReturnCheck(ObjectProvider<VerifiedPermissionsAuthorizer> avp,
+				ApplicationContext context) {
+			return new AvpPostAuthorizeAuthorizationManager(avp::getObject, () -> handler(context))
+					.asynchronousReturnCheck();
+		}
+
+		@Bean
+		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPostFilter(ObjectProvider<VerifiedPermissionsAuthorizer> avp, ApplicationContext context) {
 			return new AvpPostFilterMethodInterceptor(avp::getObject, () -> handler(context));
 		}
@@ -622,6 +690,32 @@ class AvpMethodSecurityTests {
 	@Retention(RetentionPolicy.RUNTIME)
 	@AvpPreAuthorize(action = "DeletePhoto", resourceType = "Photo", resourceId = "#id")
 	@interface CanDeletePhoto {
+	}
+
+	/**
+	 * Like a repository with a class-level filter: only methods that return elements can be filtered.
+	 */
+	@AvpPostFilter(action = "ViewPhoto")
+	public static class FilteredRepository {
+
+		public long count() {
+			return 2;
+		}
+
+		public Boolean exists(String id) {
+			return true;
+		}
+
+		public void save(Photo photo) {
+		}
+
+		public List<Photo> all(List<Photo> photos) {
+			return photos;
+		}
+
+		public Iterable<Photo> iterable(List<Photo> photos) {
+			return photos;
+		}
 	}
 
 	@Target({ ElementType.METHOD, ElementType.TYPE })
@@ -734,6 +828,12 @@ class AvpMethodSecurityTests {
 
 	static class PhotoService {
 
+		final AtomicInteger asyncCalls = new AtomicInteger();
+
+		public int asyncCallCount() {
+			return asyncCalls.get();
+		}
+
 		boolean unsupportedCalled;
 
 		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
@@ -817,6 +917,7 @@ class AvpMethodSecurityTests {
 
 		@AvpPostAuthorize(action = "ViewPhoto")
 		public CompletableFuture<Photo> findAsync(String id) {
+			asyncCalls.incrementAndGet();
 			return CompletableFuture.completedFuture(new Photo(id, "bob"));
 		}
 
@@ -828,6 +929,26 @@ class AvpMethodSecurityTests {
 		@AvpPostAuthorize(action = "ViewPhoto")
 		public Photo findNothing() {
 			return null;
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto")
+		public Optional<Photo> findOptionalPhoto(String id) {
+			return "none".equals(id) ? Optional.empty() : Optional.of(new Photo(id, "bob"));
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public Map<String, Photo> albumMapWithNulls(Map<String, Photo> photos) {
+			return photos;
+		}
+
+		@AvpPostFilter(action = "ViewUser")
+		public List<Entity> users(List<Entity> users) {
+			return users;
+		}
+
+		@AvpPostFilter(action = "ViewPhoto")
+		public long countVisible() {
+			return 1;
 		}
 
 		@AvpPostAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "returnObject?.id")

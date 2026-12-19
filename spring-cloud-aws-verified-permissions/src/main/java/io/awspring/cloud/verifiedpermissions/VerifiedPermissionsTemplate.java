@@ -19,10 +19,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 import org.springframework.util.Assert;
-import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedWithTokenRequest;
+import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRequest;
+import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenRequest;
 
 /**
  * {@link VerifiedPermissionsOperations} backed by the blocking {@link VerifiedPermissionsClient}.
@@ -63,11 +64,12 @@ public class VerifiedPermissionsTemplate implements VerifiedPermissionsOperation
 		Assert.notNull(target, "target must not be null");
 		Assert.notNull(request, "request must not be null");
 		if (request.principal() instanceof PrincipalSource.EntityPrincipal) {
-			return call("IsAuthorized", target,
-					() -> requestFactory.outcome(client.isAuthorized(requestFactory.isAuthorized(target, request))));
+			IsAuthorizedRequest sdkRequest = requestFactory.isAuthorized(target, request);
+			return call("IsAuthorized", target, () -> requestFactory.outcome(client.isAuthorized(sdkRequest)));
 		}
-		return call("IsAuthorizedWithToken", target, () -> requestFactory
-				.outcome(client.isAuthorizedWithToken(requestFactory.isAuthorizedWithToken(target, request))));
+		IsAuthorizedWithTokenRequest sdkRequest = requestFactory.isAuthorizedWithToken(target, request);
+		return call("IsAuthorizedWithToken", target,
+				() -> requestFactory.outcome(client.isAuthorizedWithToken(sdkRequest)));
 	}
 
 	@Override
@@ -99,11 +101,16 @@ public class VerifiedPermissionsTemplate implements VerifiedPermissionsOperation
 		return count == 1 ? operation : operation + " (batch " + (index + 1) + " of " + count + ")";
 	}
 
+	/**
+	 * Sends a request and reads its response. Request conversion errors are thrown before this method is called, so
+	 * every failure here is a failed call: an SDK error, or a response that cannot be read, such as a wrong number of
+	 * batch results.
+	 */
 	private static <T> T call(String operation, PolicyStoreTarget target, Supplier<T> call) {
 		try {
 			return call.get();
 		}
-		catch (SdkException e) {
+		catch (RuntimeException e) {
 			throw new VerifiedPermissionsException("Verified Permissions " + operation + " call for policy store "
 					+ target.policyStoreId() + " failed", e);
 		}

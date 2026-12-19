@@ -36,12 +36,13 @@ One authorizer targets one policy store. To use several policy stores, declare s
 
 The starter includes Spring AOP for the AVP advisors and does not declare or modify a security filter chain.
 The auto-configuration registers the advisors that apply the AVP annotations, so the annotations work wherever Spring AOP auto-proxying is active, which Spring Boot enables by default.
+WARNING: The advisors need an auto-proxy creator. With `spring.aop.auto=false` and nothing else that registers one, such as `@EnableMethodSecurity`, the AVP annotations are not applied and annotated methods run unchecked, without an error.
 `@EnableMethodSecurity` is needed only for Spring Security's own annotations, such as `@PreAuthorize` with the `avp` bean.
 Set `spring.cloud.aws.verified-permissions.method-security.enabled=false` to turn the advisors off.
 
 WebFlux is not supported. A reactive web application fails at startup instead of running annotated methods unchecked, unless `method-security.enabled=false`.
 `@AvpPostAuthorize` and `@AvpPostFilter` support blocking return values only. They reject reactive publishers and asynchronous return values such as `CompletionStage`, because they would otherwise authorize the wrapper instead of its eventual value.
-`@AvpPostFilter` rejects such a return type before the method runs. `@AvpPostAuthorize` can only check it after the method returned, so the method has already run when the call fails.
+`@AvpPostFilter` rejects such a return type before the method runs. `@AvpPostAuthorize` rejects a method declared to return such a type before it runs, too; a method declared to return `Object` that returns such a value can only be rejected after it returned, so it has already run when the call fails.
 
 [[verified-permissions-scope]]
 === What the integration does
@@ -87,7 +88,7 @@ class PhotoService {
 - The AVP annotations can be used as meta-annotations to define domain-specific rules such as `@CanViewPhoto` with a fixed action and resource expression.
 - Annotations are found with Spring Security's annotation scanner, exactly as it finds `@PreAuthorize`: on the method, on methods it overrides, then on the class that declares the method and that class's superclasses and interfaces. A class-level annotation on a Spring Data repository interface applies to its inherited methods. As with `@PreAuthorize`, a class-level annotation does not cover a method the class inherits from an unannotated superclass: annotate the superclass or the method, or override it in the annotated class. A method or class with two annotations of the same AVP type, directly or through meta-annotations, fails with `AnnotationConfigurationException` instead of enforcing only one of them.
 - When `action` is left out on `@AvpPreAuthorize` or `@AvpPostAuthorize`, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`). `@AvpPostFilter` requires an `action` or a `query`, because it asks one authorization question per returned element.
-- `@AvpPostAuthorize` uses `returnObject` as the resource by default. It denies a `null` resource unless `method-security.deny-null-post-resource` is `false`. With `resourceType` and `resourceId`, use the null-safe `returnObject?.id`, because `returnObject.id` fails on a `null` return value. `@AvpPreAuthorize` always denies a call whose resource expression evaluates to `null`.
+- `@AvpPostAuthorize` uses `returnObject` as the resource by default. It denies a `null` resource unless `method-security.deny-null-post-resource` is `false`. An `Optional` resource or resource id is unwrapped first, so an empty `Optional` counts as a `null` resource. With `resourceType` and `resourceId`, use the null-safe `returnObject?.id`, because `returnObject.id` fails on a `null` return value. `@AvpPreAuthorize` always denies a call whose resource expression evaluates to `null`.
 - Pre-authorization runs after Spring Security's own pre-check. Post-authorization and post-filter ordering lets Spring Security's built-in post advice complete before the AVP advice during interceptor unwinding.
 
 A denial throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response.
@@ -105,7 +106,7 @@ All calls through the Spring Security `avp` bean and the AVP annotations require
 Unauthenticated callers are denied without calling Verified Permissions.
 The principal always comes from that authentication, and a query cannot override it.
 The low-level `VerifiedPermissionsOperations` API is the exception: it is intended for trusted backend and non-web callers, which supply the principal themselves and are responsible for establishing it.
-When a call to Verified Permissions fails, for example through throttling, networking or IAM, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
+When a call to Verified Permissions fails, for example through throttling, networking or IAM, or its response cannot be read, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
 
 [[verified-permissions-post-filter]]
 ==== Filtering return values
@@ -116,6 +117,9 @@ When a call to Verified Permissions fails, for example through throttling, netwo
 - All elements of a collection, array or map are sent in one `authorizeAll` call, one item per element in element order. `VerifiedPermissionsTemplate` splits it into `BatchIsAuthorized` requests of up to 30 items, or `BatchIsAuthorizedWithToken` in the token modes. A result with exactly one element is sent as `IsAuthorized` (or `IsAuthorizedWithToken`).
 - A returned `Stream` is filtered lazily: up to 30 elements are pulled from the source and authorized in one call before the next ones are pulled, so the source is read only as far as the caller consumes the result, rounded up to the end of the current chunk. A chunk with one element is sent as a single request. Closing the result closes the source.
 - Each element is asked about separately, even when two elements are equal; nothing is deduplicated or cached.
+- A `null` element is removed without a check, and so is a `Map` entry with a `null` value when `action` is used.
+- An element whose resource has the identifier of the caller, a related entity, or one of their groups is removed, so that, for example, a list of users can contain the caller. `filterAllowed` and `allowedActions` behave the same way. A single `authorize` call with such a resource fails with `IllegalArgumentException` instead.
+- With a class-level `@AvpPostFilter`, methods that return `void`, a primitive or its wrapper, such as a repository's `long count()`, are not filtered. Other unsupported return types, such as `Iterable`, are still rejected.
 - The entities of all items in one `BatchIsAuthorized` request are sent together, so entities with the same identifier must be identical. See <<verified-permissions-entity-rules>>.
 - The `context` and `query` expressions are evaluated once per element, with the element available as `filterObject`.
 - Like Spring Security's `@PostFilter`, post-filter publishes no authorization events or observations. A missing authentication fails before the method runs. An unauthenticated principal is denied with `AuthorizationDeniedException`, as with the other AVP annotations.
@@ -338,7 +342,7 @@ A resource can be:
 - any object that an `EntityResolver` bean maps to an `Entity`.
 
 The auto-configured authorizer tries the `EntityResolver` beans in order, including the `AnnotatedEntityResolver` bean that maps `@AvpEntity` classes, and uses the first non-`null` result.
-Use `@Order` on a resolver bean to try it before the others. A resource that no resolver maps fails with `IllegalArgumentException`, also when the caller is not authenticated, because resources are mapped first.
+Use `@Order` on a resolver bean to try it before the others. A resource that no resolver maps fails with `IllegalArgumentException`. A caller that is not authenticated is denied before resources are mapped, so resolvers do not run for it.
 
 [source,java]
 ----
@@ -355,7 +359,8 @@ The entity is sent with its annotated attributes. Only annotated fields are sent
 `@AvpAttribute(entityType = ...)` turns an id into an entity reference, so a policy can use `resource.owner == principal`.
 `@AvpParent` lets a policy use `resource in Album::"a1"`.
 Both take one id, or a collection or array of ids; `@AvpAttribute(entityType = ...)` then sends a set of references.
-An annotated field is read through its JavaBean getter when the class has one, so a lazy-loading proxy, such as a JPA entity proxy, returns its loaded values. Without a getter, for example for a record component, the field itself is read.
+An id must be a `String`, number, `UUID` or enum (sent by name), an `EntityRef` of the expected type, or an `Optional` of one of them. Any other value fails with `IllegalArgumentException` instead of being sent as its `toString()`.
+An annotated field is read through its accessor when the class has one: a record accessor, `getName()`, or for a boolean field `isName()`, or `isPrivate()` for a field named `isPrivate`. A lazy-loading proxy, such as a JPA entity proxy, then returns its loaded values. Without an accessor, the field itself is read.
 
 An `Entity` or `@AvpEntity` resource is sent exactly as given, together with its attributes and parents, before the entities of the query.
 Never authorize an object bound from a request body: the caller would control its attributes and parents.
@@ -366,19 +371,21 @@ Supported attribute types:
 
 - `String`, `boolean` and integral numbers; a `BigInteger` outside Cedar's `long` range fails locally;
 - `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Values are written without scientific notation and insignificant trailing zeros are removed. The framework never rounds: values with more than four significant fraction digits, non-finite floating-point values, and values outside Cedar's `-922337203685477.5808` to `922337203685477.5807` range fail locally;
-- `InetAddress`, sent as `ipaddr`;
+- `InetAddress`, sent as `ipaddr`; the scope id of an IPv6 address, such as `%en0`, is dropped;
 - `Instant`, `OffsetDateTime` and `ZonedDateTime`, sent as a UTC `datetime` with millisecond precision; a `LocalDateTime` has no offset and is read as UTC, and a `LocalDate` is sent as a date-only `datetime`. Cedar's `datetime` takes four-digit years, so values outside 0000-01-01 to 9999-12-31 UTC fail locally;
-- `Duration`, sent as `duration`;
+- `Duration`, sent as `duration` with millisecond precision; finer precision is dropped;
 - collections and arrays, sent as sets;
 - maps, sent as records;
-- `EntityRef`;
+- `EntityRef`. An `Entity` is not accepted as a value, because only its identifier could be sent: use its `EntityRef` and add the `Entity` to the entities of the request;
 - `ExtensionValue`, for giving an extension value as a string;
 - an AWS SDK `AttributeValue`, sent unchanged as an opaque wire value.
 
 `null` values are left out. The extension types need a Cedar 4 policy store.
+Context and attribute values are copied deeply when a request or `Entity` is created, so later changes to nested maps, collections or arrays do not change it. Arrays are stored as lists.
+Conversion errors name the attribute path and the Java type, never the value, so sensitive attribute values do not end up in logs.
 When a policy reads an attribute that an entity does not have, the policy fails to evaluate and Cedar ignores it, and this applies to `forbid` policies too. Declare attributes that can be `null` as optional in the schema and test them with `has`, for example `resource has isPrivate && resource.isPrivate`.
 
-The framework validates Java structure, Cedar decimal limits, and its own security boundaries, but does not prevalidate other Cedar or AWS domain values such as action ids, entity types, namespaces, policy store ids, tokens, request quotas, or record keys. These values are sent as supplied, and invalid values fail with the error returned by Verified Permissions.
+The framework validates Java structure, Cedar decimal limits, and its own security boundaries, and rejects a blank policy store id or namespace. It does not prevalidate other Cedar or AWS domain values such as action ids, entity types, namespaces, policy store ids, tokens, request quotas, or record keys. These values are sent as supplied, and invalid values fail with the error returned by Verified Permissions.
 The library does not enforce Verified Permissions quotas such as request size or entity count; requests that exceed them fail with the error returned by the service.
 
 [[verified-permissions-entity-rules]]
@@ -387,12 +394,14 @@ The library does not enforce Verified Permissions quotas such as request size or
 A request contains each entity identifier once.
 Identical copies of an entity are sent once, and two different definitions with the same identifier fail locally with `IllegalArgumentException` ("is defined more than once").
 Copies are compared by what is sent to Verified Permissions: `Photo` and `PhotoFlash::Photo` are the same identifier, an `EntityRef` attribute equals the matching SDK `AttributeValue`, and sets and parents are compared without regard to order.
+`ExtensionValue` strings are compared as given, so `ExtensionValue.decimal("1.0")` and `ExtensionValue.decimal("1.00")` are different values.
 This also applies across the questions of one `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` request, which holds up to 30 elements of one `@AvpPostFilter` result or questions of `authorizeAll`, `filterAllowed` and `allowedActions`, because their entities are sent together.
 Entities in different requests of up to 30 questions are not compared with each other.
 With the low-level `VerifiedPermissionsOperations` API, the principal entity and its related entities count as entities of the request: another entity with the same identifier must be an identical copy.
 
 In token mode `entity`, an entity in the request must not have the identifier of the authenticated principal, of a related entity the `PrincipalResolver` returned, or of one of their groups (parents).
-This applies to an `Entity`, `@AvpEntity` or `EntityResolver`-mapped resource and to the entities of a query. Such a request fails locally with `IllegalArgumentException`.
+An entity of a query must also not have the identifier of an entity their attributes refer to, at any depth (for example `principal.manager`); return such entities from the `PrincipalResolver` as related entities. The resource may be such an entity, so it can be authorized with its attributes.
+This applies to an `Entity`, `@AvpEntity` or `EntityResolver`-mapped resource and to the entities of a query. Such a request fails locally with `IllegalArgumentException`, except that `filterAllowed`, `allowedActions`, `authorizeEach` and `@AvpPostFilter` deny a question whose resource has such an identifier, with a reason, and still answer the others.
 Verified Permissions treats entities with the same identifier as one entity, so such a definition could change the caller for that call.
 For example, a definition of `Role::"USER"` with the parent `Role::"ADMIN"` would put a caller with `ROLE_USER` inside `Role::"ADMIN"` and give the caller administrator rights for that call.
 
