@@ -1,0 +1,394 @@
+/*
+ * Copyright 2013-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package io.awspring.cloud.scheduler;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
+import org.springframework.util.Assert;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.services.scheduler.SchedulerClient;
+import software.amazon.awssdk.services.scheduler.model.ActionAfterCompletion;
+import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindow;
+import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindowMode;
+import software.amazon.awssdk.services.scheduler.model.Target;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * {@link SchedulerOperations} on a blocking {@link SchedulerClient}.
+ * <p>
+ * Every schedule is created in the {@code ENABLED} state with the flexible time window turned off, and with the AWS
+ * default retry policy. One-time schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge
+ * Scheduler deletes them after they fire. Payloads other than a {@link String} are serialized with the configured
+ * {@link JsonMapper}. AWS SDK failures are wrapped in a {@link SchedulerOperationException}.
+ *
+ * @author Dominik Kovács
+ * @since 4.3.0
+ */
+public class SchedulerTemplate implements SchedulerOperations {
+
+	private static final FlexibleTimeWindow FLEXIBLE_TIME_WINDOW_OFF = FlexibleTimeWindow.builder()
+			.mode(FlexibleTimeWindowMode.OFF).build();
+
+	private final SchedulerClient schedulerClient;
+
+	private final JsonMapper jsonMapper;
+
+	@Nullable
+	private final String defaultRoleArn;
+
+	private final String defaultGroupName;
+
+	private SchedulerTemplate(Builder builder) {
+		Assert.notNull(builder.schedulerClient, "schedulerClient must be set");
+		this.schedulerClient = builder.schedulerClient;
+		this.jsonMapper = builder.jsonMapper;
+		this.defaultRoleArn = builder.defaultRoleArn;
+		this.defaultGroupName = builder.defaultGroupName;
+	}
+
+	/**
+	 * Create a builder for a {@link SchedulerTemplate}. Only {@link Builder#schedulerClient(SchedulerClient)} is
+	 * required.
+	 */
+	public static Builder builder() {
+		return new Builder();
+	}
+
+	@Override
+	public Schedule schedule(Consumer<ScheduleOptions> options) {
+		ScheduleOptionsImpl schedule = prepare(options);
+		return execute("schedule", schedule.groupName, schedule.name, () -> {
+			Target target = target(schedule);
+			CreateScheduleRequest request = CreateScheduleRequest.builder().name(schedule.name)
+					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
+					.scheduleExpressionTimezone(schedule.expressionTimezone())
+					.actionAfterCompletion(schedule.actionAfterCompletion())
+					.flexibleTimeWindow(FLEXIBLE_TIME_WINDOW_OFF)
+					.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+					.description(schedule.description).target(target).build();
+			return schedule.toSchedule(this.schedulerClient.createSchedule(request).scheduleArn(), target);
+		});
+	}
+
+	private ScheduleOptionsImpl prepare(Consumer<ScheduleOptions> options) {
+		Assert.notNull(options, "options must not be null");
+		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
+		options.accept(schedule);
+		schedule.validate();
+		return schedule;
+	}
+
+	private Target target(ScheduleOptionsImpl schedule) {
+		Target.Builder target = Target.builder().arn(targetArn(schedule)).roleArn(schedule.roleArn)
+				.input(serialize(schedule.payload));
+		if (schedule.messageGroupId != null) {
+			target.sqsParameters(sqs -> sqs.messageGroupId(schedule.messageGroupId));
+		}
+		return target.build();
+	}
+
+	private String targetArn(ScheduleOptionsImpl schedule) {
+		if (schedule.targetArn != null) {
+			return schedule.targetArn;
+		}
+		String queue = schedule.sqsTarget;
+		Assert.state(queue.startsWith("arn:"), () -> "sqsTarget '" + queue + "' must be a queue ARN");
+		return queue;
+	}
+
+	private String serialize(Object payload) {
+		return payload instanceof String text ? text : this.jsonMapper.writeValueAsString(payload);
+	}
+
+	private <T> T execute(String operation, String groupName, String name, Supplier<T> call) {
+		try {
+			return call.get();
+		}
+		catch (SdkException ex) {
+			throw new SchedulerOperationException(
+					"EventBridge Scheduler " + operation + " failed for schedule '" + groupName + "/" + name + "'", ex);
+		}
+	}
+
+	/**
+	 * Builder for a {@link SchedulerTemplate}.
+	 */
+	public static final class Builder {
+
+		@Nullable
+		private SchedulerClient schedulerClient;
+
+		private JsonMapper jsonMapper = new JsonMapper();
+
+		@Nullable
+		private String defaultRoleArn;
+
+		private String defaultGroupName = "default";
+
+		private Builder() {
+		}
+
+		/**
+		 * The client every call goes through. Required.
+		 */
+		public Builder schedulerClient(SchedulerClient schedulerClient) {
+			Assert.notNull(schedulerClient, "schedulerClient must not be null");
+			this.schedulerClient = schedulerClient;
+			return this;
+		}
+
+		/**
+		 * Serializes payloads that are not a {@link String}. Defaults to a {@code new JsonMapper()}.
+		 */
+		public Builder jsonMapper(JsonMapper jsonMapper) {
+			Assert.notNull(jsonMapper, "jsonMapper must not be null");
+			this.jsonMapper = jsonMapper;
+			return this;
+		}
+
+		/**
+		 * IAM role EventBridge Scheduler assumes to invoke a target, used when the options set none. Without it, every
+		 * call must set {@link ScheduleOptions#roleArn(String)}.
+		 */
+		public Builder defaultRoleArn(String defaultRoleArn) {
+			Assert.hasText(defaultRoleArn, "defaultRoleArn must not be empty");
+			this.defaultRoleArn = defaultRoleArn;
+			return this;
+		}
+
+		/**
+		 * Schedule group used when a call sets none. Defaults to {@code default}, the group every AWS account has.
+		 */
+		public Builder defaultGroupName(String defaultGroupName) {
+			Assert.hasText(defaultGroupName, "defaultGroupName must not be empty");
+			this.defaultGroupName = defaultGroupName;
+			return this;
+		}
+
+		public SchedulerTemplate build() {
+			return new SchedulerTemplate(this);
+		}
+
+	}
+
+	private static final class ScheduleOptionsImpl implements ScheduleOptions {
+
+		private static final DateTimeFormatter AT_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")
+				.withZone(ZoneOffset.UTC);
+
+		private static final long MINUTES_PER_HOUR = 60;
+
+		private static final long MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
+
+		@Nullable
+		private String name;
+
+		private String groupName;
+
+		@Nullable
+		private Instant at;
+
+		@Nullable
+		private String cron;
+
+		@Nullable
+		private Duration rate;
+
+		@Nullable
+		private ZoneId timezone;
+
+		@Nullable
+		private String description;
+
+		@Nullable
+		private String sqsTarget;
+
+		@Nullable
+		private String targetArn;
+
+		@Nullable
+		private String messageGroupId;
+
+		@Nullable
+		private String roleArn;
+
+		@Nullable
+		private Object payload;
+
+		private ScheduleOptionsImpl(String groupName, @Nullable String roleArn) {
+			this.groupName = groupName;
+			this.roleArn = roleArn;
+		}
+
+		@Override
+		public ScheduleOptions name(String name) {
+			Assert.hasText(name, "name must not be empty");
+			this.name = name;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions groupName(String groupName) {
+			Assert.hasText(groupName, "groupName must not be empty");
+			this.groupName = groupName;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions at(Instant time) {
+			Assert.notNull(time, "time must not be null");
+			this.at = time;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions cron(String expression) {
+			Assert.hasText(expression, "expression must not be empty");
+			this.cron = expression;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions rate(Duration rate) {
+			Assert.notNull(rate, "rate must not be null");
+			Assert.isTrue(
+					rate.compareTo(Duration.ofMinutes(1)) >= 0 && rate.toSecondsPart() == 0 && rate.toNanosPart() == 0,
+					() -> "rate must be at least one minute and a whole number of minutes, but was " + rate);
+			this.rate = rate;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions timezone(ZoneId timezone) {
+			Assert.notNull(timezone, "timezone must not be null");
+			this.timezone = timezone;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions description(String description) {
+			Assert.hasText(description, "description must not be empty");
+			this.description = description;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions sqsTarget(String queue) {
+			Assert.hasText(queue, "queue must not be empty");
+			this.sqsTarget = queue;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions target(String targetArn) {
+			Assert.hasText(targetArn, "targetArn must not be empty");
+			this.targetArn = targetArn;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions messageGroupId(String messageGroupId) {
+			Assert.hasText(messageGroupId, "messageGroupId must not be empty");
+			this.messageGroupId = messageGroupId;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions roleArn(String roleArn) {
+			Assert.hasText(roleArn, "roleArn must not be empty");
+			this.roleArn = roleArn;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions payload(Object payload) {
+			Assert.notNull(payload, "payload must not be null");
+			this.payload = payload;
+			return this;
+		}
+
+		private void validate() {
+			Assert.notNull(this.name, "name must be set");
+			Assert.isTrue(countSet(this.at, this.cron, this.rate) == 1, "exactly one of at, cron or rate must be set");
+			Assert.isTrue(countSet(this.sqsTarget, this.targetArn) == 1,
+					"exactly one of sqsTarget or target must be set");
+			Assert.isTrue(this.messageGroupId == null || this.sqsTarget != null,
+					"messageGroupId can only be used with sqsTarget");
+			Assert.isTrue(this.timezone == null || this.cron != null, "timezone can only be used with cron");
+			Assert.notNull(this.payload, "payload must be set");
+			Assert.notNull(this.roleArn, "roleArn must be set, on the options or as the template's default role ARN");
+		}
+
+		private static long countSet(@Nullable Object... values) {
+			return Stream.of(values).filter(Objects::nonNull).count();
+		}
+
+		private String expression() {
+			if (this.at != null) {
+				return "at(" + AT_FORMAT.format(this.at) + ")";
+			}
+			if (this.cron != null) {
+				return "cron(" + this.cron + ")";
+			}
+			return rateExpression(this.rate);
+		}
+
+		private static String rateExpression(Duration rate) {
+			long minutes = rate.toMinutes();
+			if (minutes % MINUTES_PER_DAY == 0) {
+				return rateOf(minutes / MINUTES_PER_DAY, "day");
+			}
+			if (minutes % MINUTES_PER_HOUR == 0) {
+				return rateOf(minutes / MINUTES_PER_HOUR, "hour");
+			}
+			return rateOf(minutes, "minute");
+		}
+
+		private static String rateOf(long value, String unit) {
+			return "rate(" + value + " " + unit + (value == 1 ? "" : "s") + ")";
+		}
+
+		@Nullable
+		private String expressionTimezone() {
+			if (this.at != null) {
+				return "UTC";
+			}
+			return this.timezone != null ? this.timezone.getId() : null;
+		}
+
+		private ActionAfterCompletion actionAfterCompletion() {
+			return this.at != null ? ActionAfterCompletion.DELETE : ActionAfterCompletion.NONE;
+		}
+
+		private Schedule toSchedule(String arn, Target target) {
+			String expressionTimezone = expressionTimezone();
+			return new Schedule(this.name, this.groupName, arn, expression(),
+					expressionTimezone != null ? ZoneId.of(expressionTimezone) : null, target.arn(), target.input(),
+					ScheduleState.ENABLED);
+		}
+
+	}
+
+}
