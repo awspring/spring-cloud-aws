@@ -30,7 +30,8 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
  * {@code GetQueueAttributes}, and caches it per queue. The ARN is not derived from the URL, because the URLs of local
  * emulators carry no region.
  * <p>
- * Failed lookups are not cached. The SDK exception is rethrown as is.
+ * Failed lookups are not cached. The SDK exception is rethrown as is. Concurrent first lookups of the same queue may
+ * each call SQS; the first result is kept.
  *
  * @author Dominik Kovács
  * @since 4.3.0
@@ -49,15 +50,24 @@ public class SqsQueueArnResolver implements QueueArnResolver {
 	@Override
 	public String resolveQueueArn(String queue) {
 		Assert.hasText(queue, "queue must not be empty");
-		return this.queueArns.computeIfAbsent(queue, this::lookUpQueueArn);
+		String cached = this.queueArns.get(queue);
+		if (cached != null) {
+			return cached;
+		}
+		String queueArn = lookUpQueueArn(queue);
+		String previous = this.queueArns.putIfAbsent(queue, queueArn);
+		return previous != null ? previous : queueArn;
 	}
 
 	private String lookUpQueueArn(String queue) {
 		String queueUrl = isUrl(queue) ? queue
 				: join(this.sqsAsyncClient.getQueueUrl(GetQueueUrlRequest.builder().queueName(queue).build()))
 						.queueUrl();
-		return join(this.sqsAsyncClient.getQueueAttributes(GetQueueAttributesRequest.builder().queueUrl(queueUrl)
-				.attributeNames(QueueAttributeName.QUEUE_ARN).build())).attributes().get(QueueAttributeName.QUEUE_ARN);
+		String queueArn = join(this.sqsAsyncClient.getQueueAttributes(GetQueueAttributesRequest.builder()
+				.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN).build())).attributes()
+				.get(QueueAttributeName.QUEUE_ARN);
+		Assert.state(queueArn != null, () -> "Queue '" + queue + "' returned no QueueArn attribute");
+		return queueArn;
 	}
 
 	private static boolean isUrl(String queue) {
