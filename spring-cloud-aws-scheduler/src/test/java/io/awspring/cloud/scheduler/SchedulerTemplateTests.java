@@ -65,6 +65,8 @@ class SchedulerTemplateTests {
 
 	private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:123456789012:reminders";
 
+	private static final String QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/reminders";
+
 	private static final String ROLE_ARN = "arn:aws:iam::123456789012:role/scheduler";
 
 	private static final String SCHEDULE_ARN = "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/reminder";
@@ -401,7 +403,9 @@ class SchedulerTemplateTests {
 	@Test
 	void sqsTargetByNameIsResolvedToTheQueueArn() {
 		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
-				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> "arn:aws:sqs:eu-west-1:123456789012:" + queue)
+				.defaultRoleArn(ROLE_ARN)
+				.queueResolver(queue -> new SqsQueue("arn:aws:sqs:eu-west-1:123456789012:" + queue,
+						"https://sqs.eu-west-1.amazonaws.com/123456789012/" + queue))
 				.build();
 
 		resolvingTemplate
@@ -413,7 +417,7 @@ class SchedulerTemplateTests {
 	@Test
 	void sqsTargetArnSkipsTheResolver() {
 		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
-				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
 					throw new AssertionError("resolver must not be called for an ARN");
 				}).build();
 
@@ -426,7 +430,7 @@ class SchedulerTemplateTests {
 	void resolverFailureIsWrapped() {
 		QueueDoesNotExistException missing = QueueDoesNotExistException.builder().message("missing").build();
 		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
-				.defaultRoleArn(ROLE_ARN).queueArnResolver(queue -> {
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
 					throw missing;
 				}).build();
 

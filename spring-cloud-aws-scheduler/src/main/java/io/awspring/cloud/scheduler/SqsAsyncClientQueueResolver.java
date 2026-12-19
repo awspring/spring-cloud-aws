@@ -26,40 +26,46 @@ import software.amazon.awssdk.services.sqs.model.GetQueueUrlRequest;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
 /**
- * {@link QueueArnResolver} that looks up the queue ARN with {@code GetQueueUrl} (for a name) and
- * {@code GetQueueAttributes}, and caches it per queue. The ARN is not derived from the URL, because the URLs of local
- * emulators carry no region.
- * <p>
- * Failed lookups are not cached. The SDK exception is rethrown as is. Concurrent first lookups of the same queue may
- * each call SQS; the first result is kept.
+ * {@link SqsQueueResolver} that looks up queues with an {@link SqsAsyncClient} and caches the result per queue:
+ * <ul>
+ * <li>a name with {@code GetQueueUrl} and {@code GetQueueAttributes(QueueArn)},</li>
+ * <li>a URL with {@code GetQueueAttributes(QueueArn)},</li>
+ * <li>an ARN with {@code GetQueueUrl} for the queue name and owner account in the ARN.</li>
+ * </ul>
+ * The ARN is not derived from the URL, because the URLs of local emulators carry no region. Concurrent first lookups of
+ * the same queue may each call SQS; the first result is kept. Failed lookups are not cached, and the SDK exception is
+ * rethrown as is.
  *
  * @author Dominik Kovács
  * @since 4.3.0
  */
-public class SqsQueueArnResolver implements QueueArnResolver {
+public class SqsAsyncClientQueueResolver implements SqsQueueResolver {
 
 	private final SqsAsyncClient sqsAsyncClient;
 
-	private final Map<String, String> queueArns = new ConcurrentHashMap<>();
+	private final Map<String, SqsQueue> queues = new ConcurrentHashMap<>();
 
-	public SqsQueueArnResolver(SqsAsyncClient sqsAsyncClient) {
+	public SqsAsyncClientQueueResolver(SqsAsyncClient sqsAsyncClient) {
 		Assert.notNull(sqsAsyncClient, "sqsAsyncClient must not be null");
 		this.sqsAsyncClient = sqsAsyncClient;
 	}
 
 	@Override
-	public String resolveQueueArn(String queue) {
+	public SqsQueue resolve(String queue) {
 		Assert.hasText(queue, "queue must not be empty");
-		String cached = this.queueArns.get(queue);
+		SqsQueue cached = this.queues.get(queue);
 		if (cached != null) {
 			return cached;
 		}
-		String queueArn = lookUpQueueArn(queue);
-		String previous = this.queueArns.putIfAbsent(queue, queueArn);
-		return previous != null ? previous : queueArn;
+		SqsQueue resolved = lookUp(queue);
+		SqsQueue previous = this.queues.putIfAbsent(queue, resolved);
+		return previous != null ? previous : resolved;
 	}
 
-	private String lookUpQueueArn(String queue) {
+	private SqsQueue lookUp(String queue) {
+		if (queue.startsWith("arn:")) {
+			return new SqsQueue(queue, lookUpUrlOfArn(queue));
+		}
 		String queueUrl = isUrl(queue) ? queue
 				: join(this.sqsAsyncClient.getQueueUrl(GetQueueUrlRequest.builder().queueName(queue).build()))
 						.queueUrl();
@@ -67,7 +73,17 @@ public class SqsQueueArnResolver implements QueueArnResolver {
 				.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN).build())).attributes()
 				.get(QueueAttributeName.QUEUE_ARN);
 		Assert.state(queueArn != null, () -> "Queue '" + queue + "' returned no QueueArn attribute");
-		return queueArn;
+		return new SqsQueue(queueArn, queueUrl);
+	}
+
+	private String lookUpUrlOfArn(String queueArn) {
+		// arn:partition:sqs:region:account:name
+		String[] parts = queueArn.split(":", 6);
+		Assert.isTrue(parts.length == 6 && !parts[4].isEmpty() && !parts[5].isEmpty(),
+				() -> "Queue ARN '" + queueArn + "' must have the form arn:<partition>:sqs:<region>:<account>:<name>");
+		return join(this.sqsAsyncClient
+				.getQueueUrl(GetQueueUrlRequest.builder().queueName(parts[5]).queueOwnerAWSAccountId(parts[4]).build()))
+				.queueUrl();
 	}
 
 	private static boolean isUrl(String queue) {

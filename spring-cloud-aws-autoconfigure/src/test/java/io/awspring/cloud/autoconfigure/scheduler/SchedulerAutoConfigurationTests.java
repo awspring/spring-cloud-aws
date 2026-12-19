@@ -25,12 +25,13 @@ import io.awspring.cloud.autoconfigure.ConfiguredAwsClient;
 import io.awspring.cloud.autoconfigure.core.AwsAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
-import io.awspring.cloud.scheduler.QueueArnResolver;
 import io.awspring.cloud.scheduler.SchedulerOperations;
 import io.awspring.cloud.scheduler.SchedulerTemplate;
 import io.awspring.cloud.scheduler.SchedulerTemplateObservation;
 import io.awspring.cloud.scheduler.SchedulerTemplateObservation.DefaultConvention;
-import io.awspring.cloud.scheduler.SqsQueueArnResolver;
+import io.awspring.cloud.scheduler.SqsAsyncClientQueueResolver;
+import io.awspring.cloud.scheduler.SqsQueue;
+import io.awspring.cloud.scheduler.SqsQueueResolver;
 import io.micrometer.common.KeyValues;
 import io.micrometer.observation.tck.TestObservationRegistry;
 import io.micrometer.observation.tck.TestObservationRegistryAssert;
@@ -70,7 +71,7 @@ class SchedulerAutoConfigurationTests {
 		this.contextRunner.run(context -> {
 			assertThat(context).hasSingleBean(SchedulerClient.class);
 			assertThat(context).hasSingleBean(SchedulerTemplate.class);
-			assertThat(context).doesNotHaveBean(QueueArnResolver.class);
+			assertThat(context).doesNotHaveBean(SqsQueueResolver.class);
 		});
 	}
 
@@ -157,16 +158,17 @@ class SchedulerAutoConfigurationTests {
 
 	@Test
 	void sqsAsyncClientBeanEnablesQueueArnResolution() {
-		this.contextRunner.withBean(SqsAsyncClient.class, () -> mock(SqsAsyncClient.class)).run(
-				context -> assertThat(context).getBean(QueueArnResolver.class).isInstanceOf(SqsQueueArnResolver.class));
+		this.contextRunner.withBean(SqsAsyncClient.class, () -> mock(SqsAsyncClient.class))
+				.run(context -> assertThat(context).getBean(SqsQueueResolver.class)
+						.isInstanceOf(SqsAsyncClientQueueResolver.class));
 	}
 
 	@Test
-	void withoutTheSqsSdkThereIsNoQueueArnResolver() {
+	void withoutTheSqsSdkThereIsNoQueueResolver() {
 		this.contextRunner.withClassLoader(new FilteredClassLoader(SqsAsyncClient.class)).run(context -> {
 			assertThat(context).hasNotFailed();
 			assertThat(context).hasSingleBean(SchedulerTemplate.class);
-			assertThat(context).doesNotHaveBean(QueueArnResolver.class);
+			assertThat(context).doesNotHaveBean(SqsQueueResolver.class);
 		});
 	}
 
@@ -175,7 +177,9 @@ class SchedulerAutoConfigurationTests {
 		SchedulerClient client = stubbedSchedulerClient();
 
 		this.contextRunner.withBean(SchedulerClient.class, () -> client)
-				.withBean(QueueArnResolver.class, () -> queue -> "arn:aws:sqs:eu-west-1:123456789012:" + queue)
+				.withBean(SqsQueueResolver.class,
+						() -> queue -> new SqsQueue("arn:aws:sqs:eu-west-1:123456789012:" + queue,
+								"https://sqs.eu-west-1.amazonaws.com/123456789012/" + queue))
 				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN).run(context -> {
 					context.getBean(SchedulerOperations.class).schedule(
 							s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}"));
@@ -187,14 +191,15 @@ class SchedulerAutoConfigurationTests {
 	@Test
 	void userBeansReplaceTheDefaults() {
 		SchedulerOperations operations = mock(SchedulerOperations.class);
-		QueueArnResolver resolver = queue -> QUEUE_ARN;
+		SqsQueueResolver resolver = queue -> new SqsQueue(QUEUE_ARN,
+				"https://sqs.eu-west-1.amazonaws.com/123456789012/reminders");
 
 		this.contextRunner.withBean(SchedulerOperations.class, () -> operations)
 				.withBean(SqsAsyncClient.class, () -> mock(SqsAsyncClient.class))
-				.withBean(QueueArnResolver.class, () -> resolver).run(context -> {
+				.withBean(SqsQueueResolver.class, () -> resolver).run(context -> {
 					assertThat(context).getBean(SchedulerOperations.class).isSameAs(operations);
 					assertThat(context).doesNotHaveBean(SchedulerTemplate.class);
-					assertThat(context).getBean(QueueArnResolver.class).isSameAs(resolver);
+					assertThat(context).getBean(SqsQueueResolver.class).isSameAs(resolver);
 				});
 	}
 
