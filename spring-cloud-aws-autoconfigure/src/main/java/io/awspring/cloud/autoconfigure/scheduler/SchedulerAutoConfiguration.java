@@ -80,8 +80,10 @@ public class SchedulerAutoConfiguration {
 			builder.defaultRoleArn(properties.getRoleArn());
 		}
 		queueArnResolver.ifAvailable(builder::queueArnResolver);
-		observationRegistry.ifAvailable(builder::observationRegistry);
-		observationConvention.ifAvailable(builder::observationConvention);
+		if (properties.isObservationEnabled()) {
+			observationRegistry.ifAvailable(builder::observationRegistry);
+			observationConvention.ifAvailable(builder::observationConvention);
+		}
 		return builder.build();
 	}
 

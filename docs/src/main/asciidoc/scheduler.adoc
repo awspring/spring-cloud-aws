@@ -122,7 +122,8 @@ For anything `SchedulerTemplate` does not cover, such as listing schedules or ma
 
 === Observability
 
-When an `ObservationRegistry` bean is present, every `SchedulerTemplate` operation is recorded as an observation named `spring.aws.scheduler.template`:
+Set `spring.cloud.aws.scheduler.observation-enabled=true` to record every `SchedulerTemplate` operation as an observation named `spring.aws.scheduler.template`; the auto-configured template then uses the application's `ObservationRegistry`.
+Without auto-configuration, pass the registry to `SchedulerTemplate.builder().observationRegistry(...)`.
 
 [cols="2,1,3"]
 |===
@@ -145,6 +146,7 @@ The Spring Boot Starter for EventBridge Scheduler provides the following configu
 | `spring.cloud.aws.scheduler.enabled` | Enables the EventBridge Scheduler integration. | No | `true`
 | `spring.cloud.aws.scheduler.role-arn` | IAM role EventBridge Scheduler assumes to invoke a target, used when a schedule sets none. | No |
 | `spring.cloud.aws.scheduler.group-name` | Schedule group used when a call sets none. | No | `default`
+| `spring.cloud.aws.scheduler.observation-enabled` | Records `SchedulerTemplate` operations as Micrometer observations when an `ObservationRegistry` bean is present. | No | `false`
 | `spring.cloud.aws.scheduler.endpoint` | Configures the endpoint used by `SchedulerClient`. | No |
 | `spring.cloud.aws.scheduler.region` | Configures the region used by `SchedulerClient`. | No |
 |===

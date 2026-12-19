@@ -44,6 +44,11 @@ public class SchedulerProperties extends AwsClientProperties {
 	 */
 	private String groupName = "default";
 
+	/**
+	 * Records SchedulerTemplate operations as Micrometer observations when an ObservationRegistry bean is present.
+	 */
+	private boolean observationEnabled = false;
+
 	@Nullable
 	public String getRoleArn() {
 		return this.roleArn;
@@ -59,6 +64,14 @@ public class SchedulerProperties extends AwsClientProperties {
 
 	public void setGroupName(String groupName) {
 		this.groupName = groupName;
+	}
+
+	public boolean isObservationEnabled() {
+		return this.observationEnabled;
+	}
+
+	public void setObservationEnabled(boolean observationEnabled) {
+		this.observationEnabled = observationEnabled;
 	}
 
 }
