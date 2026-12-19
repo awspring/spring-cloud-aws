@@ -32,10 +32,11 @@ import org.springframework.util.Assert;
  * @param context the Cedar context
  * @param entities entities the policies need, for example the resource with its attributes
  * @param actionType the action type ({@code Action} or {@code <namespace>::Action}), or {@code null} for the
-	 * configured namespace's {@code Action} type. Verified Permissions validates this value.
+ * configured namespace's {@code Action} type. Verified Permissions validates this value.
  * @author Matej Nedic
  * @since 4.3.0
  */
+// @formatter:off
 public record AuthorizationRequest(PrincipalSource principal, String action, EntityRef resource,
 		Map<String, @Nullable Object> context, List<Entity> entities, @Nullable String actionType) {
 
@@ -43,6 +44,8 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 		Assert.notNull(principal, "principal must not be null");
 		Assert.notNull(action, "action must not be null");
 		Assert.notNull(resource, "resource must not be null");
+		Assert.notNull(context, "context must not be null");
+		Assert.notNull(entities, "entities must not be null");
 		context = Collections.unmodifiableMap(new LinkedHashMap<>(context));
 		entities = List.copyOf(entities);
 	}
@@ -55,9 +58,9 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 	/**
 	 * Creates a builder with the required request fields.
 	 * @param principal where the principal comes from
-		 * @param action the action id without namespace
-		 * @param resource the resource
-		 * @return a new builder
+	 * @param action the action id without namespace
+	 * @param resource the resource
+	 * @return a new builder
 	 */
 	public static Builder builder(PrincipalSource principal, String action, EntityRef resource) {
 		return new Builder(principal, action, resource);
@@ -66,9 +69,9 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 	/**
 	 * Creates a request with no context, additional entities, or explicit action type.
 	 * @param principal where the principal comes from
-		 * @param action the action id without namespace
-		 * @param resource the resource
-		 * @return the request
+	 * @param action the action id without namespace
+	 * @param resource the resource
+	 * @return the request
 	 */
 	public static AuthorizationRequest of(PrincipalSource principal, String action, EntityRef resource) {
 		return builder(principal, action, resource).build();
@@ -127,4 +130,6 @@ public record AuthorizationRequest(PrincipalSource principal, String action, Ent
 			return new AuthorizationRequest(this.principal, this.action, this.resource, this.context, this.entities,
 					this.actionType);
 		}
-	}}
+	}
+}
+// @formatter:on

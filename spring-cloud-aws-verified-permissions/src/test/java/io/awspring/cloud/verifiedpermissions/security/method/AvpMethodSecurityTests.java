@@ -27,9 +27,6 @@ import io.awspring.cloud.verifiedpermissions.PrincipalSource;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
-import io.micrometer.observation.Observation;
-import io.micrometer.observation.ObservationHandler;
-import io.micrometer.observation.ObservationRegistry;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -42,7 +39,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -69,8 +65,10 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDeniedException;
-import org.springframework.security.authorization.AuthorizationEventPublisher;
 import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.method.HandleAuthorizationDenied;
+import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
+import org.springframework.security.authorization.method.MethodInvocationResult;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -80,15 +78,7 @@ class AvpMethodSecurityTests {
 	private final PolicyStub policies = new PolicyStub("ViewPhoto Photo::\"1\"", "DeletePhoto Photo::\"1\"",
 			"ViewPhoto Photo::\"3\"", "EditPhoto Photo::\"1\"", "Search Album::\"a1\"", "ViewPhoto Album::\"a1\"");
 
-	private static final List<AuthorizationResult> authorizationEvents = new CopyOnWriteArrayList<>();
-
-	private static final List<Observation.Context> observations = new CopyOnWriteArrayList<>();
-
-	private static final List<Observation.Context> observationScopes = new CopyOnWriteArrayList<>();
-
-	private static final AtomicInteger evaluationContexts = new AtomicInteger();
-
-	private static final AtomicBoolean failContextCreation = new AtomicBoolean();
+	private final ExpressionHandlerProbe probe = new ExpressionHandlerProbe();
 
 	private AnnotationConfigApplicationContext context;
 
@@ -96,13 +86,9 @@ class AvpMethodSecurityTests {
 
 	@BeforeEach
 	void setUp() {
-		authorizationEvents.clear();
-		observations.clear();
-		observationScopes.clear();
-		evaluationContexts.set(0);
-		failContextCreation.set(false);
 		context = new AnnotationConfigApplicationContext();
 		context.registerBean(PolicyStub.class, () -> policies);
+		context.registerBean(ExpressionHandlerProbe.class, () -> probe);
 		context.register(Config.class);
 		context.refresh();
 		service = context.getBean(PhotoService.class);
@@ -169,27 +155,24 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void postFilterKeepsTheDeclaredCollectionTypeAndDuplicates() {
+	void postFilterKeepsDuplicatesOfADeclaredCollection() {
 		Photo one = new Photo("1", "alice");
 		Photo two = new Photo("2", "bob");
-		Photo three = new Photo("3", "carol");
 
-		ArrayDeque<Photo> deque = service.albumDeque(new ArrayDeque<>(List.of(one, two, three)));
 		Collection<Photo> collection = service.albumCollection(new ArrayDeque<>(List.of(one, one, two)));
 
-		assertThat(deque).isInstanceOf(ArrayDeque.class).containsExactly(one, three);
-		assertThat(collection).containsExactly(one, one);
+		assertThat(collection).isInstanceOf(List.class).containsExactly(one, one);
 	}
 
 	@Test
-	void postFilterPreservesGenericCollectionRuntimeType() {
-		Photo one = new Photo("1", "alice");
-		Photo two = new Photo("2", "bob");
-		ArrayDeque<Photo> source = new ArrayDeque<>(List.of(one, two));
+	void postFilterRejectsConcreteAndGenericCollectionReturnTypes() {
+		ArrayDeque<Photo> photos = new ArrayDeque<>(List.of(new Photo("1", "alice")));
 
-		ArrayDeque<Photo> filtered = service.genericAlbum(source);
-
-		assertThat(filtered).isInstanceOf(ArrayDeque.class).containsExactly(one);
+		assertThatThrownBy(() -> service.albumDeque(photos)).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("java.util.ArrayDeque");
+		assertThatThrownBy(() -> service.genericAlbum(photos)).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("genericAlbum");
+		assertThat(policies.questions).isEmpty();
 	}
 
 	@Test
@@ -249,7 +232,7 @@ class AvpMethodSecurityTests {
 
 		service.albumWithContext(photos, Map.of("tenant", "a"));
 
-		assertThat(evaluationContexts).hasValue(1);
+		assertThat(probe.evaluationContexts).hasValue(1);
 	}
 
 	@Test
@@ -319,6 +302,18 @@ class AvpMethodSecurityTests {
 		assertThatThrownBy(() -> service.find("2")).isInstanceOf(AuthorizationDeniedException.class);
 		assertThatThrownBy(service::findNothing).isInstanceOf(AuthorizationDeniedException.class);
 		assertThatThrownBy(service::findNothingById).isInstanceOf(AuthorizationDeniedException.class);
+	}
+
+	@Test
+	void preAuthorizeDenialIsHandledByHandleAuthorizationDenied() {
+		assertThat(service.viewOrMask("1")).isEqualTo("viewed 1");
+		assertThat(service.viewOrMask("2")).isEqualTo("masked Photo::\"2\"");
+	}
+
+	@Test
+	void postAuthorizeDenialIsHandledByHandleAuthorizationDenied() {
+		assertThat(service.findOrMask("1")).isEqualTo(new Photo("1", "bob"));
+		assertThat(service.findOrMask("2")).isEqualTo(new Photo("2", "masked ViewPhoto"));
 	}
 
 	@Test
@@ -420,45 +415,27 @@ class AvpMethodSecurityTests {
 	}
 
 	@Test
-	void postFilterPublishesAuthorizationEventsAndObservations() {
-		service.album(List.of(new Photo("1", "alice"), new Photo("2", "bob")));
-
-		assertThat(authorizationEvents).hasSize(2);
-		assertThat(authorizationEvents).extracting(AuthorizationResult::isGranted).containsExactly(true, false);
-		assertThat(observations).hasSize(1);
-		assertThat(observationScopes).containsExactlyElementsOf(observations);
-		assertThat(observations.get(0).getError()).isNull();
-	}
-
-	@Test
-	void postFilterObservesQueryEvaluationFailures() {
+	void postFilterPropagatesQueryEvaluationFailures() {
 		List<Photo> photos = List.of(new Photo("1", "alice"));
 
 		assertThatThrownBy(() -> service.albumWithContext(photos, "tenant"))
 				.isInstanceOf(IllegalArgumentException.class);
-
-		assertThat(observations).hasSize(1);
-		assertThat(observations.get(0).getError()).isInstanceOf(IllegalArgumentException.class);
-		assertThat(observationScopes).containsExactlyElementsOf(observations);
 	}
 
 	@Test
-	void postFilterObservesEvaluationContextCreationFailures() {
-		failContextCreation.set(true);
+	void postFilterPropagatesEvaluationContextCreationFailures() {
+		probe.failContextCreation.set(true);
 
 		assertThatThrownBy(() -> service.albumWithContext(List.of(new Photo("1", "alice")), Map.of("tenant", "a")))
 				.isInstanceOf(IllegalStateException.class).hasMessage("context creation failed");
-
-		assertThat(observations).singleElement()
-				.satisfies(observation -> assertThat(observation.getError()).isInstanceOf(IllegalStateException.class));
 	}
 
 	@Test
 	void postFilterRejectsUnsupportedReturnTypeBeforeInvokingMethod() {
 		assertThatThrownBy(() -> service.unsupported()).isInstanceOf(IllegalStateException.class)
-				.hasMessageContaining("Collection, array, Map, Optional and Stream");
+				.hasMessageContaining("supports the declared return types").hasMessageContaining("java.lang.String");
 		assertThatThrownBy(() -> service.unsupportedIterable()).isInstanceOf(IllegalStateException.class)
-				.hasMessageContaining("Collection, array, Map, Optional and Stream");
+				.hasMessageContaining("supports the declared return types").hasMessageContaining("Iterable");
 		assertThatThrownBy(() -> service.unsupportedStreamSubtype()).isInstanceOf(IllegalStateException.class)
 				.hasMessageContaining(PhotoStream.class.getName());
 		assertThatThrownBy(() -> service.unsupportedStreamSupertype()).isInstanceOf(IllegalStateException.class)
@@ -487,13 +464,7 @@ class AvpMethodSecurityTests {
 				denied -> assertThat(denied.getAuthorizationResult()).isInstanceOf(AvpAuthorizationResult.class));
 		assertThatThrownBy(() -> service.album(List.of(new Photo("1", "alice"))))
 				.isInstanceOf(AuthorizationDeniedException.class);
-		assertThat(authorizationEvents).hasSize(2).allSatisfy(event -> {
-			assertThat(event).isInstanceOf(AvpAuthorizationResult.class);
-			assertThat(event.isGranted()).isFalse();
-		});
-		assertThat(observations).hasSize(2).allSatisfy(
-				observation -> assertThat(observation.getError()).isInstanceOf(AuthorizationDeniedException.class));
-		assertThat(observationScopes).containsExactlyElementsOf(observations);
+		assertThat(policies.questions).isEmpty();
 	}
 
 	@Test
@@ -616,43 +587,17 @@ class AvpMethodSecurityTests {
 		@Bean
 		@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 		static Advisor avpPostFilter(ObjectProvider<VerifiedPermissionsAuthorizer> avp, ApplicationContext context) {
-			AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(avp::getObject,
-					() -> handler(context));
-			interceptor.setAuthorizationEventPublisher(new AuthorizationEventPublisher() {
-				@Override
-				public <T> void publishAuthorizationEvent(Supplier<Authentication> authentication, T object,
-						AuthorizationResult result) {
-					authorizationEvents.add(result);
-				}
-			});
-			ObservationRegistry registry = ObservationRegistry.create();
-			registry.observationConfig().observationHandler(new ObservationHandler<Observation.Context>() {
-				@Override
-				public boolean supportsContext(Observation.Context context) {
-					return true;
-				}
-
-				@Override
-				public void onScopeOpened(Observation.Context context) {
-					observationScopes.add(context);
-				}
-
-				@Override
-				public void onStop(Observation.Context context) {
-					observations.add(context);
-				}
-			});
-			interceptor.setObservationRegistry(registry);
-			return interceptor;
+			return new AvpPostFilterMethodInterceptor(avp::getObject, () -> handler(context));
 		}
 
 		static DefaultMethodSecurityExpressionHandler handler(ApplicationContext context) {
+			ExpressionHandlerProbe probe = context.getBean(ExpressionHandlerProbe.class);
 			DefaultMethodSecurityExpressionHandler handler = new DefaultMethodSecurityExpressionHandler() {
 				@Override
 				public EvaluationContext createEvaluationContext(Supplier<? extends Authentication> authentication,
 						MethodInvocation invocation) {
-					evaluationContexts.incrementAndGet();
-					if (failContextCreation.getAndSet(false)) {
+					probe.evaluationContexts.incrementAndGet();
+					if (probe.failContextCreation.getAndSet(false)) {
 						throw new IllegalStateException("context creation failed");
 					}
 					return super.createEvaluationContext(authentication, invocation);
@@ -661,6 +606,16 @@ class AvpMethodSecurityTests {
 			handler.setApplicationContext(context);
 			return handler;
 		}
+	}
+
+	/**
+	 * Per-test state of the expression handler, registered as a bean so that tests share no static state.
+	 */
+	static final class ExpressionHandlerProbe {
+
+		final AtomicInteger evaluationContexts = new AtomicInteger();
+
+		final AtomicBoolean failContextCreation = new AtomicBoolean();
 	}
 
 	@Target({ ElementType.METHOD, ElementType.TYPE })
@@ -758,9 +713,40 @@ class AvpMethodSecurityTests {
 	public interface PhotoStream extends Stream<Photo> {
 	}
 
+	/**
+	 * Created with its no-argument constructor, because the test managers have no application context. It keeps no
+	 * state: its return values show which result it received.
+	 */
+	static class MaskingDeniedHandler implements MethodAuthorizationDeniedHandler {
+
+		@Override
+		public Object handleDeniedInvocation(MethodInvocation invocation, AuthorizationResult result) {
+			return "masked " + ((AvpAuthorizationResult) result).getResource();
+		}
+
+		@Override
+		public Object handleDeniedInvocationResult(MethodInvocationResult invocationResult,
+				AuthorizationResult result) {
+			return new Photo(((Photo) invocationResult.getResult()).id(),
+					"masked " + ((AvpAuthorizationResult) result).getAction());
+		}
+	}
+
 	static class PhotoService {
 
 		boolean unsupportedCalled;
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+		@HandleAuthorizationDenied(handlerClass = MaskingDeniedHandler.class)
+		public String viewOrMask(String id) {
+			return "viewed " + id;
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto")
+		@HandleAuthorizationDenied(handlerClass = MaskingDeniedHandler.class)
+		public Photo findOrMask(String id) {
+			return new Photo(id, "bob");
+		}
 
 		@AvpPreAuthorize(action = "ViewPhoto", resource = "#photo")
 		public String view(Photo photo) {

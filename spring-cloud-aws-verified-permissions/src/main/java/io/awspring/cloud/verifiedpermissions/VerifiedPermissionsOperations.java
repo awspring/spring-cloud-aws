@@ -34,12 +34,12 @@ public interface VerifiedPermissionsOperations {
 	/**
 	 * Returns the request factory this implementation uses to build Verified Permissions requests.
 	 * {@code VerifiedPermissionsAuthorizer} uses it to compare entity identifiers with the requests that are actually
-	 * sent. An implementation that builds requests with a custom factory returns that factory.
+	 * sent, so that request data cannot redefine the authenticated principal. An implementation must return the factory
+	 * it builds its requests with; an implementation that does not use one returns a
+	 * {@code new VerifiedPermissionsRequestFactory()}.
 	 * @return the factory used to build requests
 	 */
-	default VerifiedPermissionsRequestFactory requestFactory() {
-		return new VerifiedPermissionsRequestFactory();
-	}
+	VerifiedPermissionsRequestFactory requestFactory();
 
 	/**
 	 * Answers one authorization question with {@code IsAuthorized}, or {@code IsAuthorizedWithToken} when the principal

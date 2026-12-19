@@ -29,6 +29,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -134,11 +135,8 @@ class VerifiedPermissionsRequestFactoryTests {
 	@Test
 	void qualifiesTypesWithTheTargetNamespace() {
 		assertThat(target.qualifyType("Photo")).isEqualTo("PhotoFlash::Photo");
-		assertThat(target.qualify(new EntityRef("Photo", "1"))).isEqualTo(new EntityRef("PhotoFlash::Photo", "1"));
-		EntityRef qualified = new EntityRef("Other::Photo", "1");
-		assertThat(target.qualify(qualified)).isSameAs(qualified);
-		assertThat(new PolicyStoreTarget("ps", null).qualify(new EntityRef("Photo", "1")))
-				.isEqualTo(new EntityRef("Photo", "1"));
+		assertThat(target.qualifyType("Other::Photo")).isEqualTo("Other::Photo");
+		assertThat(new PolicyStoreTarget("ps", null).qualifyType("Photo")).isEqualTo("Photo");
 		assertThatThrownBy(() -> new PolicyStoreTarget(null, "PhotoFlash")).isInstanceOf(IllegalArgumentException.class)
 				.hasMessage("policyStoreId must not be null");
 	}
@@ -381,28 +379,52 @@ class VerifiedPermissionsRequestFactoryTests {
 
 		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("PhotoFlash::Photo::\"42\" is defined more than once");
-
-		Entity plainOwner = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
-		Entity rawSdkOwner = Entity.of(new EntityRef("PhotoFlash::Photo", "42"),
-				Map.of("owner", AttributeValue.fromEntityIdentifier(id("User", "alice"))));
-		AuthorizationRequest rawSdk = new AuthorizationRequest(alice, "ViewPhoto", plainOwner.ref(), Map.of(),
-				List.of(plainOwner, rawSdkOwner));
-
-		assertThatThrownBy(() -> factory.isAuthorized(target, rawSdk)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("is defined more than once");
 	}
 
 	@Test
-	void comparesDuplicatesWithEntityEqualsNotTheirWireForm() {
-		Entity plain = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
-		Entity rawSdk = Entity.of(new EntityRef("Photo", "42"),
+	void sendsQualifiedAndUnqualifiedSpellingsOfTheSameDefinitionOnce() {
+		Entity plainOwner = Entity.of(new EntityRef("Photo", "42"), Map.of("owner", EntityRef.of("User", "alice")));
+		Entity rawSdkOwner = Entity.of(new EntityRef("PhotoFlash::Photo", "42"),
 				Map.of("owner", AttributeValue.fromEntityIdentifier(id("PhotoFlash::User", "alice"))));
-		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plain.ref(), Map.of(),
-				List.of(plain, rawSdk));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", plainOwner.ref(), Map.of(),
+				List.of(plainOwner, rawSdkOwner));
 
-		assertThat(factory.entityItem(target, plain)).isEqualTo(factory.entityItem(target, rawSdk));
-		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("is defined more than once");
+		assertThat(factory.isAuthorized(target, request).entities().entityList())
+				.filteredOn(item -> item.identifier().equals(id("PhotoFlash::Photo", "42"))).singleElement();
+	}
+
+	@Test
+	void comparesDuplicatesByTheirWireFormIgnoringSetAndParentOrder() {
+		Entity first = new Entity(new EntityRef("Photo", "42"),
+				Map.of("tags", new String[] { "a", "b" }, "labels", new LinkedHashSet<>(List.of("x", "y"))),
+				new LinkedHashSet<>(List.of(new EntityRef("Album", "a1"), new EntityRef("Album", "a2"))));
+		Entity second = new Entity(new EntityRef("Photo", "42"),
+				Map.of("tags", new String[] { "b", "a" }, "labels", new LinkedHashSet<>(List.of("y", "x"))),
+				new LinkedHashSet<>(List.of(new EntityRef("Album", "a2"), new EntityRef("Album", "a1"))));
+		AuthorizationRequest request = new AuthorizationRequest(alice, "ViewPhoto", first.ref(), Map.of(),
+				List.of(first, second));
+
+		assertThat(first).isNotEqualTo(second);
+		assertThat(factory.isAuthorized(target, request).entities().entityList())
+				.filteredOn(item -> item.identifier().equals(id("PhotoFlash::Photo", "42"))).singleElement();
+	}
+
+	@Test
+	void customAttributeValueConvertsApplicationTypesAlsoInsideContainers() {
+		VerifiedPermissionsRequestFactory custom = new VerifiedPermissionsRequestFactory() {
+			@Override
+			protected AttributeValue customAttributeValue(PolicyStoreTarget target, Object value, String path) {
+				return value instanceof Money money ? AttributeValue.fromDecimal(money.amount()) : null;
+			}
+		};
+
+		assertThat(custom.attributeValue(target, Map.of("prices", List.of(new Money("1.5"))), "context"))
+				.isEqualTo(AttributeValue.fromRecord(
+						Map.of("prices", AttributeValue.fromSet(List.of(AttributeValue.fromDecimal("1.5"))))));
+		assertThat(custom.attributeValue(target, "text", "context.name")).isEqualTo(AttributeValue.fromString("text"));
+	}
+
+	record Money(String amount) {
 	}
 
 	@Test
@@ -511,8 +533,8 @@ class VerifiedPermissionsRequestFactoryTests {
 				List.of(alicePhoto, bobPhoto));
 
 		assertThatThrownBy(() -> factory.isAuthorized(target, request)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessage("Entity Photo::\"42\" is defined more than once with different attributes or parents."
-						+ " Define each entity once.");
+				.hasMessage("Entity PhotoFlash::Photo::\"42\" is defined more than once with different attributes or"
+						+ " parents. Define each entity once.");
 	}
 
 	@Test

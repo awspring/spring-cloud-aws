@@ -54,6 +54,7 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.AuthorityUtils;
@@ -228,6 +229,28 @@ class VerifiedPermissionsAuthorizerTests {
 					.isEmpty();
 		}
 		assertThat(operations.calls()).isZero();
+	}
+
+	@Test
+	void usesTheConfiguredTrustResolverAndCallsThePrincipalResolverOnlyForAuthenticatedCallers() {
+		List<Authentication> resolved = new ArrayList<>();
+		PrincipalResolver recording = (authentication, tokenMode) -> {
+			resolved.add(authentication);
+			return ALICE_PRINCIPAL;
+		};
+		VerifiedPermissionsAuthorizer authorizer = new VerifiedPermissionsAuthorizer(operations, TARGET,
+				TokenMode.ENTITY, recording, List.of());
+		AuthenticationTrustResolver rejectingAlice = mock(AuthenticationTrustResolver.class);
+		when(rejectingAlice.isAuthenticated(alice)).thenReturn(false);
+		authorizer.setAuthenticationTrustResolver(rejectingAlice);
+
+		assertThat(authorizer.isAuthenticated(alice)).isFalse();
+		assertThat(authorizer.authorize(alice, AuthorizationQuery.of("ViewPhoto", EntityRef.of("Photo", "1")))
+				.isUnauthenticated()).isTrue();
+		assertThat(resolved).isEmpty();
+		assertThat(operations.calls()).isZero();
+		verify(rejectingAlice, times(2)).isAuthenticated(alice);
+		assertThatIllegalArgumentException().isThrownBy(() -> authorizer.setAuthenticationTrustResolver(null));
 	}
 
 	@Test
@@ -455,6 +478,11 @@ class VerifiedPermissionsAuthorizerTests {
 	@Test
 	void rejectsAnOutcomeCountThatDoesNotMatchTheQueries() {
 		VerifiedPermissionsOperations missingOutcome = new VerifiedPermissionsOperations() {
+			@Override
+			public VerifiedPermissionsRequestFactory requestFactory() {
+				return new VerifiedPermissionsRequestFactory();
+			}
+
 			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
 				return AuthorizationOutcome.allow("policy");

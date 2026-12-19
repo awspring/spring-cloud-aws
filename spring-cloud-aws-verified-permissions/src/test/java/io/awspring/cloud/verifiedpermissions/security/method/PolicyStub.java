@@ -75,6 +75,11 @@ public class PolicyStub {
 	VerifiedPermissionsOperations blocking() {
 		return new VerifiedPermissionsOperations() {
 			@Override
+			public VerifiedPermissionsRequestFactory requestFactory() {
+				return requestFactory;
+			}
+
+			@Override
 			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
 				requestFactory.isAuthorized(target, request);
 				singleCalls.incrementAndGet();

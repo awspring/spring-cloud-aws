@@ -15,25 +15,26 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
-import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
-import io.micrometer.observation.Observation;
-import io.micrometer.observation.ObservationRegistry;
 import java.lang.reflect.Array;
+import java.lang.reflect.Method;
 import java.lang.reflect.TypeVariable;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.NavigableSet;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.SortedSet;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.function.Function;
@@ -48,17 +49,9 @@ import org.springframework.core.CollectionFactory;
 import org.springframework.expression.EvaluationContext;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
-import org.springframework.security.authentication.AuthenticationTrustResolver;
-import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
-import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationDeniedException;
-import org.springframework.security.authorization.AuthorizationEventPublisher;
-import org.springframework.security.authorization.AuthorizationObservationContext;
-import org.springframework.security.authorization.AuthorizationObservationConvention;
-import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.authorization.method.AuthorizationAdvisor;
 import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
-import org.springframework.security.authorization.method.MethodInvocationResult;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
@@ -66,14 +59,22 @@ import org.springframework.util.Assert;
 import org.springframework.util.function.SingletonSupplier;
 
 /**
- * Applies {@link AvpPostFilter} to blocking methods. Runs right after Spring Security's own {@code @PostFilter}.
+ * Applies {@link AvpPostFilter} to blocking methods. Runs right after Spring Security's own {@code @PostFilter}. Like
+ * {@code @PostFilter}, it filters without publishing authorization events or observations.
+ * <p>
+ * The declared return type must be {@code Collection}, {@code List}, {@code Set}, {@code SortedSet},
+ * {@code NavigableSet}, {@code Map}, {@code SortedMap}, {@code NavigableMap}, {@code Optional}, {@code Stream} or an
+ * array; other return types are rejected before the method runs. The allowed elements are returned in a new list, or in
+ * a new set or map of the same kind as the returned one.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public final class AvpPostFilterMethodInterceptor implements AuthorizationAdvisor {
 
-	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
+	private static final Set<Class<?>> SUPPORTED_RETURN_TYPES = Set.of(Collection.class, List.class, Set.class,
+			SortedSet.class, NavigableSet.class, Map.class, SortedMap.class, NavigableMap.class, Optional.class,
+			Stream.class);
 
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
@@ -86,15 +87,6 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	private SecurityContextHolderStrategy securityContextHolderStrategy = SecurityContextHolder
 			.getContextHolderStrategy();
 
-	private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
-
-	private AuthorizationEventPublisher authorizationEventPublisher = new AuthorizationEventPublisher() {
-		@Override
-		public <T> void publishAuthorizationEvent(Supplier<Authentication> authentication, T object,
-				@Nullable AuthorizationResult result) {
-		}
-	};
-
 	public AvpPostFilterMethodInterceptor(Supplier<VerifiedPermissionsAuthorizer> authorizer,
 			Supplier<MethodSecurityExpressionHandler> expressionHandler) {
 		Assert.notNull(authorizer, "authorizer must not be null");
@@ -106,150 +98,96 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	@Override
 	@Nullable
 	public Object invoke(MethodInvocation invocation) throws Throwable {
-		AvpExpressionEvaluator.Attributes attributes = evaluator.attributes(invocation, AvpPostFilter.class);
+		AvpExpressionEvaluator.Attributes attributes = evaluator.filterAttributes(invocation);
 		if (attributes == null) {
 			return invocation.proceed();
 		}
-		if (!isSupported(invocation.getMethod().getReturnType())) {
-			throw unsupported(invocation.getMethod().getReturnType());
+		Method method = invocation.getMethod();
+		if (!isSupported(method)) {
+			throw new IllegalStateException("@AvpPostFilter supports the declared return types Collection, List, Set,"
+					+ " SortedSet, NavigableSet, Map, SortedMap, NavigableMap, Optional, Stream and arrays, got "
+					+ method.getGenericReturnType().getTypeName() + " on " + method);
 		}
 		Authentication authentication = authentication();
-		if (!TRUST_RESOLVER.isAuthenticated(authentication)) {
-			throw unauthenticated(authentication, invocation, attributes);
+		VerifiedPermissionsAuthorizer authorizer = this.authorizer.get();
+		if (!authorizer.isAuthenticated(authentication)) {
+			String action = attributes instanceof AvpExpressionEvaluator.Filter filter ? filter.action() : null;
+			throw new AuthorizationDeniedException("no authenticated principal",
+					AvpAuthorizationResult.unauthenticated(action, null));
 		}
 		Object result = invocation.proceed();
 		if (result == null) {
 			return null;
 		}
-		return filter(result, attributes, authentication, invocation);
+		Function<Object, AuthorizationQuery> query = queries(result, attributes, authentication, invocation);
+		return filter(result, elements -> allowed(elements, query, authorizer, authentication));
 	}
 
-	private Object filter(Object result, AvpExpressionEvaluator.Attributes attributes, Authentication authentication,
-			MethodInvocation invocation) {
-		VerifiedPermissionsAuthorizer authorizer = this.authorizer.get();
-		Function<Object, Object> resource = result instanceof Map ? element -> ((Map.Entry<?, ?>) element).getValue()
-				: Function.identity();
-		Function<Object, AuthorizationQuery> query;
-		if (attributes.query() != null) {
-			Supplier<EvaluationContext> context = SingletonSupplier
-					.of(() -> evaluator.filterContext(() -> authentication, invocation));
-			query = element -> evaluator.evaluateFilterQuery(attributes, context.get(), element);
+	private static boolean isSupported(Method method) {
+		Class<?> type = method.getReturnType();
+		return !(method.getGenericReturnType() instanceof TypeVariable<?>)
+				&& (type.isArray() || SUPPORTED_RETURN_TYPES.contains(type));
+	}
+
+	/**
+	 * Returns the function that turns one element into its authorization query. For a map, the element is the
+	 * {@code Map.Entry} and its value is the resource of the {@code action} form.
+	 */
+	private Function<Object, AuthorizationQuery> queries(Object result, AvpExpressionEvaluator.Attributes attributes,
+			Authentication authentication, MethodInvocation invocation) {
+		Supplier<EvaluationContext> context = SingletonSupplier
+				.of(() -> evaluator.filterContext(() -> authentication, invocation));
+		if (attributes instanceof AvpExpressionEvaluator.Query query) {
+			return element -> AvpExpressionEvaluator.evaluateFilterQuery(query, context.get(), element);
 		}
-		else if (attributes.context() != null) {
-			Supplier<EvaluationContext> context = SingletonSupplier
-					.of(() -> evaluator.filterContext(() -> authentication, invocation));
-			query = element -> new AuthorizationQuery(attributes.action(), resource.apply(element),
-					evaluator.evaluateFilterContext(attributes, context.get(), element));
+		if (attributes instanceof AvpExpressionEvaluator.Filter filter) {
+			Function<Object, Object> resource = result instanceof Map
+					? element -> ((Map.Entry<?, ?>) element).getValue()
+					: Function.identity();
+			if (filter.context() == null) {
+				return element -> new AuthorizationQuery(filter.action(), resource.apply(element), Map.of());
+			}
+			return element -> new AuthorizationQuery(filter.action(), resource.apply(element),
+					AvpExpressionEvaluator.evaluateFilterContext(filter, context.get(), element));
 		}
-		else {
-			query = element -> new AuthorizationQuery(attributes.action(), resource.apply(element), Map.of());
-		}
-		Function<List<Object>, List<Object>> filter = elements -> filterQueries(elements, query, authorizer,
-				authentication, invocation);
-		Class<?> returnType = invocation.getMethod().getReturnType();
-		boolean preserveRuntimeType = invocation.getMethod().getGenericReturnType() instanceof TypeVariable<?>;
+		throw new IllegalStateException("Cannot filter with " + attributes);
+	}
+
+	private static Object filter(Object result, Function<List<Object>, List<Object>> filter) {
 		if (result instanceof Collection<?> collection) {
 			List<Object> allowed = filter.apply(new ArrayList<>(collection));
-			Collection<Object> filtered = filteredCollection(collection, returnType, allowed.size(),
-					preserveRuntimeType);
+			Collection<Object> filtered = collection instanceof Set
+					? CollectionFactory.createApproximateCollection(collection, allowed.size())
+					: new ArrayList<>(allowed.size());
 			filtered.addAll(allowed);
 			return filtered;
 		}
 		if (result instanceof Map<?, ?> map) {
 			List<Object> allowed = filter.apply(new ArrayList<>(map.entrySet()));
-			Map<Object, Object> filtered = filteredMap(map, returnType, allowed.size(), preserveRuntimeType);
+			Map<Object, Object> filtered = CollectionFactory.createApproximateMap(map, allowed.size());
 			for (Object element : allowed) {
 				Map.Entry<?, ?> entry = (Map.Entry<?, ?>) element;
 				filtered.put(entry.getKey(), entry.getValue());
 			}
 			return filtered;
 		}
-		if (result.getClass().isArray()) {
-			List<Object> elements = new ArrayList<>(Array.getLength(result));
-			for (int i = 0; i < Array.getLength(result); i++) {
-				elements.add(Array.get(result, i));
-			}
-			List<Object> allowed = filter.apply(elements);
-			Object filtered = Array.newInstance(result.getClass().getComponentType(), allowed.size());
-			for (int i = 0; i < allowed.size(); i++) {
-				Array.set(filtered, i, allowed.get(i));
-			}
-			return filtered;
-		}
 		if (result instanceof Optional<?> optional) {
-			if (optional.isEmpty()) {
-				return Optional.empty();
-			}
-			List<Object> allowed = filter.apply(List.of(optional.get()));
-			return allowed.isEmpty() ? Optional.empty() : Optional.of(allowed.get(0));
+			return optional.isPresent() && !filter.apply(List.of(optional.get())).isEmpty() ? optional
+					: Optional.empty();
 		}
 		if (result instanceof Stream<?> stream) {
-			if (preserveRuntimeType) {
-				throw new IllegalStateException(
-						"@AvpPostFilter cannot preserve the concrete Stream type of generic return "
-								+ invocation.getMethod() + ". Declare Stream as the return type.");
-			}
 			return lazilyFiltered(stream, filter);
 		}
-		throw unsupported(result.getClass());
-	}
-
-	/**
-	 * Creates the collection for the allowed elements. Sets keep their kind (including a sorted set's comparator);
-	 * every other collection becomes a list so that order and duplicates survive. When that does not fit the declared
-	 * return type, for example {@code ArrayDeque}, a new instance of the returned collection's class is used.
-	 */
-	private static Collection<Object> filteredCollection(Collection<?> source, Class<?> returnType, int size,
-			boolean preserveRuntimeType) {
-		Collection<Object> filtered = source instanceof Set
-				? CollectionFactory.createApproximateCollection(source, size)
-				: new ArrayList<>(size);
-		if (preserveRuntimeType && !source.getClass().isInstance(filtered)) {
-			filtered = newInstance(source.getClass(), returnType, size);
+		List<Object> elements = new ArrayList<>(Array.getLength(result));
+		for (int i = 0; i < Array.getLength(result); i++) {
+			elements.add(Array.get(result, i));
 		}
-		return returnType.isInstance(filtered) ? filtered : newInstance(source.getClass(), returnType, size);
-	}
-
-	private static Map<Object, Object> filteredMap(Map<?, ?> source, Class<?> returnType, int size,
-			boolean preserveRuntimeType) {
-		Map<Object, Object> filtered = CollectionFactory.createApproximateMap(source, size);
-		if ((!preserveRuntimeType && returnType.isInstance(filtered))
-				|| (preserveRuntimeType && source.getClass().isInstance(filtered))) {
-			return filtered;
+		List<Object> allowed = filter.apply(elements);
+		Object filtered = Array.newInstance(result.getClass().getComponentType(), allowed.size());
+		for (int i = 0; i < allowed.size(); i++) {
+			Array.set(filtered, i, allowed.get(i));
 		}
-		try {
-			return CollectionFactory.createMap(source.getClass(), size);
-		}
-		catch (IllegalArgumentException ex) {
-			throw cannotCreate(source.getClass(), returnType, ex);
-		}
-	}
-
-	private static Collection<Object> newInstance(Class<?> type, Class<?> returnType, int size) {
-		try {
-			return CollectionFactory.createCollection(type, size);
-		}
-		catch (IllegalArgumentException ex) {
-			throw cannotCreate(type, returnType, ex);
-		}
-	}
-
-	private static IllegalStateException cannotCreate(Class<?> type, Class<?> returnType, Exception cause) {
-		return new IllegalStateException(
-				"@AvpPostFilter cannot create a filtered " + type.getName() + " for the declared return type "
-						+ returnType.getName() + ". Declare an interface such as List, Set, Collection or Map instead.",
-				cause);
-	}
-
-	private static boolean isSupported(Class<?> type) {
-		return type == Object.class || type.isArray() || Collection.class.isAssignableFrom(type)
-				|| Map.class.isAssignableFrom(type) || Optional.class.isAssignableFrom(type) || type == Stream.class;
-	}
-
-	private static IllegalStateException unsupported(Class<?> type) {
-		return new IllegalStateException("@AvpPostFilter supports Collection, array, Map, Optional and Stream return"
-				+ " values, got " + type.getName() + ". Supported: "
-				+ Arrays.asList("Collection", "array", "Map", "Optional", "Stream"));
+		return filtered;
 	}
 
 	private Authentication authentication() {
@@ -261,74 +199,21 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 		return authentication;
 	}
 
-	private AuthorizationDeniedException unauthenticated(Authentication authentication, MethodInvocation invocation,
-			AvpExpressionEvaluator.Attributes attributes) {
-		String action = attributes.action() != null ? attributes.action() : "Unknown";
-		AvpAuthorizationResult decision = AvpAuthorizationResult.unauthenticated(action,
-				EntityRef.of("Unknown", "post-filter"));
-		AuthorizationDeniedException denied = new AuthorizationDeniedException("no authenticated principal", decision);
-		AuthorizationObservationContext<MethodInvocation> observationContext = new AuthorizationObservationContext<>(
-				invocation);
-		observationContext.setAuthentication(authentication);
-		observationContext.setAuthorizationResult(decision);
-		Observation observation = Observation.createNotStarted(new AuthorizationObservationConvention(),
-				() -> observationContext, this.observationRegistry).start();
-		Observation.Scope scope = observation.openScope();
-		try {
-			this.authorizationEventPublisher.publishAuthorizationEvent(() -> authentication, invocation, decision);
-			observation.error(denied);
-		}
-		catch (RuntimeException | Error ex) {
-			observation.error(ex);
-			throw ex;
-		}
-		finally {
-			scope.close();
-			observation.stop();
-		}
-		return denied;
-	}
-
-	private List<Object> filterQueries(List<Object> elements, Function<Object, AuthorizationQuery> query,
-			VerifiedPermissionsAuthorizer authorizer, Authentication authentication, MethodInvocation invocation) {
-		MethodInvocationResult observationObject = new MethodInvocationResult(invocation, elements);
-		AuthorizationObservationContext<MethodInvocationResult> observationContext = new AuthorizationObservationContext<>(
-				observationObject);
-		observationContext.setAuthentication(authentication);
-		Observation observation = Observation.createNotStarted(new AuthorizationObservationConvention(),
-				() -> observationContext, this.observationRegistry).start();
-		Observation.Scope scope = observation.openScope();
-		try {
-			List<AuthorizationQuery> queries = elements.stream().map(query).toList();
-			List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries);
-			List<Object> allowed = new ArrayList<>();
-			boolean granted = true;
-			for (int i = 0; i < elements.size(); i++) {
-				AvpAuthorizationResult result = results.get(i);
-				this.authorizationEventPublisher.publishAuthorizationEvent(() -> authentication,
-						new MethodInvocationResult(invocation, elements.get(i)), result);
-				if (result.isUnauthenticated()) {
-					throw new AuthorizationDeniedException(String.valueOf(result.getReason()), result);
-				}
-				if (result.isGranted()) {
-					allowed.add(elements.get(i));
-				}
-				else {
-					granted = false;
-				}
+	private static List<Object> allowed(List<Object> elements, Function<Object, AuthorizationQuery> query,
+			VerifiedPermissionsAuthorizer authorizer, Authentication authentication) {
+		List<AuthorizationQuery> queries = elements.stream().map(query).toList();
+		List<AvpAuthorizationResult> results = authorizer.authorizeAll(authentication, queries);
+		List<Object> allowed = new ArrayList<>();
+		for (int i = 0; i < elements.size(); i++) {
+			AvpAuthorizationResult result = results.get(i);
+			if (result.isUnauthenticated()) {
+				throw new AuthorizationDeniedException(String.valueOf(result.getReason()), result);
 			}
-			AuthorizationDecision decision = new AuthorizationDecision(granted);
-			observationContext.setAuthorizationResult(decision);
-			return allowed;
+			if (result.isGranted()) {
+				allowed.add(elements.get(i));
+			}
 		}
-		catch (Throwable ex) {
-			observation.error(ex);
-			throw ex;
-		}
-		finally {
-			scope.close();
-			observation.stop();
-		}
+		return allowed;
 	}
 
 	/**
@@ -367,16 +252,6 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	public void setSecurityContextHolderStrategy(SecurityContextHolderStrategy securityContextHolderStrategy) {
 		Assert.notNull(securityContextHolderStrategy, "securityContextHolderStrategy must not be null");
 		this.securityContextHolderStrategy = securityContextHolderStrategy;
-	}
-
-	public void setObservationRegistry(ObservationRegistry observationRegistry) {
-		Assert.notNull(observationRegistry, "observationRegistry must not be null");
-		this.observationRegistry = observationRegistry;
-	}
-
-	public void setAuthorizationEventPublisher(AuthorizationEventPublisher authorizationEventPublisher) {
-		Assert.notNull(authorizationEventPublisher, "authorizationEventPublisher must not be null");
-		this.authorizationEventPublisher = authorizationEventPublisher;
 	}
 
 	public void setOrder(int order) {

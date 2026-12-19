@@ -15,31 +15,39 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
-import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import java.util.function.Supplier;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
+import org.springframework.context.ApplicationContext;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
+import org.springframework.security.authorization.method.HandleAuthorizationDenied;
+import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
 import org.springframework.security.core.Authentication;
 import org.springframework.util.Assert;
 
 /**
  * {@link AuthorizationManager} for {@link AvpPreAuthorize} on blocking methods. Abstains (returns {@code null}) for
  * methods without the annotation, and denies the call when the resource expression evaluates to {@code null}.
+ * <p>
+ * A denial is handled by the {@link HandleAuthorizationDenied} handler of the method, as for {@code @PreAuthorize}.
+ * Without one, it throws {@link org.springframework.security.authorization.AuthorizationDeniedException}.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
-public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationManager<MethodInvocation> {
+public final class AvpPreAuthorizeAuthorizationManager
+		implements AuthorizationManager<MethodInvocation>, MethodAuthorizationDeniedHandler {
 
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
 	private final AvpExpressionEvaluator evaluator;
+
+	private final AvpDeniedHandlers deniedHandlers = new AvpDeniedHandlers();
 
 	/**
 	 * @param authorizer looked up on first use, so the manager can be created early as infrastructure
@@ -51,6 +59,16 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 		Assert.notNull(expressionHandler, "expressionHandler must not be null");
 		this.authorizer = authorizer;
 		this.evaluator = new AvpExpressionEvaluator(expressionHandler);
+	}
+
+	/**
+	 * Looks up {@link HandleAuthorizationDenied} handlers as beans of the given context, as Spring Security does for
+	 * {@code @PreAuthorize}. Without a context, a handler is created with its no-argument constructor.
+	 * @param context the application context
+	 */
+	public void setApplicationContext(ApplicationContext context) {
+		Assert.notNull(context, "context must not be null");
+		this.deniedHandlers.setApplicationContext(context);
 	}
 
 	/**
@@ -67,7 +85,8 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 	@Nullable
 	public AuthorizationResult authorize(Supplier<? extends @Nullable Authentication> authentication,
 			MethodInvocation invocation) {
-		AvpExpressionEvaluator.Attributes attributes = evaluator.attributes(invocation, AvpPreAuthorize.class);
+		AvpExpressionEvaluator.Attributes attributes = evaluator.authorizationAttributes(invocation,
+				AvpPreAuthorize.class);
 		if (attributes == null) {
 			return null;
 		}
@@ -76,9 +95,15 @@ public final class AvpPreAuthorizeAuthorizationManager implements AuthorizationM
 			return authorizer.get().authorize(authentication.get(), resolved.query());
 		}
 		if (evaluation instanceof AvpExpressionEvaluator.NullResource nullResource) {
-			return AvpAuthorizationResult.denied(nullResource.action(), EntityRef.of("Unknown", "null"),
+			return AvpAuthorizationResult.denied(nullResource.action(), null,
 					nullResource.source() + " evaluated to null");
 		}
 		throw new IllegalStateException("Unsupported AVP evaluation " + evaluation);
+	}
+
+	@Override
+	@Nullable
+	public Object handleDeniedInvocation(MethodInvocation invocation, AuthorizationResult result) {
+		return deniedHandlers.handler(invocation).handleDeniedInvocation(invocation, result);
 	}
 }

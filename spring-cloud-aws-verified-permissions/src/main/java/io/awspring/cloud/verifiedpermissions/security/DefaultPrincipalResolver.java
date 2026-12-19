@@ -23,8 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
-import org.springframework.security.authentication.AuthenticationTrustResolver;
-import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
+import org.springframework.security.access.hierarchicalroles.NullRoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.oauth2.core.oidc.user.OidcUser;
@@ -46,7 +46,13 @@ import org.springframework.util.ClassUtils;
  * Tokens are sent as they are; the selected mode determines which Verified Permissions token field receives the value,
  * but the resolver does not validate the token source or {@code token_use}. Verified Permissions validates the token
  * and rejects values it cannot verify, such as opaque tokens or a resource-server access token selected as an identity
- * token. Anonymous and unauthenticated callers resolve to {@code null}.
+ * token. {@link VerifiedPermissionsAuthorizer} denies anonymous and unauthenticated callers before it calls the
+ * resolver.
+ * <p>
+ * Authorities are mapped through the {@link RoleHierarchy} set with {@link #setRoleHierarchy(RoleHierarchy)}, so
+ * {@code ROLE_ADMIN > ROLE_USER} gives an administrator both {@code Role::"ADMIN"} and {@code Role::"USER"} as parents,
+ * as {@code hasRole} sees them. The role prefix is set by the constructor and does not follow a
+ * {@code GrantedAuthorityDefaults} bean.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -61,13 +67,13 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 			"org.springframework.security.oauth2.core.oidc.user.OidcUser",
 			DefaultPrincipalResolver.class.getClassLoader());
 
-	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
-
 	private final String principalEntityType;
 
 	private final String groupEntityType;
 
 	private final String rolePrefix;
+
+	private RoleHierarchy roleHierarchy = new NullRoleHierarchy();
 
 	public DefaultPrincipalResolver() {
 		this("User", "Role", "ROLE_");
@@ -82,12 +88,20 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 		this.rolePrefix = rolePrefix;
 	}
 
+	/**
+	 * Sets the role hierarchy whose reachable authorities become groups in token mode {@code entity}. The default is
+	 * {@link NullRoleHierarchy}, which maps the authorities as granted.
+	 * @param roleHierarchy the role hierarchy
+	 */
+	public void setRoleHierarchy(RoleHierarchy roleHierarchy) {
+		Assert.notNull(roleHierarchy, "roleHierarchy must not be null");
+		this.roleHierarchy = roleHierarchy;
+	}
+
 	@Override
-	@Nullable
-	public PrincipalSource resolve(@Nullable Authentication authentication, TokenMode tokenMode) {
-		if (!TRUST_RESOLVER.isAuthenticated(authentication)) {
-			return null;
-		}
+	public PrincipalSource resolve(Authentication authentication, TokenMode tokenMode) {
+		Assert.notNull(authentication, "authentication must not be null");
+		Assert.notNull(tokenMode, "tokenMode must not be null");
 		return switch (tokenMode) {
 		case ENTITY -> entityPrincipal(authentication);
 		case IDENTITY_TOKEN -> PrincipalSource.identityToken(token(authentication, tokenMode));
@@ -97,7 +111,8 @@ public class DefaultPrincipalResolver implements PrincipalResolver {
 
 	private PrincipalSource entityPrincipal(Authentication authentication) {
 		Set<EntityRef> groups = new LinkedHashSet<>();
-		for (GrantedAuthority authority : authentication.getAuthorities()) {
+		for (GrantedAuthority authority : roleHierarchy
+				.getReachableGrantedAuthorities(authentication.getAuthorities())) {
 			String name = authority.getAuthority();
 			if (name != null && name.startsWith(rolePrefix) && name.length() > rolePrefix.length()) {
 				groups.add(new EntityRef(groupEntityType, name.substring(rolePrefix.length())));

@@ -17,7 +17,9 @@ package io.awspring.cloud.verifiedpermissions.mapping;
 
 import io.awspring.cloud.verifiedpermissions.Entity;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
+import java.beans.PropertyDescriptor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
+import org.springframework.beans.BeanUtils;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.ObjectUtils;
@@ -38,6 +41,10 @@ import org.springframework.util.StringUtils;
 /**
  * {@link EntityResolver} for classes annotated with {@link AvpEntity}. Field metadata is read once per class and
  * cached.
+ * <p>
+ * An annotated field is read through its JavaBean getter ({@code getName()} or {@code isName()}) when the class has
+ * one, so lazy-loading proxies, such as JPA entity proxies, return their loaded values. Without a getter, for example
+ * for a record component, the field itself is read.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -54,20 +61,20 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		if (metadata == null) {
 			return null;
 		}
-		Object id = read(metadata.idField(), domainObject);
+		Object id = metadata.id().read(domainObject);
 		if (id == null) {
-			throw new IllegalArgumentException("@AvpEntityId field '" + metadata.idField().getName() + "' of "
+			throw new IllegalArgumentException("@AvpEntityId field '" + metadata.id().field().getName() + "' of "
 					+ domainObject.getClass().getName() + " is null");
 		}
 		Map<String, @Nullable Object> attributes = new LinkedHashMap<>();
 		for (AttributeField attribute : metadata.attributes()) {
-			Object value = read(attribute.field(), domainObject);
+			Object value = attribute.property().read(domainObject);
 			attributes.put(attribute.name(),
 					attribute.entityType() == null ? value : references(attribute.entityType(), value));
 		}
 		Set<EntityRef> parents = new LinkedHashSet<>();
 		for (ParentField parent : metadata.parents()) {
-			Object value = read(parent.field(), domainObject);
+			Object value = parent.property().read(domainObject);
 			if (value != null) {
 				ids(value).forEach(parentId -> parents.add(EntityRef.of(parent.type(), parentId)));
 			}
@@ -95,11 +102,6 @@ public class AnnotatedEntityResolver implements EntityResolver {
 		return ids.stream().filter(Objects::nonNull).toList();
 	}
 
-	@Nullable
-	private static Object read(Field field, Object target) {
-		return ReflectionUtils.getField(field, target);
-	}
-
 	private static Optional<Metadata> metadata(Class<?> type) {
 		AvpEntity entity = AnnotatedElementUtils.findMergedAnnotation(type, AvpEntity.class);
 		if (entity == null) {
@@ -115,7 +117,6 @@ public class AnnotatedEntityResolver implements EntityResolver {
 			}
 			AvpAttribute attribute = field.getAnnotation(AvpAttribute.class);
 			if (attribute != null) {
-				ReflectionUtils.makeAccessible(field);
 				String name = StringUtils.hasText(attribute.value()) ? attribute.value() : field.getName();
 				Field existing = attributeFields.putIfAbsent(name, field);
 				if (existing != null) {
@@ -123,29 +124,50 @@ public class AnnotatedEntityResolver implements EntityResolver {
 							+ "' on " + existing.getDeclaringClass().getName() + "." + existing.getName() + " and "
 							+ field.getDeclaringClass().getName() + "." + field.getName());
 				}
-				attributes.add(new AttributeField(field, name,
+				attributes.add(new AttributeField(Property.of(type, field), name,
 						StringUtils.hasText(attribute.entityType()) ? attribute.entityType() : null));
 			}
 			AvpParent parent = field.getAnnotation(AvpParent.class);
 			if (parent != null) {
-				ReflectionUtils.makeAccessible(field);
-				parents.add(new ParentField(field, parent.value()));
+				parents.add(new ParentField(Property.of(type, field), parent.value()));
 			}
 		});
 		if (idFields.size() != 1) {
 			throw new IllegalStateException(type.getName() + " is annotated with @AvpEntity and needs exactly one"
 					+ " @AvpEntityId field, found " + idFields.size());
 		}
-		ReflectionUtils.makeAccessible(idFields.get(0));
-		return Optional.of(new Metadata(entity.value(), idFields.get(0), attributes, parents));
+		return Optional.of(new Metadata(entity.value(), Property.of(type, idFields.get(0)), attributes, parents));
 	}
 
-	private record Metadata(String type, Field idField, List<AttributeField> attributes, List<ParentField> parents) {
+	private record Metadata(String type, Property id, List<AttributeField> attributes, List<ParentField> parents) {
 	}
 
-	private record AttributeField(Field field, String name, @Nullable String entityType) {
+	private record AttributeField(Property property, String name, @Nullable String entityType) {
 	}
 
-	private record ParentField(Field field, String type) {
+	private record ParentField(Property property, String type) {
+	}
+
+	/**
+	 * An annotated field, read through its getter when the class has one.
+	 */
+	private record Property(Field field, @Nullable Method getter) {
+
+		static Property of(Class<?> type, Field field) {
+			PropertyDescriptor descriptor = BeanUtils.getPropertyDescriptor(type, field.getName());
+			Method getter = descriptor != null ? descriptor.getReadMethod() : null;
+			if (getter != null) {
+				ReflectionUtils.makeAccessible(getter);
+			}
+			else {
+				ReflectionUtils.makeAccessible(field);
+			}
+			return new Property(field, getter);
+		}
+
+		@Nullable
+		Object read(Object target) {
+			return getter != null ? ReflectionUtils.invokeMethod(getter, target) : ReflectionUtils.getField(field, target);
+		}
 	}
 }

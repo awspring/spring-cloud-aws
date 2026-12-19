@@ -39,12 +39,4 @@ public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace
 	public String qualifyType(String type) {
 		return namespace == null || type.contains("::") ? type : namespace + "::" + type;
 	}
-
-	/**
-	 * Returns the reference with its type qualified by {@link #qualifyType(String)}.
-	 */
-	public EntityRef qualify(EntityRef ref) {
-		String type = qualifyType(ref.type());
-		return type.equals(ref.type()) ? ref : new EntityRef(type, ref.id());
-	}
 }

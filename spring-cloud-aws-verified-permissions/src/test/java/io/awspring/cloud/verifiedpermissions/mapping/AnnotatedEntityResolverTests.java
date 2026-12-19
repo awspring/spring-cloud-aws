@@ -60,6 +60,15 @@ class AnnotatedEntityResolverTests {
 	}
 
 	@Test
+	void readsAnnotatedFieldsThroughGettersSoLazyProxiesReturnLoadedValues() {
+		Entity entity = resolver.resolve(new LazyFolderProxy(new Folder("f1", "Reports", "team-1")));
+
+		assertThat(entity.ref()).isEqualTo(new EntityRef("Folder", "f1"));
+		assertThat(entity.attributes()).containsEntry("name", "Reports");
+		assertThat(entity.parents()).containsExactly(new EntityRef("Team", "team-1"));
+	}
+
+	@Test
 	void ignoresUnannotatedTypes() {
 		assertThat(resolver.resolve("plain string")).isNull();
 	}
@@ -103,6 +112,66 @@ class AnnotatedEntityResolverTests {
 		Album(Long id, List<String> members) {
 			this.id = id;
 			this.members = members;
+		}
+	}
+
+	@AvpEntity("Folder")
+	static class Folder {
+
+		@AvpEntityId
+		private final String id;
+
+		@AvpAttribute
+		private final String name;
+
+		@AvpParent("Team")
+		private final String teamId;
+
+		Folder(String id, String name, String teamId) {
+			this.id = id;
+			this.name = name;
+			this.teamId = teamId;
+		}
+
+		public String getId() {
+			return id;
+		}
+
+		public String getName() {
+			return name;
+		}
+
+		public String getTeamId() {
+			return teamId;
+		}
+	}
+
+	/**
+	 * Mimics a lazy-loading proxy, such as a JPA entity proxy: its own fields are empty and its getters delegate to the
+	 * loaded entity.
+	 */
+	static class LazyFolderProxy extends Folder {
+
+		private final Folder target;
+
+		LazyFolderProxy(Folder target) {
+			super(null, null, null);
+			this.target = target;
+		}
+
+		@Override
+		public String getId() {
+			return target.getId();
+		}
+
+		@Override
+		public String getName() {
+			return target.getName();
+		}
+
+		@Override
+		public String getTeamId() {
+			return target.getTeamId();
 		}
 	}
 

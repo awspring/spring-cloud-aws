@@ -35,8 +35,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
@@ -64,8 +66,8 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
  * <p>
  * Single and batch request assembly is final, so both forms use the same conversion. Batch requests are split into
  * chunks of {@value #MAX_BATCH_SIZE} items. Applications can override the protected hooks {@link #action},
- * {@link #identifier} and {@link #attributeValue(PolicyStoreTarget, Object, String, IdentityHashMap)} to customize
- * action identifiers, entity identifiers and Cedar value conversion.
+ * {@link #identifier} and {@link #customAttributeValue} to customize action identifiers, entity identifiers and Cedar
+ * value conversion.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -251,20 +253,35 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	/**
-	 * Converts the entities of one request, in first-occurrence order. An entity repeated with equal attributes and
-	 * parents is sent once; two different definitions with the same wire identifier are rejected.
+	 * Converts the entities of one request, in first-occurrence order. Entities are compared by their wire form: an
+	 * entity repeated with the same identifier, attributes and parents is sent once, and two different definitions with
+	 * the same identifier are rejected. Cedar sets and parents are compared without regard to order.
 	 */
 	private EntitiesDefinition entities(PolicyStoreTarget target, Collection<Entity> source) {
-		Map<EntityIdentifier, Entity> unique = new LinkedHashMap<>();
+		Map<EntityIdentifier, EntityItem> unique = new LinkedHashMap<>();
 		for (Entity entity : source) {
-			Entity existing = unique.putIfAbsent(identifier(target, entity.ref()), entity);
-			if (existing != null && !existing.equals(entity)) {
-				throw new IllegalArgumentException("Entity " + entity.ref()
-						+ " is defined more than once with different attributes or parents. Define each entity once.");
+			EntityItem item = entityItem(target, entity);
+			EntityItem existing = unique.putIfAbsent(item.identifier(), item);
+			if (existing != null && !comparable(existing).equals(comparable(item))) {
+				throw new IllegalArgumentException("Entity " + item.identifier().entityType() + "::\""
+						+ item.identifier().entityId()
+						+ "\" is defined more than once with different attributes or parents. Define each entity once.");
 			}
 		}
-		return EntitiesDefinition.builder()
-				.entityList(unique.values().stream().map(entity -> entityItem(target, entity)).toList()).build();
+		return EntitiesDefinition.builder().entityList(new ArrayList<>(unique.values())).build();
+	}
+
+	private static Object comparable(EntityItem item) {
+		return List.of(comparable(AttributeValue.fromRecord(item.attributes())), Set.copyOf(item.parents()));
+	}
+
+	private static Object comparable(AttributeValue value) {
+		return switch (value.type()) {
+		case SET -> value.set().stream().map(VerifiedPermissionsRequestFactory::comparable).collect(Collectors.toSet());
+		case RECORD -> value.record().entrySet().stream()
+				.collect(Collectors.toMap(Map.Entry::getKey, entry -> comparable(entry.getValue())));
+		default -> value;
+		};
 	}
 
 	private ContextDefinition context(PolicyStoreTarget target, Map<String, @Nullable Object> source) {
@@ -284,7 +301,7 @@ public class VerifiedPermissionsRequestFactory {
 				if (!(entry.getKey() instanceof String key)) {
 					throw new IllegalArgumentException(path + " keys must be Strings, got " + entry.getKey());
 				}
-				AttributeValue converted = attributeValue(target, entry.getValue(), path + "." + key, activeContainers);
+				AttributeValue converted = convert(target, entry.getValue(), path + "." + key, activeContainers);
 				if (converted != null) {
 					result.put(key, converted);
 				}
@@ -305,21 +322,35 @@ public class VerifiedPermissionsRequestFactory {
 	 */
 	@Nullable
 	public final AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path) {
-		return attributeValue(target, value, path, new IdentityHashMap<>());
+		return convert(target, value, path, new IdentityHashMap<>());
 	}
 
 	/**
-	 * Converts one Cedar value while preserving cycle-detection state. Override this method to support custom value
-	 * types, and delegate nested values to {@code super} with the same {@code activeContainers} map.
+	 * Converts a value of a type this factory does not support, or overrides the built-in conversion of a type. It is
+	 * called for every non-null value before the built-in conversion, including the elements of collections, arrays and
+	 * maps. The default returns {@code null}.
+	 * @param target policy store target used to qualify entity identifiers
+	 * @param value value to convert
+	 * @param path diagnostic path of the value, for error messages
+	 * @return the Cedar value, or {@code null} to use the built-in conversion
 	 */
 	@Nullable
-	protected AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path,
+	protected AttributeValue customAttributeValue(PolicyStoreTarget target, Object value, String path) {
+		return null;
+	}
+
+	@Nullable
+	private AttributeValue convert(PolicyStoreTarget target, @Nullable Object value, String path,
 			IdentityHashMap<Object, String> activeContainers) {
 		if (value == null) {
 			return null;
 		}
+		AttributeValue custom = customAttributeValue(target, value, path);
+		if (custom != null) {
+			return custom;
+		}
 		if (value instanceof Optional<?> optional) {
-			return attributeValue(target, optional.orElse(null), path, activeContainers);
+			return convert(target, optional.orElse(null), path, activeContainers);
 		}
 		if (value instanceof AttributeValue attributeValue) {
 			return attributeValue;
@@ -371,14 +402,14 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromDatetime(DATETIME.format(millis));
 		}
 		if (value instanceof OffsetDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path, activeContainers);
+			return convert(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof ZonedDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path, activeContainers);
+			return convert(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof LocalDateTime dateTime) {
 			// A LocalDateTime has no offset; it is read as UTC, as documented.
-			return attributeValue(target, dateTime.toInstant(ZoneOffset.UTC), path, activeContainers);
+			return convert(target, dateTime.toInstant(ZoneOffset.UTC), path, activeContainers);
 		}
 		if (value instanceof LocalDate date) {
 			if (date.getYear() < 0 || date.getYear() > 9999) {
@@ -398,8 +429,7 @@ public class VerifiedPermissionsRequestFactory {
 				List<AttributeValue> elements = new ArrayList<>();
 				int index = 0;
 				for (Object element : collection) {
-					AttributeValue converted = attributeValue(target, element, path + "[" + index + "]",
-							activeContainers);
+					AttributeValue converted = convert(target, element, path + "[" + index + "]", activeContainers);
 					if (converted != null) {
 						elements.add(converted);
 					}
@@ -416,7 +446,7 @@ public class VerifiedPermissionsRequestFactory {
 			try {
 				List<AttributeValue> elements = new ArrayList<>();
 				for (int i = 0; i < Array.getLength(value); i++) {
-					AttributeValue converted = attributeValue(target, Array.get(value, i), path + "[" + i + "]",
+					AttributeValue converted = convert(target, Array.get(value, i), path + "[" + i + "]",
 							activeContainers);
 					if (converted != null) {
 						elements.add(converted);

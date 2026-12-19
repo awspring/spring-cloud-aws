@@ -24,7 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
-import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.oauth2.core.DefaultOAuth2AuthenticatedPrincipal;
@@ -51,6 +51,25 @@ class DefaultPrincipalResolverTests {
 	}
 
 	@Test
+	void mapsTheRolesReachableThroughTheRoleHierarchy() {
+		TestingAuthenticationToken authentication = new TestingAuthenticationToken("alice", "pw", "ROLE_ADMIN");
+		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver();
+		resolver.setRoleHierarchy(RoleHierarchyImpl.fromHierarchy("ROLE_ADMIN > ROLE_USER"));
+
+		PrincipalSource source = resolver.resolve(authentication, TokenMode.ENTITY);
+
+		assertThat(source).isInstanceOfSatisfying(PrincipalSource.EntityPrincipal.class,
+				principal -> assertThat(principal.principal().parents())
+						.containsExactlyInAnyOrder(new EntityRef("Role", "ADMIN"), new EntityRef("Role", "USER")));
+	}
+
+	@Test
+	void rejectsNullRoleHierarchy() {
+		assertThatThrownBy(() -> new DefaultPrincipalResolver().setRoleHierarchy(null))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("roleHierarchy");
+	}
+
+	@Test
 	void passesBlankEntityTypesThrough() {
 		TestingAuthenticationToken authentication = new TestingAuthenticationToken("alice", "pw", "ROLE_ADMIN");
 		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver("", "", "ROLE_");
@@ -64,12 +83,11 @@ class DefaultPrincipalResolverTests {
 	}
 
 	@Test
-	void returnsNullForAnonymousAndMissingAuthentication() {
+	void rejectsMissingAuthenticationBecauseTheAuthorizerChecksItFirst() {
 		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver();
 
-		assertThat(resolver.resolve(null, TokenMode.ENTITY)).isNull();
-		assertThat(resolver.resolve(new AnonymousAuthenticationToken("key", "anonymous",
-				AuthorityUtils.createAuthorityList("ROLE_ANONYMOUS")), TokenMode.ENTITY)).isNull();
+		assertThatThrownBy(() -> resolver.resolve(null, TokenMode.ENTITY)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("authentication");
 	}
 
 	@Test

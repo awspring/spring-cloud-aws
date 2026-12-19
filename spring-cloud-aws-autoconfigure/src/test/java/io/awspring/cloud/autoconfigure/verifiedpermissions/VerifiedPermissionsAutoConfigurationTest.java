@@ -41,40 +41,61 @@ import io.awspring.cloud.verifiedpermissions.mapping.AvpAttribute;
 import io.awspring.cloud.verifiedpermissions.mapping.AvpEntity;
 import io.awspring.cloud.verifiedpermissions.mapping.AvpEntityId;
 import io.awspring.cloud.verifiedpermissions.mapping.EntityResolver;
+import io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult;
 import io.awspring.cloud.verifiedpermissions.security.DefaultPrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.PrincipalResolver;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
 import io.awspring.cloud.verifiedpermissions.security.VerifiedPermissionsAuthorizer;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPostAuthorize;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorize;
+import java.io.Serializable;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import org.aopalliance.intercept.MethodInvocation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.aop.AopAutoConfiguration;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.test.context.runner.ReactiveWebApplicationContextRunner;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.Ordered;
+import org.springframework.security.access.PermissionEvaluator;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchyImpl;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.authentication.TestingAuthenticationToken;
 import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.security.authorization.AuthorizationEventPublisher;
+import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.authorization.SpringAuthorizationEventPublisher;
+import org.springframework.security.authorization.event.AuthorizationDeniedEvent;
 import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
+import org.springframework.security.authorization.method.HandleAuthorizationDenied;
+import org.springframework.security.authorization.method.MethodAuthorizationDeniedHandler;
+import org.springframework.security.authorization.method.MethodInvocationResult;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.core.GrantedAuthorityDefaults;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.Decision;
+import software.amazon.awssdk.services.verifiedpermissions.model.EntityIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedRequest;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedResponse;
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenRequest;
@@ -401,6 +422,122 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
+	void annotationsUseTheAuthorizerNamedAvpWhenSeveralAuthorizersExist() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		SecurityContextHolder.getContext()
+				.setAuthentication(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"));
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withUserConfiguration(NamedAvpAndBillingAuthorizers.class, AvpOnlySecurityConfig.class)
+				.run(context -> {
+					assertThat(context.getBean(AvpOnlyPhotoService.class).delete("1")).isEqualTo("deleted 1");
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client).isAuthorized(captor.capture());
+					assertThat(captor.getValue().policyStoreId()).isEqualTo("policy-store-alias/photos");
+				});
+	}
+
+	@Test
+	void annotationsPublishAuthorizationEventsOnlyWithAnEventPublisherBean() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.DENY).build());
+		SecurityContextHolder.getContext()
+				.setAuthentication(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"));
+		ApplicationContextRunner runner = contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withUserConfiguration(AvpOnlySecurityConfig.class, DeniedEvents.class);
+
+		runner.run(context -> {
+			assertThatThrownBy(() -> context.getBean(AvpOnlyPhotoService.class).delete("1"))
+					.isInstanceOf(AuthorizationDeniedException.class);
+			assertThat(context.getBean(DeniedEvents.class).results).isEmpty();
+		});
+		runner.withUserConfiguration(EventPublisherConfig.class).run(context -> {
+			assertThatThrownBy(() -> context.getBean(AvpOnlyPhotoService.class).delete("1"))
+					.isInstanceOf(AuthorizationDeniedException.class);
+			assertThat(context.getBean(DeniedEvents.class).results).singleElement()
+					.isInstanceOf(AvpAuthorizationResult.class);
+		});
+	}
+
+	@Test
+	void handleAuthorizationDeniedHandlersAreBeans() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.DENY).build());
+		SecurityContextHolder.getContext()
+				.setAuthentication(new TestingAuthenticationToken("alice", "pw", "ROLE_USER"));
+		ApplicationContextRunner runner = contextRunner.withBean(VerifiedPermissionsClient.class, () -> client)
+				.withBean(MaskingService.class);
+
+		runner.withBean(MaskingDeniedHandler.class).run(context -> {
+			assertThat(context.getBean(MaskingService.class).view("1")).isEqualTo("masked");
+			assertThat(context.getBean(MaskingService.class).find("1")).isEqualTo("masked find");
+		});
+		runner.run(context -> {
+			assertThatThrownBy(() -> context.getBean(MaskingService.class).view("1"))
+					.isInstanceOf(NoSuchBeanDefinitionException.class).hasMessageContaining("MaskingDeniedHandler");
+			verify(client, times(3)).isAuthorized(any(IsAuthorizedRequest.class));
+		});
+	}
+
+	@Test
+	void authorizerUsesTheAuthenticationTrustResolverBean() {
+		AuthenticationTrustResolver trustResolver = mock(AuthenticationTrustResolver.class);
+		TestingAuthenticationToken alice = new TestingAuthenticationToken("alice", "pw", "ROLE_USER");
+
+		contextRunner.withBean(AuthenticationTrustResolver.class, () -> trustResolver).run(context -> {
+			assertThat(context.getBean(VerifiedPermissionsAuthorizer.class).isAuthenticated(alice)).isFalse();
+			verify(trustResolver).isAuthenticated(alice);
+		});
+	}
+
+	@Test
+	void expressionsAndPrincipalUseTheRoleHierarchyAndPermissionEvaluatorBeans() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		SecurityContextHolder.getContext()
+				.setAuthentication(new TestingAuthenticationToken("alice", "pw", "ROLE_ADMIN"));
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client).withBean(RoleContextService.class)
+				.withBean(RoleHierarchy.class, () -> RoleHierarchyImpl.fromHierarchy("ROLE_ADMIN > ROLE_USER"))
+				.withBean(PermissionEvaluator.class, AllowingPermissionEvaluator::new).run(context -> {
+					context.getBean(RoleContextService.class).view("1");
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client).isAuthorized(captor.capture());
+					assertThat(captor.getValue().context().contextMap().get("user").booleanValue()).isTrue();
+					assertThat(captor.getValue().context().contextMap().get("read").booleanValue()).isTrue();
+					assertThat(captor.getValue().entities().entityList())
+							.filteredOn(item -> item.identifier().entityType().equals("PhotoFlash::User"))
+							.singleElement().satisfies(principal -> assertThat(principal.parents())
+									.extracting(EntityIdentifier::entityId).containsExactlyInAnyOrder("ADMIN", "USER"));
+				});
+	}
+
+	@Test
+	void expressionsUseTheGrantedAuthorityDefaultsRolePrefix() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.isAuthorized(any(IsAuthorizedRequest.class)))
+				.thenReturn(IsAuthorizedResponse.builder().decision(Decision.ALLOW).build());
+		SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("alice", "pw", "USER"));
+
+		contextRunner.withBean(VerifiedPermissionsClient.class, () -> client).withBean(RoleContextService.class)
+				.withBean(GrantedAuthorityDefaults.class, () -> new GrantedAuthorityDefaults("")).run(context -> {
+					context.getBean(RoleContextService.class).view("1");
+
+					ArgumentCaptor<IsAuthorizedRequest> captor = ArgumentCaptor.forClass(IsAuthorizedRequest.class);
+					verify(client).isAuthorized(captor.capture());
+					assertThat(captor.getValue().context().contextMap().get("user").booleanValue()).isTrue();
+					assertThat(captor.getValue().context().contextMap().get("read").booleanValue()).isFalse();
+				});
+	}
+
+	@Test
 	void ambiguousCustomAuthorizersFailAtStartup() {
 		contextRunner.withUserConfiguration(AmbiguousAuthorizers.class).run(context -> {
 			assertThat(context).hasFailed();
@@ -419,7 +556,7 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Test
-	void bindsRenamedPropertiesAndDefaults() {
+	void bindsTokenModeAndItsDefault() {
 		contextRunner.run(context -> {
 			VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
 			assertThat(properties.getTokenMode()).isEqualTo(TokenMode.ENTITY);
@@ -637,6 +774,41 @@ class VerifiedPermissionsAutoConfigurationTest {
 	}
 
 	@Configuration(proxyBeanMethods = false)
+	static class NamedAvpAndBillingAuthorizers {
+
+		@Bean
+		VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations) {
+			return new VerifiedPermissionsAuthorizer(operations,
+					new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"));
+		}
+
+		@Bean
+		VerifiedPermissionsAuthorizer billingAuthorizer(VerifiedPermissionsOperations operations) {
+			return new VerifiedPermissionsAuthorizer(operations,
+					new PolicyStoreTarget("policy-store-alias/billing", "Billing"));
+		}
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class EventPublisherConfig {
+
+		@Bean
+		AuthorizationEventPublisher authorizationEventPublisher(ApplicationEventPublisher publisher) {
+			return new SpringAuthorizationEventPublisher(publisher);
+		}
+	}
+
+	static class DeniedEvents implements ApplicationListener<AuthorizationDeniedEvent<?>> {
+
+		final List<AuthorizationResult> results = new CopyOnWriteArrayList<>();
+
+		@Override
+		public void onApplicationEvent(AuthorizationDeniedEvent<?> event) {
+			results.add(event.getAuthorizationResult());
+		}
+	}
+
+	@Configuration(proxyBeanMethods = false)
 	static class AmbiguousAuthorizers {
 
 		@Bean
@@ -697,6 +869,57 @@ class VerifiedPermissionsAutoConfigurationTest {
 		@AvpPostAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "returnObject?.id")
 		public EntityRef findNothingById() {
 			return null;
+		}
+	}
+
+	static class MaskingService {
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+		@HandleAuthorizationDenied(handlerClass = MaskingDeniedHandler.class)
+		public String view(String id) {
+			return "viewed " + id;
+		}
+
+		@AvpPostAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
+		@HandleAuthorizationDenied(handlerClass = MaskingDeniedHandler.class)
+		public String find(String id) {
+			return "found " + id;
+		}
+	}
+
+	static class MaskingDeniedHandler implements MethodAuthorizationDeniedHandler {
+
+		@Override
+		public Object handleDeniedInvocation(MethodInvocation invocation, AuthorizationResult result) {
+			return "masked";
+		}
+
+		@Override
+		public Object handleDeniedInvocationResult(MethodInvocationResult invocationResult,
+				AuthorizationResult result) {
+			return "masked find";
+		}
+	}
+
+	static class RoleContextService {
+
+		@AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id", context = "{'user': hasRole('USER'), 'read': hasPermission(#id, 'Photo', 'read')}")
+		public String view(String id) {
+			return "viewed " + id;
+		}
+	}
+
+	static class AllowingPermissionEvaluator implements PermissionEvaluator {
+
+		@Override
+		public boolean hasPermission(Authentication authentication, Object targetDomainObject, Object permission) {
+			return true;
+		}
+
+		@Override
+		public boolean hasPermission(Authentication authentication, Serializable targetId, String targetType,
+				Object permission) {
+			return true;
 		}
 	}
 

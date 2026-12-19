@@ -33,6 +33,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
 
 /**
@@ -48,27 +50,32 @@ import org.springframework.security.core.context.SecurityContextHolderStrategy;
 @ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = "enabled", matchIfMissing = true)
 public class VerifiedPermissionsSecurityAutoConfiguration {
 
+	/**
+	 * Name of the authorizer used by the {@code @avp} SpEL bean and by the AVP annotations.
+	 */
+	static final String AUTHORIZER_BEAN = "avp";
+
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 	static BeanFactoryPostProcessor verifiedPermissionsAuthorizerAlias() {
 		return beanFactory -> {
-			if (beanFactory.containsBean("avp")) {
-				if (!beanFactory.isTypeMatch("avp", VerifiedPermissionsAuthorizer.class)) {
-					throw new IllegalStateException("Bean named 'avp' must be a VerifiedPermissionsAuthorizer, got "
-							+ beanFactory.getType("avp"));
+			if (beanFactory.containsBean(AUTHORIZER_BEAN)) {
+				if (!beanFactory.isTypeMatch(AUTHORIZER_BEAN, VerifiedPermissionsAuthorizer.class)) {
+					throw new IllegalStateException("Bean named '" + AUTHORIZER_BEAN
+							+ "' must be a VerifiedPermissionsAuthorizer, got " + beanFactory.getType(AUTHORIZER_BEAN));
 				}
 				return;
 			}
 			String[] names = beanFactory.getBeanNamesForType(VerifiedPermissionsAuthorizer.class, true, false);
 			if (names.length == 1) {
-				beanFactory.registerAlias(names[0], "avp");
+				beanFactory.registerAlias(names[0], AUTHORIZER_BEAN);
 				return;
 			}
 			if (names.length > 1) {
 				List<String> primary = Arrays.stream(names).filter(name -> beanFactory.containsBeanDefinition(name)
 						&& beanFactory.getMergedBeanDefinition(name).isPrimary()).toList();
 				if (primary.size() == 1) {
-					beanFactory.registerAlias(primary.get(0), "avp");
+					beanFactory.registerAlias(primary.get(0), AUTHORIZER_BEAN);
 					return;
 				}
 				throw new IllegalStateException("Multiple VerifiedPermissionsAuthorizer beans found: "
@@ -79,17 +86,20 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingBean
-	PrincipalResolver verifiedPermissionsPrincipalResolver(VerifiedPermissionsProperties properties) {
-		return new DefaultPrincipalResolver(properties.getPrincipalEntityType(), properties.getGroupEntityType(),
-				properties.getRolePrefix());
+	PrincipalResolver verifiedPermissionsPrincipalResolver(VerifiedPermissionsProperties properties,
+			ObjectProvider<RoleHierarchy> roleHierarchy) {
+		DefaultPrincipalResolver resolver = new DefaultPrincipalResolver(properties.getPrincipalEntityType(),
+				properties.getGroupEntityType(), properties.getRolePrefix());
+		roleHierarchy.ifAvailable(resolver::setRoleHierarchy);
+		return resolver;
 	}
 
-	@Bean(name = "avp")
+	@Bean(name = AUTHORIZER_BEAN)
 	@ConditionalOnMissingBean
 	VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations, PrincipalResolver principalResolver,
 			ObjectProvider<EntityResolver> entityResolvers,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
-			VerifiedPermissionsProperties properties) {
+			ObjectProvider<AuthenticationTrustResolver> trustResolver, VerifiedPermissionsProperties properties) {
 		String policyStoreId = properties.getPolicyStoreId();
 		if (policyStoreId == null) {
 			throw new InvalidConfigurationPropertyValueException(
@@ -100,6 +110,7 @@ public class VerifiedPermissionsSecurityAutoConfiguration {
 				new PolicyStoreTarget(policyStoreId, properties.getNamespace()), properties.getTokenMode(),
 				principalResolver, entityResolvers.orderedStream().toList());
 		securityContextHolderStrategy.ifAvailable(authorizer::setSecurityContextHolderStrategy);
+		trustResolver.ifAvailable(authorizer::setAuthenticationTrustResolver);
 		return authorizer;
 	}
 }

@@ -33,11 +33,9 @@ import org.springframework.util.Assert;
  * @author Matej Nedic
  * @since 4.3.0
  */
-public sealed
-
-interface PrincipalSource
-permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalSource.AccessToken
-{
+// @formatter:off
+public sealed interface PrincipalSource
+		permits PrincipalSource.EntityPrincipal, PrincipalSource.IdentityToken, PrincipalSource.AccessToken {
 
 	static EntityPrincipal entity(Entity principal) {
 		return new EntityPrincipal(principal, List.of());
@@ -64,6 +62,7 @@ permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalS
 	record EntityPrincipal(Entity principal, List<Entity> relatedEntities) implements PrincipalSource {
 		public EntityPrincipal {
 			Assert.notNull(principal, "principal must not be null");
+			Assert.notNull(relatedEntities, "relatedEntities must not be null");
 			relatedEntities = List.copyOf(relatedEntities);
 		}
 	}
@@ -78,10 +77,11 @@ permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalS
 			Assert.notNull(token, "token must not be null");
 		}
 
-	@Override
+		@Override
 		public String toString() {
 			return "IdentityToken[***]";
-		}}
+		}
+	}
 
 	/**
 	 * A principal taken from a value sent in the OAuth2 access-token field.
@@ -93,8 +93,10 @@ permits PrincipalSource.EntityPrincipal,PrincipalSource.IdentityToken,PrincipalS
 			Assert.notNull(token, "token must not be null");
 		}
 
-	@Override
+		@Override
 		public String toString() {
 			return "AccessToken[***]";
 		}
-}}
+	}
+}
+// @formatter:on

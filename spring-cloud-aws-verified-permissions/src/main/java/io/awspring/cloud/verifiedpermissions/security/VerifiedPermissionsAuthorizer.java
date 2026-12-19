@@ -63,8 +63,6 @@ import software.amazon.awssdk.services.verifiedpermissions.model.EntityItem;
  */
 public class VerifiedPermissionsAuthorizer {
 
-	private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
-
 	private final VerifiedPermissionsOperations operations;
 
 	private final VerifiedPermissionsRequestFactory requestFactory;
@@ -76,6 +74,8 @@ public class VerifiedPermissionsAuthorizer {
 	private final PrincipalResolver principalResolver;
 
 	private final List<EntityResolver> entityResolvers;
+
+	private AuthenticationTrustResolver trustResolver = new AuthenticationTrustResolverImpl();
 
 	private SecurityContextHolderStrategy securityContextHolderStrategy = SecurityContextHolder
 			.getContextHolderStrategy();
@@ -120,6 +120,26 @@ public class VerifiedPermissionsAuthorizer {
 	public void setSecurityContextHolderStrategy(SecurityContextHolderStrategy strategy) {
 		Assert.notNull(strategy, "securityContextHolderStrategy must not be null");
 		this.securityContextHolderStrategy = strategy;
+	}
+
+	/**
+	 * Sets the resolver that decides whether an authentication is authenticated and not anonymous. The default is
+	 * {@link AuthenticationTrustResolverImpl}.
+	 * @param trustResolver the trust resolver
+	 */
+	public void setAuthenticationTrustResolver(AuthenticationTrustResolver trustResolver) {
+		Assert.notNull(trustResolver, "trustResolver must not be null");
+		this.trustResolver = trustResolver;
+	}
+
+	/**
+	 * Returns whether the authentication may be authorized at all: it must be authenticated and not anonymous. Every
+	 * other caller is denied without calling Verified Permissions.
+	 * @param authentication the authentication, if any
+	 * @return {@code true} when the authentication is authenticated and not anonymous
+	 */
+	public boolean isAuthenticated(@Nullable Authentication authentication) {
+		return trustResolver.isAuthenticated(authentication);
 	}
 
 	/**
@@ -182,7 +202,7 @@ public class VerifiedPermissionsAuthorizer {
 			return List.of();
 		}
 		List<MappedResource> resources = items.stream().map(query -> resource(query.resource())).toList();
-		PrincipalSource principal = TRUST_RESOLVER.isAuthenticated(authentication)
+		PrincipalSource principal = authentication != null && isAuthenticated(authentication)
 				? principalResolver.resolve(authentication, tokenMode)
 				: null;
 		if (principal == null) {

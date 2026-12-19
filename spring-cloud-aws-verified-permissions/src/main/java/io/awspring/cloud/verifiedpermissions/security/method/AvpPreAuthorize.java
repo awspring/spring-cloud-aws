@@ -39,7 +39,9 @@ import java.lang.annotation.Target;
  * {@code resource}, {@code resourceId} and {@code context} are SpEL expressions evaluated like {@code @PreAuthorize}.
  * Set either {@code resource} or {@code resourceType} with {@code resourceId}. A denial throws
  * {@link org.springframework.security.authorization.AuthorizationDeniedException} carrying an
- * {@link io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult}.
+ * {@link io.awspring.cloud.verifiedpermissions.security.AvpAuthorizationResult}, unless the method has a
+ * {@link org.springframework.security.authorization.method.HandleAuthorizationDenied} handler, as with
+ * {@code @PreAuthorize}.
  *
  * @author Matej Nedic
  * @since 4.3.0
