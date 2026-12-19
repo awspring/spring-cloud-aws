@@ -62,6 +62,9 @@ public class SchedulerTemplate implements SchedulerOperations {
 	private final JsonMapper jsonMapper;
 
 	@Nullable
+	private final QueueArnResolver queueArnResolver;
+
+	@Nullable
 	private final String defaultRoleArn;
 
 	private final String defaultGroupName;
@@ -70,6 +73,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		Assert.notNull(builder.schedulerClient, "schedulerClient must be set");
 		this.schedulerClient = builder.schedulerClient;
 		this.jsonMapper = builder.jsonMapper;
+		this.queueArnResolver = builder.queueArnResolver;
 		this.defaultRoleArn = builder.defaultRoleArn;
 		this.defaultGroupName = builder.defaultGroupName;
 	}
@@ -187,8 +191,12 @@ public class SchedulerTemplate implements SchedulerOperations {
 			return schedule.targetArn;
 		}
 		String queue = schedule.sqsTarget;
-		Assert.state(queue.startsWith("arn:"), () -> "sqsTarget '" + queue + "' must be a queue ARN");
-		return queue;
+		if (queue.startsWith("arn:")) {
+			return queue;
+		}
+		Assert.state(this.queueArnResolver != null, () -> "sqsTarget '" + queue
+				+ "' is not a queue ARN and no QueueArnResolver is configured; pass the queue ARN or configure an SqsQueueArnResolver");
+		return this.queueArnResolver.resolveQueueArn(queue);
 	}
 
 	private String serialize(Object payload) {
@@ -216,6 +224,9 @@ public class SchedulerTemplate implements SchedulerOperations {
 		private JsonMapper jsonMapper = new JsonMapper();
 
 		@Nullable
+		private QueueArnResolver queueArnResolver;
+
+		@Nullable
 		private String defaultRoleArn;
 
 		private String defaultGroupName = "default";
@@ -238,6 +249,16 @@ public class SchedulerTemplate implements SchedulerOperations {
 		public Builder jsonMapper(JsonMapper jsonMapper) {
 			Assert.notNull(jsonMapper, "jsonMapper must not be null");
 			this.jsonMapper = jsonMapper;
+			return this;
+		}
+
+		/**
+		 * Resolves SQS queue names and URLs passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, SQS
+		 * targets must be queue ARNs.
+		 */
+		public Builder queueArnResolver(QueueArnResolver queueArnResolver) {
+			Assert.notNull(queueArnResolver, "queueArnResolver must not be null");
+			this.queueArnResolver = queueArnResolver;
 			return this;
 		}
 
