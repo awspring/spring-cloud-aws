@@ -21,6 +21,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -30,9 +31,14 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.scheduler.SchedulerClient;
 import software.amazon.awssdk.services.scheduler.model.ActionAfterCompletion;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.DeleteScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindow;
 import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindowMode;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.GetScheduleResponse;
+import software.amazon.awssdk.services.scheduler.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.scheduler.model.Target;
+import software.amazon.awssdk.services.scheduler.model.UpdateScheduleRequest;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -90,6 +96,73 @@ public class SchedulerTemplate implements SchedulerOperations {
 					.description(schedule.description).target(target).build();
 			return schedule.toSchedule(this.schedulerClient.createSchedule(request).scheduleArn(), target);
 		});
+	}
+
+	@Override
+	public Schedule reschedule(Consumer<ScheduleOptions> options) {
+		ScheduleOptionsImpl schedule = prepare(options);
+		return execute("reschedule", schedule.groupName, schedule.name, () -> {
+			Target target = target(schedule);
+			UpdateScheduleRequest request = UpdateScheduleRequest.builder().name(schedule.name)
+					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
+					.scheduleExpressionTimezone(schedule.expressionTimezone())
+					.actionAfterCompletion(schedule.actionAfterCompletion())
+					.flexibleTimeWindow(FLEXIBLE_TIME_WINDOW_OFF)
+					.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+					.description(schedule.description).target(target).build();
+			return schedule.toSchedule(this.schedulerClient.updateSchedule(request).scheduleArn(), target);
+		});
+	}
+
+	@Override
+	public boolean cancel(String name) {
+		return cancel(this.defaultGroupName, name);
+	}
+
+	@Override
+	public boolean cancel(String groupName, String name) {
+		Assert.hasText(groupName, "groupName must not be empty");
+		Assert.hasText(name, "name must not be empty");
+		return execute("cancel", groupName, name, () -> {
+			try {
+				this.schedulerClient
+						.deleteSchedule(DeleteScheduleRequest.builder().groupName(groupName).name(name).build());
+				return true;
+			}
+			catch (ResourceNotFoundException ex) {
+				return false;
+			}
+		});
+	}
+
+	@Override
+	public Optional<Schedule> find(String name) {
+		return find(this.defaultGroupName, name);
+	}
+
+	@Override
+	public Optional<Schedule> find(String groupName, String name) {
+		Assert.hasText(groupName, "groupName must not be empty");
+		Assert.hasText(name, "name must not be empty");
+		return execute("find", groupName, name, () -> {
+			try {
+				return Optional.of(toSchedule(this.schedulerClient
+						.getSchedule(GetScheduleRequest.builder().groupName(groupName).name(name).build())));
+			}
+			catch (ResourceNotFoundException ex) {
+				return Optional.empty();
+			}
+		});
+	}
+
+	private static Schedule toSchedule(GetScheduleResponse response) {
+		String timezone = response.scheduleExpressionTimezone();
+		ScheduleState state = response.state() == software.amazon.awssdk.services.scheduler.model.ScheduleState.DISABLED
+				? ScheduleState.DISABLED
+				: ScheduleState.ENABLED;
+		return new Schedule(response.name(), response.groupName(), response.arn(), response.scheduleExpression(),
+				timezone != null ? ZoneId.of(timezone) : null, response.target().arn(), response.target().input(),
+				state);
 	}
 
 	private ScheduleOptionsImpl prepare(Consumer<ScheduleOptions> options) {

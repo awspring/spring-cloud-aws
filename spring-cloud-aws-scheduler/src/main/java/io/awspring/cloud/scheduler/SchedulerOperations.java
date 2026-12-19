@@ -15,6 +15,7 @@
  */
 package io.awspring.cloud.scheduler;
 
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
@@ -34,5 +35,43 @@ public interface SchedulerOperations {
 	 *     already exists in the group
 	 */
 	Schedule schedule(Consumer<ScheduleOptions> options);
+
+	/**
+	 * Replaces the whole definition of an existing schedule. Options that are not set fall back to their defaults, as
+	 * for {@link #schedule(Consumer)}.
+	 * @param options sets the schedule's name, expression, target and payload, see {@link ScheduleOptions}
+	 * @return the replaced schedule
+	 * @throws IllegalArgumentException if the options are incomplete or contradict each other
+	 * @throws SchedulerOperationException if AWS rejects the call, for example because the schedule does not exist
+	 */
+	Schedule reschedule(Consumer<ScheduleOptions> options);
+
+	/**
+	 * Deletes a schedule from the default group.
+	 * @return {@code false} if the schedule does not exist, which includes a one-time schedule that has already fired
+	 * @throws SchedulerOperationException if AWS rejects the call
+	 */
+	boolean cancel(String name);
+
+	/**
+	 * Deletes a schedule from the given group.
+	 * @return {@code false} if the schedule does not exist, which includes a one-time schedule that has already fired
+	 * @throws SchedulerOperationException if AWS rejects the call
+	 */
+	boolean cancel(String groupName, String name);
+
+	/**
+	 * Looks up a schedule in the default group.
+	 * @return the schedule, or empty if it does not exist
+	 * @throws SchedulerOperationException if AWS rejects the call
+	 */
+	Optional<Schedule> find(String name);
+
+	/**
+	 * Looks up a schedule in the given group.
+	 * @return the schedule, or empty if it does not exist
+	 * @throws SchedulerOperationException if AWS rejects the call
+	 */
+	Optional<Schedule> find(String groupName, String name);
 
 }
