@@ -103,6 +103,19 @@ class SchedulerTemplateIntegrationTests {
 	}
 
 	@Test
+	void propagatedOneTimeScheduleDeliversItsBodyThroughTheUniversalTarget() {
+		String queueUrl = createQueue("propagated", Map.of());
+
+		Schedule schedule = template.schedule(s -> s.name("propagated-once").at(Instant.now().plusSeconds(10))
+				.sqsTarget("propagated").propagateTraceContext().payload("hello"));
+
+		assertThat(schedule.targetArn()).isEqualTo("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
+		// The template here has no tracer, so no attributes are sent, and Floci would drop them anyway.
+		// SchedulerTemplateTracingTests covers the attributes.
+		assertThat(awaitMessage(queueUrl).body()).isEqualTo("hello");
+	}
+
+	@Test
 	void recurringScheduleCanBeFoundReplacedAndCancelled() {
 		String queueArn = queueArn(createQueue("nightly", Map.of()));
 

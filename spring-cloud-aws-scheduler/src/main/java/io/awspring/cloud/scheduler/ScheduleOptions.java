@@ -92,4 +92,13 @@ public interface ScheduleOptions {
 	 */
 	ScheduleOptions payload(Object payload);
 
+	/**
+	 * Propagates the current trace context to the SQS message as message attributes, so an observed
+	 * {@code @SqsListener} continues the trace. The schedule then uses EventBridge Scheduler's universal
+	 * {@code sqs:sendMessage} target instead of the SQS templated target. Only valid with {@link #at(Instant)} and
+	 * {@link #sqsTarget(String)}, and requires a {@link SqsQueueResolver} on the template. The trace context is
+	 * captured when the schedule is created, so the delivery span becomes a child of that trace.
+	 */
+	ScheduleOptions propagateTraceContext();
+
 }
