@@ -28,7 +28,10 @@ import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.scheduler.QueueArnResolver;
 import io.awspring.cloud.scheduler.SchedulerOperations;
 import io.awspring.cloud.scheduler.SchedulerTemplate;
+import io.awspring.cloud.scheduler.SchedulerTemplateObservation;
+import io.awspring.cloud.scheduler.SchedulerTemplateObservation.DefaultConvention;
 import io.awspring.cloud.scheduler.SqsQueueArnResolver;
+import io.micrometer.common.KeyValues;
 import io.micrometer.observation.tck.TestObservationRegistry;
 import io.micrometer.observation.tck.TestObservationRegistryAssert;
 import java.net.URI;
@@ -151,12 +154,49 @@ class SchedulerAutoConfigurationTests {
 
 		this.contextRunner.withBean(SchedulerClient.class, () -> client)
 				.withBean(TestObservationRegistry.class, () -> registry)
-				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN).run(context -> {
+				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN,
+						"spring.cloud.aws.scheduler.observation-enabled=true")
+				.run(context -> {
 					context.getBean(SchedulerOperations.class)
 							.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}"));
 
 					TestObservationRegistryAssert.then(registry).hasSingleObservationThat()
 							.hasNameEqualTo("spring.aws.scheduler.template");
+				});
+	}
+
+	@Test
+	void templateIsNotObservedByDefault() {
+		SchedulerClient client = stubbedSchedulerClient();
+		TestObservationRegistry registry = TestObservationRegistry.create();
+
+		this.contextRunner.withBean(SchedulerClient.class, () -> client)
+				.withBean(TestObservationRegistry.class, () -> registry)
+				.withPropertyValues("spring.cloud.aws.scheduler.role-arn=" + ROLE_ARN).run(context -> {
+					context.getBean(SchedulerOperations.class)
+							.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}"));
+
+					TestObservationRegistryAssert.then(registry).doesNotHaveAnyObservation();
+				});
+	}
+
+	@Test
+	void templateUsesTheConventionBean() {
+		SchedulerClient client = mock(SchedulerClient.class);
+		TestObservationRegistry registry = TestObservationRegistry.create();
+
+		this.contextRunner.withBean(SchedulerClient.class, () -> client)
+				.withBean(TestObservationRegistry.class, () -> registry)
+				.withBean(SchedulerTemplateObservation.Convention.class, () -> new DefaultConvention() {
+					@Override
+					protected KeyValues getCustomLowCardinalityKeyValues(SchedulerTemplateObservation.Context context) {
+						return KeyValues.of("tenant", "acme");
+					}
+				}).withPropertyValues("spring.cloud.aws.scheduler.observation-enabled=true").run(context -> {
+					context.getBean(SchedulerOperations.class).cancel("reminder");
+
+					TestObservationRegistryAssert.then(registry).hasSingleObservationThat()
+							.hasLowCardinalityKeyValue("tenant", "acme");
 				});
 	}
 
