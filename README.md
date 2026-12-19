@@ -75,6 +75,7 @@ This project has dependency and transitive dependencies on Spring Projects. The 
 | Spring cloud Stream Binder for Kinesis | ❌                    | ❌                                                                                                                                           | ✅                      | ✅                      | ✅                      |
 | Kinesis (`KinesisTemplate`, `@KclListener`) | ❌                    | ❌                                                                                                                                           | ❌                      | ❌                      | ✅                      |
 | Verified Permissions (experimental)    | ❌                    | ❌                                                                                                                                           | ❌                      | ❌                      | ✅                      |
+| EventBridge Scheduler (`SchedulerTemplate`) | ❌                    | ❌                                                                                                                                           | ❌                      | ❌                      | ✅                      |
 
 Note, that Spring provides support for other AWS services in following projects:
 

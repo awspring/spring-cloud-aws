@@ -4,7 +4,7 @@
 https://docs.aws.amazon.com/scheduler/latest/UserGuide/what-is-scheduler.html[Amazon EventBridge Scheduler] invokes a target, such as an SQS queue, once at a given time or repeatedly on a cron or rate expression.
 Spring Cloud AWS provides `SchedulerTemplate` to create, replace, cancel and find schedules.
 
-Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>.
+Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
 
 [source,xml]
 ----
@@ -105,8 +105,10 @@ schedulerOperations.schedule(reminder);
 schedulerOperations.reschedule(reminder.andThen(s -> s.at(Instant.parse("2027-01-06T09:00:00Z"))));
 ----
 
-`cancel` deletes a schedule and returns `false` if it does not exist, which includes a one-time schedule that has already fired.
-`find` returns the schedule, or an empty `Optional` if it does not exist.
+`reschedule` of a schedule that does not exist throws a `SchedulerOperationException`.
+
+`cancel` deletes a schedule and returns `false` if the schedule or its group does not exist, which includes a one-time schedule that has already fired.
+`find` returns the schedule, or an empty `Optional` if the schedule or its group does not exist.
 Both take a group name, or use the default group:
 
 [source,java]
@@ -115,10 +117,26 @@ Optional<Schedule> schedule = schedulerOperations.find("orders", "nightly-cleanu
 boolean cancelled = schedulerOperations.cancel("order-42-reminder");
 ----
 
+A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state and description.
+
 Invalid options throw an `IllegalArgumentException` before AWS is called.
+An SQS queue name or URL without a `QueueArnResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, throws an `IllegalStateException`.
 Failed AWS calls throw a `SchedulerOperationException` with the AWS SDK exception as its cause.
 
 For anything `SchedulerTemplate` does not cover, such as listing schedules or managing schedule groups, use the auto-configured `SchedulerClient`.
+
+=== Using `SchedulerTemplate` without Spring Boot
+
+[source,java]
+----
+SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
+    .schedulerClient(SchedulerClient.create())
+    .queueArnResolver(new SqsQueueArnResolver(SqsAsyncClient.create()))
+    .defaultRoleArn("arn:aws:iam::123456789012:role/scheduler")
+    .build();
+----
+
+`queueArnResolver` is only needed to target queues by name or URL.
 
 === Observability
 
@@ -189,7 +207,8 @@ The application needs the following permissions:
 | To cancel schedules | `scheduler:DeleteSchedule`
 | To find schedules | `scheduler:GetSchedule`
 | To pass the target role to EventBridge Scheduler | `iam:PassRole` on the role
-| To target a queue by name or URL | `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`
+| To target a queue by name | `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`
+| To target a queue by URL | `sqs:GetQueueAttributes`
 |===
 
 Sample IAM policy for the application:
@@ -218,12 +237,22 @@ Sample IAM policy for the application:
                     "iam:PassedToService": "scheduler.amazonaws.com"
                 }
             }
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "sqs:GetQueueUrl",
+                "sqs:GetQueueAttributes"
+            ],
+            "Resource": "arn:aws:sqs:eu-west-1:123456789012:*"
         }
     ]
 }
 ----
 
-The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com` and be allowed to invoke the target, for example with `sqs:SendMessage` on the queue:
+The SQS statement is only needed for queues targeted by name or URL.
+
+The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
 
 [source,json,indent=0]
 ----
@@ -240,3 +269,22 @@ The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com` and 
     ]
 }
 ----
+
+and be allowed to invoke the target, for example to send to an SQS queue:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": "sqs:SendMessage",
+            "Resource": "arn:aws:sqs:eu-west-1:123456789012:reminders"
+        }
+    ]
+}
+----
+
+For a queue encrypted with a customer managed KMS key, the role also needs `kms:GenerateDataKey` and `kms:Decrypt` on that key.
+Without these permissions, creating the schedule succeeds but every invocation fails.
