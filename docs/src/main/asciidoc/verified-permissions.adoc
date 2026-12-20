@@ -2,12 +2,84 @@
 == Verified Permissions integration
 
 https://aws.amazon.com/verified-permissions/[Amazon Verified Permissions] evaluates Cedar policies stored in a policy store and answers whether a principal may perform an action on a resource.
-Spring Cloud AWS connects it to Spring Security, so authorization decisions can be made with annotations on Spring MVC and non-web applications.
+Spring Cloud AWS connects it to Spring Security: you annotate a method, and each call asks Verified Permissions whether the current user may run it.
 
 [IMPORTANT]
 ====
 The Verified Permissions integration is experimental. Its APIs, configuration, and behavior may change before the integration is declared stable.
 ====
+
+The integration sends what you give it and nothing more. It does not load data, follow relationships, or cache decisions.
+Which facts a decision needs, and how they are fetched, is business logic of your application. <<verified-permissions-your-data>> shows where that code goes.
+
+This guide builds a small photo application: users view and delete photos, an owner can always see their own photos, and administrators can do everything.
+
+=== Prerequisites
+
+- An AWS account and credentials with the <<verified-permissions-iam, IAM permissions>> below.
+- A Spring Boot application with Spring Security and an authenticated user.
+- The AWS CLI, or access to the Verified Permissions console, to create the policy store.
+
+=== Step 1: Create a policy store
+
+[source,shell]
+----
+aws verifiedpermissions create-policy-store --validation-settings "mode=STRICT"
+----
+
+Save the `policyStoreId` from the response. `STRICT` validation checks every policy against the schema from the next step.
+
+=== Step 2: Add a schema
+
+The schema declares the entity types and actions of the application:
+
+[source,json]
+----
+{
+  "PhotoFlash": {
+    "entityTypes": {
+      "Role": {},
+      "User": { "memberOfTypes": ["Role"] },
+      "Photo": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "owner": { "type": "Entity", "name": "User" },
+            "isPrivate": { "type": "Boolean" }
+          }
+        }
+      }
+    },
+    "actions": {
+      "ViewPhoto": { "appliesTo": { "principalTypes": ["User"], "resourceTypes": ["Photo"] } },
+      "DeletePhoto": { "appliesTo": { "principalTypes": ["User"], "resourceTypes": ["Photo"] } }
+    }
+  }
+}
+----
+
+Add it in the Verified Permissions console under *Schema*, or with `aws verifiedpermissions put-schema`, which takes the schema as a JSON string in its `cedarJson` field.
+`PhotoFlash` is the namespace. By default the integration sends the signed-in user as `User` and each `ROLE_` authority as a `Role` parent, which is why the schema declares those two types.
+
+=== Step 3: Add policies
+
+Without policies, Verified Permissions denies every request. Add these three static policies in the console under *Policies*, or with `aws verifiedpermissions create-policy`:
+
+[source,cedar]
+----
+// Anyone may view a public photo, and owners may view their own.
+permit (principal, action == PhotoFlash::Action::"ViewPhoto", resource)
+when { !resource.isPrivate || resource.owner == principal };
+
+// Owners may delete their photos.
+permit (principal, action == PhotoFlash::Action::"DeletePhoto", resource)
+when { resource.owner == principal };
+
+// Administrators may do everything.
+permit (principal in PhotoFlash::Role::"ADMIN", action, resource);
+----
+
+=== Step 4: Add the dependency and configuration
 
 Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
 
@@ -19,331 +91,19 @@ Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
 </dependency>
 ----
 
-Set the policy store and the namespace:
-
 [source,properties]
 ----
-spring.cloud.aws.verified-permissions.policy-store-id=policy-store-alias/photos
+spring.cloud.aws.verified-permissions.policy-store-id=<policyStoreId>
 spring.cloud.aws.verified-permissions.namespace=PhotoFlash
 ----
 
-`policy-store-id` accepts a policy store id or an alias written as `policy-store-alias/<name>`.
-Types and actions without a namespace get the configured one, so `Photo` is sent as `PhotoFlash::Photo` and action `ViewPhoto` as `PhotoFlash::Action::"ViewPhoto"`.
+`policy-store-id` also accepts an alias written as `policy-store-alias/<name>`.
+Types and actions without a namespace get the configured one, so `Photo` is sent as `PhotoFlash::Photo` and `ViewPhoto` as `PhotoFlash::Action::"ViewPhoto"`.
+The starter does not declare or change a security filter chain, and does not need `@EnableMethodSecurity`.
 
-With Spring Security on the classpath, the default authorizer fails at startup without a policy store id, unless the application declares its own `VerifiedPermissionsAuthorizer` bean.
-The low-level `VerifiedPermissionsOperations` API takes a `PolicyStoreTarget` with every call and does not need the property.
-One authorizer targets one policy store. To use several policy stores, declare several authorizers, as shown in <<verified-permissions-customization>>, or call `VerifiedPermissionsOperations` directly.
+=== Step 5: Map the domain object
 
-The starter includes Spring AOP for the AVP advisors and does not declare or modify a security filter chain.
-The auto-configuration registers the advisors that apply the AVP annotations, so the annotations work wherever Spring AOP auto-proxying is active, which Spring Boot enables by default.
-WARNING: The advisors need an auto-proxy creator. With `spring.aop.auto=false` and nothing else that registers one, such as `@EnableMethodSecurity`, the AVP annotations are not applied and annotated methods run unchecked, without an error.
-`@EnableMethodSecurity` is needed only for Spring Security's own annotations, such as `@PreAuthorize` with the `avp` bean.
-Set `spring.cloud.aws.verified-permissions.method-security.enabled=false` to turn the advisors off.
-
-WebFlux is not supported. A reactive web application fails at startup instead of running annotated methods unchecked, unless `method-security.enabled=false`.
-`@AvpPostAuthorize` and `@AvpPostFilter` support blocking return values only. They reject reactive publishers and asynchronous return values such as `CompletionStage`, because they would otherwise authorize the wrapper instead of its eventual value.
-`@AvpPostFilter` rejects such a return type before the method runs. `@AvpPostAuthorize` rejects a method declared to return such a type before it runs, too; a method declared to return `Object` that returns such a value can only be rejected after it returned, so it has already run when the call fails.
-
-[[verified-permissions-scope]]
-=== What the integration does
-
-The integration turns each authorization question into one Verified Permissions request, or one item of a batch request, and sends what it is given: the principal for the current authentication, the action, the resource, the context, and the entities of a query.
-It does not load entities, follow references between entities, merge entity definitions, cache decisions, or add global context.
-
-These tasks stay with the application:
-
-- If policies need related entities, or attributes of a resource that is passed as an identifier, the application loads them and passes them in, typically from a `query` bean method. See <<verified-permissions-queries>> and <<verified-permissions-hierarchies>>.
-- If the application needs to cache decisions, it does so in its own layer.
-
-=== Securing methods
-
-[source,java]
-----
-@Service
-class PhotoService {
-
-    @AvpPreAuthorize(action = "ViewPhoto", resourceType = "Photo", resourceId = "#id")
-    Photo view(String id) { ... }
-
-    @AvpPreAuthorize(action = "DeletePhoto", resourceType = "Photo", resourceId = "#id")
-    void delete(String id) { ... }
-
-    @AvpPreAuthorize(action = "UploadPhoto", resourceType = "Album", resourceId = "#albumId",
-            context = "{'size': #file.size}")
-    void upload(String albumId, MultipartFile file) { ... }
-
-    @AvpPostAuthorize(action = "ViewPhoto")
-    Photo find(String id) { ... }
-
-    @AvpPostFilter(action = "ViewPhoto")
-    List<Photo> album(String albumId) { ... }
-}
-----
-
-- `@AvpPreAuthorize` and `@AvpPostAuthorize` have the attributes `query`, `action`, `resource`, `resourceType`, `resourceId` and `context`. `@AvpPostFilter` has `query`, `action` and `context`.
-- `query`, `resource`, `resourceId` and `context` are SpEL expressions evaluated like `@PreAuthorize`. A `context` expression must evaluate to a `Map` with `String` keys; `null` means no additional context.
-- The expressions use the application's `MethodSecurityExpressionHandler` bean. Without one, they use a `DefaultMethodSecurityExpressionHandler` configured like the one `@EnableMethodSecurity` creates, with the application's `RoleHierarchy`, `PermissionEvaluator` and `GrantedAuthorityDefaults` beans, so `hasRole` and `hasPermission` behave as in `@PreAuthorize`.
-- `resourceType` and `resourceId` pass the resource as an `EntityRef`. <<verified-permissions-resources>> describes what each kind of resource sends.
-- `query` builds the action, resource, context and additional entities in one expression instead. See <<verified-permissions-queries>>.
-- The AVP annotations can be used as meta-annotations to define domain-specific rules such as `@CanViewPhoto` with a fixed action and resource expression.
-- Annotations are found with Spring Security's annotation scanner, exactly as it finds `@PreAuthorize`: on the method, on methods it overrides, then on the class that declares the method and that class's superclasses and interfaces. A class-level annotation on a Spring Data repository interface applies to its inherited methods. As with `@PreAuthorize`, a class-level annotation does not cover a method the class inherits from an unannotated superclass: annotate the superclass or the method, or override it in the annotated class. A method or class with two annotations of the same AVP type, directly or through meta-annotations, fails with `AnnotationConfigurationException` instead of enforcing only one of them.
-- When `action` is left out on `@AvpPreAuthorize` or `@AvpPostAuthorize`, the method name is used with its first letter in upper case (`deletePhoto` becomes `DeletePhoto`). `@AvpPostFilter` requires an `action` or a `query`, because it asks one authorization question per returned element.
-- `@AvpPostAuthorize` uses `returnObject` as the resource by default. It denies a `null` resource unless `method-security.deny-null-post-resource` is `false`. An `Optional` resource or resource id is unwrapped first, so an empty `Optional` counts as a `null` resource. With `resourceType` and `resourceId`, use the null-safe `returnObject?.id`, because `returnObject.id` fails on a `null` return value. `@AvpPreAuthorize` always denies a call whose resource expression evaluates to `null`.
-- Pre-authorization runs after Spring Security's own pre-check. Post-authorization and post-filter ordering lets Spring Security's built-in post advice complete before the AVP advice during interceptor unwinding.
-
-A denial throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response.
-Its `getAuthorizationResult()` is an `AvpAuthorizationResult`, which carries the action, the resource, the ids of the policies that determined the decision, and any evaluation errors.
-The resource is `null` when the call was denied before a resource was known, for example because the resource expression evaluated to `null`.
-`isUnauthenticated()` returns `true` when the caller was denied because it was not authenticated.
-`AvpAuthorizationResult` is serializable.
-
-As with Spring Security's own annotations, `@AvpPreAuthorize` and `@AvpPostAuthorize` publish authorization events only when the application declares an `AuthorizationEventPublisher` bean, and record observations when an `ObservationRegistry` bean exists.
-
-A method annotated with Spring Security's `@HandleAuthorizationDenied` handles an AVP denial as it does for `@PreAuthorize` and `@PostAuthorize`: the handler's return value is returned instead of throwing `AuthorizationDeniedException`, and its `getAuthorizationResult()` argument is the `AvpAuthorizationResult`.
-The handler class must be a bean; it is looked up when the first denial is handled. `@AvpPostFilter` does not use `@HandleAuthorizationDenied`, as Spring Security's `@PostFilter` does not.
-
-All calls through the Spring Security `avp` bean and the AVP annotations require an authenticated, non-anonymous `Authentication`. An `AuthenticationTrustResolver` bean, if the application declares one, decides what counts as authenticated.
-Unauthenticated callers are denied without calling Verified Permissions.
-The principal always comes from that authentication, and a query cannot override it.
-The low-level `VerifiedPermissionsOperations` API is the exception: it is intended for trusted backend and non-web callers, which supply the principal themselves and are responsible for establishing it.
-When a call to Verified Permissions fails, for example through throttling, networking or IAM, or its response cannot be read, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
-
-[[verified-permissions-post-filter]]
-==== Filtering return values
-
-`@AvpPostFilter` authorizes each element of the return value and keeps the allowed elements.
-
-- The declared return type must be `Collection`, `List`, `Set`, `SortedSet`, `NavigableSet`, `Map`, `SortedMap`, `NavigableMap`, `Optional`, `Stream` or an array. Any other return type, including a concrete class such as `ArrayList` or a type variable, is rejected before the method runs. A `Set` or `Map` is returned as a new set or map of the same kind; any other collection is returned as a new list that keeps order and duplicates. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`.
-- All elements of a collection, array or map are sent in one `authorizeAll` call, one item per element in element order. `VerifiedPermissionsTemplate` splits it into `BatchIsAuthorized` requests of up to `spring.cloud.aws.verified-permissions.max-batch-size` items, 30 by default, or `BatchIsAuthorizedWithToken` in the token modes. A result with exactly one element is sent as `IsAuthorized` (or `IsAuthorizedWithToken`).
-- A returned `Stream` is filtered lazily: up to 30 elements are pulled from the source and authorized in one call before the next ones are pulled, so the source is read only as far as the caller consumes the result, rounded up to the end of the current chunk. The call is split into batch requests of `max-batch-size` items like any other batch call. A chunk with one element is sent as a single request. Closing the result closes the source.
-- Each element is asked about separately, even when two elements are equal; nothing is deduplicated or cached.
-- A `null` element is removed without a check, and so is a `Map` entry with a `null` value when `action` is used.
-- An element whose resource has the identifier of the caller, a related entity, or one of their groups is removed, so that, for example, a list of users can contain the caller. `filterAllowed` and `allowedActions` behave the same way. A single `authorize` call with such a resource fails with `IllegalArgumentException` instead.
-- With a class-level `@AvpPostFilter`, methods that return `void`, a primitive or its wrapper, such as a repository's `long count()`, are not filtered. Other unsupported return types, such as `Iterable`, are still rejected.
-- The entities of all items in one `BatchIsAuthorized` request are sent together, so entities with the same identifier must be identical. See <<verified-permissions-entity-rules>>.
-- The `context` and `query` expressions are evaluated once per element, with the element available as `filterObject`.
-- Like Spring Security's `@PostFilter`, post-filter publishes no authorization events or observations. A missing authentication fails before the method runs. An unauthenticated principal is denied with `AuthorizationDeniedException`, as with the other AVP annotations.
-
-[[verified-permissions-queries]]
-=== Advanced authorization queries
-
-Use the `query` attribute when the convenience attributes are not enough, for example when policies need related entities, or attributes of a resource that the method only knows by id.
-It is a SpEL expression that must evaluate to an `io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery`.
-The query supplies the action, the resource, the context, additional entities and the action type.
-An `AuthorizationRequest` cannot be used as a query, because it carries an explicit principal.
-
-A query usually comes from a bean method that loads what the policies need.
-This one loads a photo and its album from repositories:
-
-[source,java]
-----
-@Service
-class PhotoAuthorization {
-
-    private final PhotoRepository photos;
-
-    private final AlbumRepository albums;
-
-    PhotoAuthorization(PhotoRepository photos, AlbumRepository albums) {
-        this.photos = photos;
-        this.albums = albums;
-    }
-
-    AuthorizationQuery view(String id) {
-        var photoRow = photos.findById(id).orElseThrow();
-        var albumRow = albums.findById(photoRow.albumId()).orElseThrow();
-        Entity photo = new Entity(EntityRef.of("Photo", photoRow.id()),
-                Map.of("owner", EntityRef.of("User", photoRow.ownerId())),
-                Set.of(EntityRef.of("Album", albumRow.id())));
-        Entity album = new Entity(EntityRef.of("Album", albumRow.id()), Map.of(),
-                Set.of(EntityRef.of("Account", albumRow.accountId())));
-        return new AuthorizationQuery("ViewPhoto", photo.ref(), Map.of(), List.of(photo, album));
-    }
-
-    AuthorizationQuery viewInAlbum(Photo photo) {
-        var albumRow = albums.findById(photo.albumId()).orElseThrow();
-        Entity album = new Entity(EntityRef.of("Album", albumRow.id()), Map.of(),
-                Set.of(EntityRef.of("Account", albumRow.accountId())));
-        return new AuthorizationQuery("ViewPhoto", photo, Map.of(), List.of(album));
-    }
-}
-----
-
-[source,java]
-----
-@AvpPreAuthorize(query = "@photoAuthorization.view(#id)")
-Photo view(String id) { ... }
-
-@AvpPostFilter(query = "@photoAuthorization.viewInAlbum(filterObject)")
-List<Photo> album(String albumId) { ... }
-----
-
-A policy can then use `resource.owner == principal`, `resource in Album::"a1"` or `resource in Account::"acme"`, because the request contains the photo, its album, and the album's parent.
-In `viewInAlbum`, `photo` is the `Photo` record from <<verified-permissions-resources>>, which is sent with its attributes and parent.
-All photos of one album return the same album definition, so the album is sent once for each batch.
-
-`AuthorizationQuery` has these constructors:
-
-- `new AuthorizationQuery(action, resource, context, entities, actionType)`;
-- `new AuthorizationQuery(action, resource, context, entities)`;
-- `new AuthorizationQuery(action, resource, context)`;
-- `AuthorizationQuery.of(action, resource)`.
-
-The action type defaults to the configured namespace's `Action` type. It must be `Action` or `<namespace>::Action`; Verified Permissions validates it and the framework does not check it locally.
-
-`query` cannot be combined with `action`, `resource`, `resourceType`, `resourceId` or `context`.
-
-In a post-filter query, the element is available as `filterObject` (and `#filterObject`). The query may return a different resource for each element or a common resource for all elements. For a `Map`, the element is a `Map.Entry`, so a query can use `filterObject.key` or `filterObject.value`.
-
-[[verified-permissions-hierarchies]]
-==== Related entities and hierarchies
-
-The integration does not follow references between entities. When policies use a hierarchy, for example `resource in Org::"acme"` for a photo in an album, in an account, in an organization, the application collects the entities itself and passes them in. It can do this in whatever way suits its data, such as one recursive SQL query.
-
-Entities on the resource side belong in the `query`:
-
-[source,java]
-----
-@Service
-class PhotoAuthorization {
-
-    AuthorizationQuery view(String id) {
-        Entity photo = photos.entity(id);
-        List<Entity> graph = new ArrayList<>(List.of(photo));
-        graph.addAll(hierarchy.ancestorsOf(photo.ref()));
-        return new AuthorizationQuery("ViewPhoto", photo.ref(), Map.of(), graph);
-    }
-}
-----
-
-Here `photos.entity(id)` and `hierarchy.ancestorsOf(...)` stand for application code that returns the photo and the entities above it, such as its album, account and organization.
-
-Entities on the principal side, such as the groups the caller belongs to and the groups above them, belong in a `PrincipalResolver`, which returns them as related entities. A `PrincipalResolver` bean replaces the default one, so this one delegates to a `DefaultPrincipalResolver` and adds the group hierarchy:
-
-[source,java]
-----
-@Bean
-PrincipalResolver principals(GroupRepository groups) {
-    DefaultPrincipalResolver defaults = new DefaultPrincipalResolver();
-    return (authentication, tokenMode) -> {
-        PrincipalSource source = defaults.resolve(authentication, tokenMode);
-        if (source instanceof PrincipalSource.EntityPrincipal principal) {
-            return new PrincipalSource.EntityPrincipal(principal.principal(),
-                    groups.hierarchyOf(principal.principal().parents()));
-        }
-        return source;
-    };
-}
-----
-
-`DefaultPrincipalResolver()` uses the default `User` and `Role` types and the `ROLE_` prefix. If you changed them with properties, pass the same values to its three-argument constructor. A resolver you create yourself does not pick up the `RoleHierarchy` bean; pass it with `setRoleHierarchy(...)`.
-
-The two sides can meet. For example, a photo can be shared with `Group::"staff"`, and the caller can be a member of `staff`. The query must then leave the definition of `staff` out; see <<verified-permissions-entity-rules>>. If policies need the attributes or parents of `staff`, the `PrincipalResolver` returns it as a related entity. A reference to `staff`, such as the photo's parent, is fine. Verified Permissions evaluates all entities of a request as one graph, so policies see the definition from the principal side.
-
-=== Using `@PreAuthorize`
-
-The `avp` bean can be used from any Spring Security expression:
-
-[source,java]
-----
-@PreAuthorize("hasRole('ADMIN') or @avp.isAuthorized('DeletePhoto', 'Photo', #id)")
-void delete(String id) { ... }
-
-@PostAuthorize("@avp.authorize('ViewPhoto', returnObject)")
-Photo find(String id) { ... }
-----
-
-`authorize(...)` returns an `AvpAuthorizationResult`, so the Verified Permissions diagnostics reach denial handlers and events. `isAuthorized(...)` returns a `boolean`.
-
-=== Using URL rules
-
-The module does not add its own URL rule type. `AuthorizationManager` has one method, so a rule in `authorizeHttpRequests` can call the `avp` bean from a lambda:
-
-[source,java]
-----
-@Bean
-SecurityFilterChain security(HttpSecurity http, VerifiedPermissionsAuthorizer avp) throws Exception {
-    return http
-        .authorizeHttpRequests(requests -> requests
-            .requestMatchers(HttpMethod.GET, "/photos/{id}")
-            .access((authentication, request) -> avp.authorize(authentication.get(), "ViewPhoto",
-                    new EntityRef("Photo", request.getVariables().get("id")), Map.of()))
-            .anyRequest().authenticated())
-        .build();
-}
-----
-
-The path variable comes from the matcher pattern, so `+/photos/{id}+` must contain `+{id}+`. It is passed as an `EntityRef`, so it is sent as an identifier only. As with method security, an unauthenticated caller is denied without calling Verified Permissions, and a denied authenticated caller gets a 403 response.
-
-=== Checking from code
-
-Inject `VerifiedPermissionsAuthorizer`:
-
-[source,java]
-----
-@GetMapping("/photos/{id}/actions")
-Set<String> actions(@PathVariable String id) {
-    return avp.allowedActions(photos.find(id), "ViewPhoto", "EditPhoto", "DeletePhoto");
-}
-----
-
-- `authorize(action, resource)` and `authorize(action, resourceType, resourceId)` authorize the current authentication and return an `AvpAuthorizationResult`.
-- `authorize(authentication, action, resource, context)` and `authorize(authentication, query)` authorize the given authentication.
-- `isAuthorized(...)` returns a `boolean` instead of a result.
-- `authorizeAll(authentication, queries)` returns one result per query, in query order. One query is sent as a single request; several queries are sent in one batch call with one item per query. Equal queries are not merged.
-- `allowedActions(resource, actions...)` asks for several actions on one resource in one batch call, for example to decide which buttons to show. The allowed actions keep their input order.
-- `filterAllowed(resources, action)` returns the resources the user may act on, in input order, using one batch call.
-
-The methods without an `Authentication` argument read it from the `SecurityContextHolderStrategy`; the auto-configured authorizer uses the strategy bean when the application declares one.
-A batch call is split into `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` requests of up to `spring.cloud.aws.verified-permissions.max-batch-size` questions each, 30 by default.
-If Verified Permissions changes its batch limit, set this property to the new limit.
-The authorizer does not cache decisions, so every call asks Verified Permissions again.
-
-Use the Spring Security `avp` bean and the AVP annotations for authenticated web and application calls.
-For trusted backend or non-web code, inject `VerifiedPermissionsOperations` to ask resource and relationship questions directly:
-
-[source,java]
-----
-AuthorizationRequest request = AuthorizationRequest.of(
-        PrincipalSource.entity(EntityRef.of("User", "alice")),
-        "ViewPhoto",
-        EntityRef.of("Photo", "42"));
-AuthorizationOutcome outcome = operations.authorize(
-        new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
-----
-
-For a relationship check, include the resource attributes or parents that a policy evaluates.
-`AuthorizationRequest.builder(...)` and the batch request builders make the optional context, entities, and action type explicit:
-
-[source,java]
-----
-Entity photo = new Entity(EntityRef.of("Photo", "42"),
-        Map.of("owner", EntityRef.of("User", "alice")),
-        Set.of(EntityRef.of("Album", "a1")));
-AuthorizationRequest request = AuthorizationRequest
-        .builder(PrincipalSource.entity(EntityRef.of("User", "alice")),
-                "ViewPhoto", photo.ref())
-        .entities(photo)
-        .build();
-AuthorizationOutcome outcome = operations.authorize(
-        new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
-----
-
-A policy can then evaluate `resource.owner == principal` or `resource in Album::"a1"`.
-The standalone operations API does not authenticate the principal. Use it only with a trusted server-side identity, never with a principal taken directly from caller-controlled input.
-
-[[verified-permissions-resources]]
-=== Resources and entities
-
-A resource can be:
-
-- an `EntityRef`, such as `EntityRef.of("Photo", id)`, which is what `resourceType` and `resourceId` create;
-- an `Entity` with an identifier, attributes and parents;
-- an object annotated with `@AvpEntity`;
-- any object that an `EntityResolver` bean maps to an `Entity`.
-
-The auto-configured authorizer tries the `EntityResolver` beans in order, including the `AnnotatedEntityResolver` bean that maps `@AvpEntity` classes, and uses the first non-`null` result.
-Use `@Order` on a resolver bean to try it before the others. A resource that no resolver maps fails with `IllegalArgumentException`. A caller that is not authenticated is denied before resources are mapped, so resolvers do not run for it.
+Annotate the class that policies are written about:
 
 [source,java]
 ----
@@ -351,116 +111,175 @@ Use `@Order` on a resolver bean to try it before the others. A resource that no 
 public record Photo(@AvpEntityId String id,
         @AvpAttribute(entityType = "User") String owner,
         @AvpAttribute boolean isPrivate,
-        @AvpParent("Album") String albumId) {
+        String albumId) {
 }
 ----
 
-`@AvpEntityId` marks the entity id.
-The entity is sent with its annotated attributes. Only annotated fields are sent.
-`@AvpAttribute(entityType = ...)` turns an id into an entity reference, so a policy can use `resource.owner == principal`.
-`@AvpParent` lets a policy use `resource in Album::"a1"`.
-Both take one id, or a collection or array of ids; `@AvpAttribute(entityType = ...)` then sends a set of references.
-An id must be a `String`, number, `UUID` or enum (sent by name), an `EntityRef` of the expected type, or an `Optional` of one of them. Any other value fails with `IllegalArgumentException` instead of being sent as its `toString()`.
-An annotated field is read through its accessor when the class has one: a record accessor, `getName()`, or for a boolean field `isName()`, or `isPrivate()` for a field named `isPrivate`. A lazy-loading proxy, such as a JPA entity proxy, then returns its loaded values. Without an accessor, the field itself is read.
+- `@AvpEntityId` marks the entity id.
+- `@AvpAttribute` sends a field as an attribute. With `entityType`, the value is sent as a reference, so a policy can compare `resource.owner == principal`.
 
-An `Entity` or `@AvpEntity` resource is sent exactly as given, together with its attributes and parents, before the entities of the query.
-Never authorize an object bound from a request body: the caller would control its attributes and parents.
-An `EntityRef` resource is sent as an identifier only. If policies need its attributes or related entities, load them in application code and pass them through a `query`, as shown in <<verified-permissions-queries>>.
-Additional entities come only from `AuthorizationQuery.entities()`. Build them from trusted data, never from caller-controlled input.
+Only annotated fields are sent, so `albumId` stays in the application.
 
-Supported attribute types:
-
-- `String`, `boolean` and integral numbers; a `BigInteger` outside Cedar's `long` range fails locally;
-- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Values are written without scientific notation and insignificant trailing zeros are removed. The framework never rounds: values with more than four significant fraction digits and non-finite floating-point values fail locally. Cedar's `-922337203685477.5808` to `922337203685477.5807` range is checked by Verified Permissions, which rejects the request;
-- `InetAddress`, sent as `ipaddr`; the scope id of an IPv6 address, such as `%en0`, is dropped;
-- `Instant`, `OffsetDateTime` and `ZonedDateTime`, converted to UTC and sent as a `datetime` formatted with `spring.cloud.aws.verified-permissions.datetime-pattern`, by default `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` (millisecond precision); a `LocalDateTime` has no offset and is read as UTC, and a `LocalDate` is sent as a date-only `datetime`. Cedar's `datetime` takes four-digit years; values outside 0000-01-01 to 9999-12-31 UTC are sent as they are and rejected by Verified Permissions;
-- `Duration`, sent as `duration` with millisecond precision; finer precision is dropped;
-- collections and arrays, sent as sets;
-- maps, sent as records;
-- `EntityRef`. An `Entity` is not accepted as a value, because only its identifier could be sent: use its `EntityRef` and add the `Entity` to the entities of the request;
-- `ExtensionValue`, for giving an extension value as a string;
-- an AWS SDK `AttributeValue`, sent unchanged as an opaque wire value.
-
-Without auto-configuration, set the datetime format and the batch size with `setDatetimeFormatter` and `setMaxBatchSize` on `VerifiedPermissionsRequestFactory`.
-`null` values are left out. The extension types need a Cedar 4 policy store.
-Context and attribute values are copied deeply when a request or `Entity` is created, so later changes to nested maps, collections or arrays do not change it. Arrays are stored as lists.
-Conversion errors name the attribute path and the Java type, never the value, so sensitive attribute values do not end up in logs.
-When a policy reads an attribute that an entity does not have, the policy fails to evaluate and Cedar ignores it, and this applies to `forbid` policies too. Declare attributes that can be `null` as optional in the schema and test them with `has`, for example `resource has isPrivate && resource.isPrivate`.
-
-The framework validates Java structure, Cedar decimal limits, and its own security boundaries, and rejects a blank policy store id or namespace. It does not prevalidate other Cedar or AWS domain values such as action ids, entity types, namespaces, policy store ids, tokens, request quotas, or record keys. These values are sent as supplied, and invalid values fail with the error returned by Verified Permissions.
-The library does not enforce Verified Permissions quotas such as request size or entity count; requests that exceed them fail with the error returned by the service.
-
-[[verified-permissions-entity-rules]]
-==== Entity identifiers in a request
-
-A request contains each entity identifier once.
-Identical copies of an entity are sent once, and two different definitions with the same identifier fail locally with `IllegalArgumentException` ("is defined more than once").
-Copies are compared by what is sent to Verified Permissions: `Photo` and `PhotoFlash::Photo` are the same identifier, an `EntityRef` attribute equals the matching SDK `AttributeValue`, and sets and parents are compared without regard to order.
-`ExtensionValue` strings are compared as given, so `ExtensionValue.decimal("1.0")` and `ExtensionValue.decimal("1.00")` are different values.
-This also applies across the questions of one `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` request, which holds up to 30 elements of one `@AvpPostFilter` result or questions of `authorizeAll`, `filterAllowed` and `allowedActions`, because their entities are sent together.
-Entities in different requests of up to 30 questions are not compared with each other.
-With the low-level `VerifiedPermissionsOperations` API, the principal entity and its related entities count as entities of the request: another entity with the same identifier must be an identical copy.
-
-In token mode `entity`, an entity in the request must not have the identifier of the authenticated principal, of a related entity the `PrincipalResolver` returned, or of one of their groups (parents).
-An entity of a query must also not have the identifier of an entity their attributes refer to, at any depth (for example `principal.manager`); return such entities from the `PrincipalResolver` as related entities. The resource may be such an entity, so it can be authorized with its attributes.
-This applies to an `Entity`, `@AvpEntity` or `EntityResolver`-mapped resource and to the entities of a query. Such a request fails locally with `IllegalArgumentException`, except that `filterAllowed`, `allowedActions`, `authorizeEach` and `@AvpPostFilter` deny a question whose resource has such an identifier, with a reason, and still answer the others.
-Verified Permissions treats entities with the same identifier as one entity, so such a definition could change the caller for that call.
-For example, a definition of `Role::"USER"` with the parent `Role::"ADMIN"` would put a caller with `ROLE_USER` inside `Role::"ADMIN"` and give the caller administrator rights for that call.
-
-To authorize an action on the caller or on one of the caller's groups, pass it as an `EntityRef`, for example with `resourceType` and `resourceId`, or with a `query` that uses `EntityRef.of(...)`.
-To give policies attributes of the caller, put them on the principal with a custom `PrincipalResolver`; see <<verified-permissions-principals>>.
-For `@AvpPostFilter` over users or groups that can include the caller, use a `query` that passes a reference for each element:
+=== Step 6: Protect methods
 
 [source,java]
 ----
 @Service
-class UserAuthorization {
+class PhotoService {
 
-    AuthorizationQuery view(User user) {
-        return AuthorizationQuery.of("ViewUser", EntityRef.of("User", user.id()));
-    }
+    @AvpPostAuthorize(action = "ViewPhoto")
+    Photo find(String id) { ... }
+
+    @AvpPostFilter(action = "ViewPhoto")
+    List<Photo> album(String albumId) { ... }
+
+    @AvpPreAuthorize(action = "DeletePhoto", resource = "#photo")
+    void delete(Photo photo) { ... }
+}
+----
+
+[cols="1,3"]
+|===
+| Annotation | What it does
+
+| `@AvpPreAuthorize`
+| Asks before the method runs. The resource is the `resource` expression, or `resourceType` and `resourceId`, which send the id only.
+
+| `@AvpPostAuthorize`
+| Asks after the method returns, with the returned object as the resource.
+
+| `@AvpPostFilter`
+| Asks for each returned element and keeps only the allowed ones. Works on collections, arrays, maps, `Optional` and `Stream`.
+|===
+
+`resource`, `resourceId` and `context` are SpEL expressions, evaluated like `@PreAuthorize`. `context` passes extra request data, for example `context = "{'size': #file.size}"`.
+When `action` is left out on `@AvpPreAuthorize` or `@AvpPostAuthorize`, the method name is used with its first letter in upper case.
+
+- A denied call throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. `@HandleAuthorizationDenied` works as it does for `@PreAuthorize`.
+- A caller that is not authenticated, or is anonymous, is denied without calling Verified Permissions.
+- When Verified Permissions cannot be reached or the call fails, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
+
+Only blocking methods are supported. WebFlux applications fail at startup.
+
+=== Checking from code
+
+The `avp` bean can be used in Spring Security expressions:
+
+[source,java]
+----
+@PreAuthorize("@avp.isAuthorized('DeletePhoto', #photo)")
+void delete(Photo photo) { ... }
+----
+
+It can also be injected as `VerifiedPermissionsAuthorizer`:
+
+[source,java]
+----
+@GetMapping("/photos/{id}/actions")
+Set<String> actions(@PathVariable String id) {
+    return avp.allowedActions(photos.find(id), "ViewPhoto", "DeletePhoto");
+}
+----
+
+- `authorize(...)` returns an `AvpAuthorizationResult`, and `isAuthorized(...)` returns a `boolean`.
+- `allowedActions(resource, actions...)` returns the allowed actions, for example to decide which buttons to show.
+- `filterAllowed(resources, action)` returns the resources the user may act on.
+
+The bean can also be called from the `access(...)` lambda of an `authorizeHttpRequests` rule.
+
+=== Using identity or access tokens
+
+By default the principal is `User::"<authentication name>"`, with `ROLE_` authorities as `Role` parents.
+If your users sign in with Amazon Cognito or another OIDC provider, Verified Permissions can read the user from the token instead:
+
+[cols="1,3"]
+|===
+| `token-mode` | Principal
+
+| `entity` (default)
+| Built from the Spring Security `Authentication`. Sent with `IsAuthorized`.
+
+| `identity-token`
+| The OIDC ID token of an OIDC login. Sent with `IsAuthorizedWithToken`.
+
+| `access-token`
+| The JWT access token of a resource server. Sent with `IsAuthorizedWithToken`.
+|===
+
+The token modes need an identity source on the policy store; see https://docs.aws.amazon.com/verifiedpermissions/latest/userguide/identity-sources.html[Working with identity sources].
+Verified Permissions then validates the token and builds the user and its groups from it.
+
+[[verified-permissions-your-data]]
+=== Your data, your code
+
+Policies should decide on facts, not search for them.
+Relationships such as albums, accounts, sharing or team membership live in your database, and your code already knows how to query them.
+Resolve the relationship in your code and send the answer as an attribute or a context value.
+Keep the entities in Cedar flat: the principal, its roles, and the resource.
+The integration never queries a database, follows references, or caches decisions, so you decide how the answer is fetched: one SQL query, a cache, or a call to another service.
+
+For example, a photo can be shared with other users. The application checks the sharing table and passes the result as context:
+
+[source,java]
+----
+@Service
+class Sharing {
+
+    boolean isSharedWith(String photoId, String userName) { ... } // your query
 }
 ----
 
 [source,java]
 ----
-@AvpPostFilter(query = "@userAuthorization.view(filterObject)")
-List<User> members(String teamId) { ... }
+@AvpPostAuthorize(action = "ViewPhoto",
+        context = "{'sharedWithCaller': @sharing.isSharedWith(returnObject?.id, authentication.name)}")
+Photo find(String id) { ... }
 ----
 
-[[verified-permissions-principals]]
-=== Principals and tokens
+Declare `sharedWithCaller` in the schema as an optional context attribute of `ViewPhoto`, so other `ViewPhoto` calls can leave it out:
 
-`spring.cloud.aws.verified-permissions.token-mode` selects how the principal is sent:
+[source,json]
+----
+"ViewPhoto": {
+  "appliesTo": {
+    "principalTypes": ["User"],
+    "resourceTypes": ["Photo"],
+    "context": {
+      "type": "Record",
+      "attributes": { "sharedWithCaller": { "type": "Boolean", "required": false } }
+    }
+  }
+}
+----
+
+The policy reads the fact:
+
+[source,cedar]
+----
+permit (principal, action == PhotoFlash::Action::"ViewPhoto", resource)
+when { context has sharedWithCaller && context.sharedWithCaller };
+----
+
+Other places for this code:
 
 [cols="1,3"]
 |===
-| Token mode | Behaviour
+| Extension point | Use it for
 
-| `entity` (default)
-| The principal is `User::"<authentication name>"`. Authorities starting with `ROLE_` become parents of type `Role`, so `ROLE_ADMIN` becomes `Role::"ADMIN"`. Calls use `IsAuthorized` and `BatchIsAuthorized`.
+| `query` attribute
+| A bean method that returns an `AuthorizationQuery` with the action, the resource and the context, when one SpEL expression is not enough.
 
-| `identity-token`
-| The raw OIDC ID token (`token_use` = `id`) from an OIDC login is sent with `IsAuthorizedWithToken`. Its claims become principal attributes.
+| `EntityResolver` bean
+| Turning one of your types into an `Entity`, when `@AvpEntity` is not enough.
 
-| `access-token`
-| The raw JWT access token (`token_use` = `access`) from a JWT resource server authentication is sent. Its claims are placed in `context.token`, not on the principal, so do not use `token` as a context key of your own in this mode.
+| `PrincipalResolver` bean
+| Attributes of the user, such as a department or a tenant.
 |===
 
-The token mode is set only by this property, or by the constructor of an authorizer that the application declares. It cannot be changed for a single call or annotation.
+Keep these rules in mind:
 
-In `entity` mode, the `DefaultPrincipalResolver` builds the principal shown in the table. `principal-entity-type`, `group-entity-type` and `role-prefix` change the principal type, the group type and the authority prefix.
-With a `RoleHierarchy` bean, the default resolver maps the reachable roles, as `hasRole` sees them: with `ROLE_ADMIN > ROLE_USER`, an administrator gets both `Role::"ADMIN"` and `Role::"USER"` as parents. `role-prefix` is set by its property only and does not follow a `GrantedAuthorityDefaults` bean.
-To add principal attributes or related entities, or to change the mapping completely, declare a `PrincipalResolver` bean. It can return a `PrincipalSource.EntityPrincipal` with the principal entity and the related entities that policies need.
-A `PrincipalResolver` that returns `null` denies the call as for an unauthenticated caller, without calling Verified Permissions.
-
-A JWT issued to a resource server is normally an access token, so use `access-token` with JWT resource-server authentication. `identity-token` requires an ID token, normally from an OIDC login. Verified Permissions rejects a token sent in the wrong mode because its `token_use` claim does not match.
-
-In token modes the policy store must have an identity source. Verified Permissions builds the user and group entities from the token itself and rejects a request that also contains entities of the identity source's user or group types. This applies to resources and to `AuthorizationQuery.entities()`: pass a resource of those types as an `EntityRef`, and leave those types out of the query entities.
-
-Verified Permissions cannot validate opaque tokens and rejects them. With opaque tokens, use token mode `entity` and provide a `PrincipalResolver` bean that maps the introspected attributes.
-
-Verified Permissions checks a token's signature and expiry. It does not contact the identity provider, so a revoked token stays valid until it expires.
+- Build attributes and context from trusted data, never from a request body. Never authorize an object bound from a request body, because the caller would control its attributes.
+- A request cannot redefine the caller. A resource with the identifier of the user or one of the user's roles fails with `IllegalArgumentException`. Pass such a resource as an `EntityRef`, and put user data in a `PrincipalResolver`.
 
 === Configuration
 
@@ -469,58 +288,52 @@ Verified Permissions checks a token's signature and expiry. It does not contact 
 | Property | Default | Description
 
 | `spring.cloud.aws.verified-permissions.enabled` | `true` | Enables the integration.
-| `spring.cloud.aws.verified-permissions.policy-store-id` | | Policy store id or `policy-store-alias/<name>`. Required by the default authorizer.
+| `spring.cloud.aws.verified-permissions.policy-store-id` | | Policy store id or `policy-store-alias/<name>`. Required unless the application declares its own `VerifiedPermissionsAuthorizer`.
 | `spring.cloud.aws.verified-permissions.namespace` | | Namespace added to types and actions without one.
 | `spring.cloud.aws.verified-permissions.token-mode` | `entity` | `entity`, `identity-token` or `access-token`.
-| `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type for token mode `entity`.
-| `spring.cloud.aws.verified-permissions.group-entity-type` | `Role` | Group type for token mode `entity`.
-| `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups.
-| `spring.cloud.aws.verified-permissions.max-batch-size` | `30` | Maximum items in one `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` request; larger batches are split.
+| `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type in `entity` mode.
+| `spring.cloud.aws.verified-permissions.group-entity-type` | `Role` | Group type in `entity` mode.
+| `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups, without the prefix.
+| `spring.cloud.aws.verified-permissions.max-batch-size` | `30` | Maximum items in one batch request; larger batches are split. Raise it if Verified Permissions raises its limit.
 | `spring.cloud.aws.verified-permissions.datetime-pattern` | `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` | `DateTimeFormatter` pattern of Cedar `datetime` values, applied in UTC.
 | `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the AVP annotation interceptors.
-| `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a null post-authorization resource; when `false` it is not checked.
+| `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a `null` return value in `@AvpPostAuthorize`; when `false` it is not checked.
 | `spring.cloud.aws.verified-permissions.endpoint` | | Overrides the service endpoint.
 | `spring.cloud.aws.verified-permissions.region` | | Overrides the region.
 | `spring.cloud.aws.verified-permissions.dualstack-enabled` | | Enables the AWS dual-stack endpoint when supported.
 |===
 
-[[verified-permissions-customization]]
 === Customization
 
-The extension points are `EntityResolver`, `PrincipalResolver`, `VerifiedPermissionsRequestFactory`, `VerifiedPermissionsClientCustomizer`, and a custom `VerifiedPermissionsAuthorizer`.
-<<verified-permissions-resources>> describes `EntityResolver`, and <<verified-permissions-principals>> describes `PrincipalResolver`.
+- A `VerifiedPermissionsClientCustomizer` bean customizes the AWS SDK client.
+- A `VerifiedPermissionsRequestFactory` bean changes how action ids, entity ids and attribute values are sent, through its protected methods `action`, `identifier` and `customAttributeValue`.
+- An `AuthenticationTrustResolver` bean decides who counts as authenticated.
+- A `VerifiedPermissionsAuthorizer` bean replaces the default authorizer. Declare one per policy store to use several, and name one `avp` or mark it `@Primary`.
+- `VerifiedPermissionsOperations` sends requests with an explicit principal, for trusted backend code without a Spring Security user. It does not authenticate the principal, so never pass one taken from caller input.
 
-The client can be customized with a `VerifiedPermissionsClientCustomizer` bean.
+The Javadoc of each annotation and class describes its exact behavior.
 
-To customize action identifiers, entity identifiers, or Cedar value conversion, declare a `VerifiedPermissionsRequestFactory` bean and override its protected hooks `action`, `identifier` and `customAttributeValue`.
-`customAttributeValue` is called for every non-null value, including the elements of collections, arrays and maps; it returns the Cedar value of an application type, or `null` to use the built-in conversion.
-The auto-configured `VerifiedPermissionsTemplate` builds its requests with that bean.
-The authorizer uses the factory returned by `VerifiedPermissionsOperations.requestFactory()`, which for the template is that bean, so the identifier checks in <<verified-permissions-entity-rules>> see the identifiers that are actually sent.
-A custom `VerifiedPermissionsOperations` implementation must return the factory it builds requests with from `requestFactory()`.
+=== Troubleshooting
 
-A custom `VerifiedPermissionsAuthorizer` bean replaces the default authorizer.
-One authorizer targets one policy store, so an application that needs several policy stores declares one authorizer for each:
+Every call is denied::
+Check the policy store id and the namespace. In `entity` mode, the principal id is the authentication name, so it must match the ids in your data, such as `owner`.
+A policy that reads an attribute the request does not contain fails to evaluate and is ignored. This happens when a resource is passed by id, with `resourceType` and `resourceId` or an `EntityRef`. Pass the object instead, or test the attribute with `has`.
 
-[source,java]
-----
-@Bean
-VerifiedPermissionsAuthorizer avp(VerifiedPermissionsOperations operations) {
-    return new VerifiedPermissionsAuthorizer(operations,
-            new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"));
-}
+Finding out why::
+The `AvpAuthorizationResult` of a denial, available from `AuthorizationDeniedException.getAuthorizationResult()`, lists the determining policies, the evaluation errors, and a reason.
 
-@Bean
-VerifiedPermissionsAuthorizer billingAuthorizer(VerifiedPermissionsOperations operations) {
-    return new VerifiedPermissionsAuthorizer(operations,
-            new PolicyStoreTarget("policy-store-alias/billing", "Billing"));
-}
-----
+Annotations have no effect::
+The annotations need Spring AOP auto-proxying, which Spring Boot enables by default.
++
+WARNING: With `spring.aop.auto=false` and nothing else that registers an auto-proxy creator, such as `@EnableMethodSecurity`, annotated methods run unchecked, without an error.
 
-The two-argument constructor uses token mode `entity`, the `DefaultPrincipalResolver`, and the `@AvpEntity` mapping. Another constructor also takes the token mode, the `PrincipalResolver` and the `EntityResolver` list.
+`IllegalArgumentException` when building a request::
+A resource has the identifier of the caller or one of the caller's roles, or one `Entity` is sent twice with different attributes. See the rules in <<verified-permissions-your-data>>.
 
-If an application declares several authorizers, name one `avp` or mark exactly one `@Primary`. That authorizer backs the `avp` SpEL bean and the AVP annotations.
-Other authorizers can be injected, or referenced in SpEL by bean name, for example `@billingAuthorizer.isAuthorized('ViewInvoice', 'Invoice', #id)`.
+Token rejected::
+Use `access-token` for a JWT resource server and `identity-token` for an OIDC login. Verified Permissions rejects a token whose `token_use` does not match, and cannot validate opaque tokens.
 
+[[verified-permissions-iam]]
 === IAM permissions
 
 [cols="2,1"]

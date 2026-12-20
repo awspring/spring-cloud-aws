@@ -24,9 +24,9 @@ import java.lang.annotation.Target;
 
 /**
  * Removes the returned elements the current user may not perform the action on. Each element becomes one item of a
- * Verified Permissions batch call, up to 30 items per call; a single element is sent as one request. Order is preserved
- * and a new collection is returned. A {@code Set} stays a set of the same kind; any other collection keeps its
- * duplicates, and the result is of the declared return type.
+ * Verified Permissions batch call, split into requests of the request factory's maximum batch size; a single element is
+ * sent as one request. Order is preserved and a new collection is returned. A {@code Set} stays a set of the same kind;
+ * any other collection keeps its duplicates, and the result is of the declared return type.
  * <p>
  * Supported return types: {@link java.util.Collection}, arrays, {@link java.util.Map}, {@link java.util.Optional} and
  * {@link java.util.stream.Stream}. For a map, the entry value is used as the resource when {@link #action()} is set and
