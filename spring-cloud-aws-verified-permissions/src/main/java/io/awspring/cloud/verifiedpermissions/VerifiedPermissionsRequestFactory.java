@@ -19,6 +19,7 @@ import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.InetAddress;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,18 +28,19 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
+import org.springframework.util.Assert;
 import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedInputItem;
@@ -60,19 +62,71 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenResponse;
 
 /**
- * Stateless translator for Verified Permissions authorization requests and responses.
+ * Customizable translator between this module's request types ({@link AuthorizationRequest},
+ * {@link BatchAuthorizationRequest}, {@link ResourceBatchAuthorizationRequest}) and the AWS SDK Verified Permissions
+ * requests and responses.
+ * <p>
+ * Single and batch request assembly is final, so both forms use the same conversion. Batch requests are split into
+ * chunks of {@link #setMaxBatchSize(int) maxBatchSize} items, {@value #DEFAULT_MAX_BATCH_SIZE} by default. Applications
+ * can override the protected hooks {@link #action}, {@link #identifier} and {@link #customAttributeValue} to customize
+ * action identifiers, entity identifiers and Cedar value conversion.
+ * <p>
+ * Values that Verified Permissions limits, such as the range of a Cedar {@code decimal} or {@code datetime}, are not
+ * checked locally: the service rejects a request that exceeds them. The factory is thread-safe once configured.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public class VerifiedPermissionsRequestFactory {
 
-	public static final int MAX_BATCH_SIZE = 30;
+	/**
+	 * Default maximum number of items in one batch request, the Verified Permissions limit at the time of writing.
+	 */
+	public static final int DEFAULT_MAX_BATCH_SIZE = 30;
 
-	private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
-			.withZone(ZoneOffset.UTC);
+	/**
+	 * Default pattern of Cedar {@code datetime} values. The proleptic year ({@code uuuu}) keeps years before year 1
+	 * instead of using their year of era.
+	 */
+	public static final String DEFAULT_DATETIME_PATTERN = "uuuu-MM-dd'T'HH:mm:ss.SSS'Z'";
 
-	public IsAuthorizedRequest isAuthorized(PolicyStoreTarget target, AuthorizationRequest request) {
+	private static final DateTimeFormatter DEFAULT_DATETIME_FORMATTER = DateTimeFormatter
+			.ofPattern(DEFAULT_DATETIME_PATTERN);
+
+	private int maxBatchSize = DEFAULT_MAX_BATCH_SIZE;
+
+	private DateTimeFormatter datetimeFormatter = DEFAULT_DATETIME_FORMATTER;
+
+	/**
+	 * Sets the maximum number of items in one {@code BatchIsAuthorized} or {@code BatchIsAuthorizedWithToken} request.
+	 * Larger batches are split into several requests. The default is {@value #DEFAULT_MAX_BATCH_SIZE}.
+	 * @param maxBatchSize the maximum number of items per request, greater than zero
+	 */
+	public void setMaxBatchSize(int maxBatchSize) {
+		Assert.isTrue(maxBatchSize > 0, "maxBatchSize must be greater than zero");
+		this.maxBatchSize = maxBatchSize;
+	}
+
+	public int getMaxBatchSize() {
+		return maxBatchSize;
+	}
+
+	/**
+	 * Sets the formatter of Cedar {@code datetime} values. {@code Instant}, {@code OffsetDateTime},
+	 * {@code ZonedDateTime} and {@code LocalDateTime} values are converted to an {@code OffsetDateTime} in UTC and
+	 * formatted with it. The default uses the pattern {@value #DEFAULT_DATETIME_PATTERN}.
+	 * @param datetimeFormatter the formatter
+	 */
+	public void setDatetimeFormatter(DateTimeFormatter datetimeFormatter) {
+		Assert.notNull(datetimeFormatter, "datetimeFormatter must not be null");
+		this.datetimeFormatter = datetimeFormatter;
+	}
+
+	public DateTimeFormatter getDatetimeFormatter() {
+		return datetimeFormatter;
+	}
+
+	public final IsAuthorizedRequest isAuthorized(PolicyStoreTarget target, AuthorizationRequest request) {
 		if (!(request.principal() instanceof PrincipalSource.EntityPrincipal principal)) {
 			throw new IllegalArgumentException("IsAuthorized needs an entity principal, got " + request.principal());
 		}
@@ -87,26 +141,25 @@ public class VerifiedPermissionsRequestFactory {
 				.entities(entities(target, all)).build();
 	}
 
-	public IsAuthorizedWithTokenRequest isAuthorizedWithToken(PolicyStoreTarget target, AuthorizationRequest request) {
-		checkTokenEntities(target, request.entities());
+	public final IsAuthorizedWithTokenRequest isAuthorizedWithToken(PolicyStoreTarget target,
+			AuthorizationRequest request) {
 		IsAuthorizedWithTokenRequest.Builder builder = IsAuthorizedWithTokenRequest.builder()
 				.policyStoreId(target.policyStoreId()).action(action(target, request.action(), request.actionType()))
 				.resource(identifier(target, request.resource())).context(context(target, request.context()))
 				.entities(entities(target, request.entities()));
-		applyToken(builder, request.principal());
+		applyToken(request.principal(), builder::identityToken, builder::accessToken, "IsAuthorizedWithToken");
 		return builder.build();
 	}
 
-	public List<BatchIsAuthorizedRequest> batchIsAuthorized(PolicyStoreTarget target,
-			io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest request) {
+	public final List<BatchIsAuthorizedRequest> batchIsAuthorized(PolicyStoreTarget target,
+			BatchAuthorizationRequest request) {
 		if (!(request.principal() instanceof PrincipalSource.EntityPrincipal principal)) {
 			throw new IllegalArgumentException(
 					"BatchIsAuthorized needs an entity principal, got " + request.principal());
 		}
 		EntityIdentifier principalId = identifier(target, principal.principal().ref());
 		List<BatchIsAuthorizedRequest> requests = new ArrayList<>();
-		for (List<io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest.Item> chunk : chunks(
-				request.items())) {
+		for (List<BatchAuthorizationRequest.Item> chunk : chunks(request.items())) {
 			List<Entity> all = new ArrayList<>();
 			all.add(principal.principal());
 			all.addAll(principal.relatedEntities());
@@ -124,14 +177,12 @@ public class VerifiedPermissionsRequestFactory {
 		return requests;
 	}
 
-	public List<BatchIsAuthorizedWithTokenRequest> batchIsAuthorizedWithToken(PolicyStoreTarget target,
-			io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest request) {
+	public final List<BatchIsAuthorizedWithTokenRequest> batchIsAuthorizedWithToken(PolicyStoreTarget target,
+			BatchAuthorizationRequest request) {
 		List<BatchIsAuthorizedWithTokenRequest> requests = new ArrayList<>();
-		for (List<io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest.Item> chunk : chunks(
-				request.items())) {
+		for (List<BatchAuthorizationRequest.Item> chunk : chunks(request.items())) {
 			List<Entity> all = new ArrayList<>(request.sharedEntities());
 			chunk.forEach(item -> all.addAll(item.entities()));
-			checkTokenEntities(target, all);
 			List<BatchIsAuthorizedWithTokenInputItem> items = chunk.stream()
 					.map(item -> BatchIsAuthorizedWithTokenInputItem.builder()
 							.action(action(target, item.action(), item.actionType()))
@@ -140,8 +191,39 @@ public class VerifiedPermissionsRequestFactory {
 					.toList();
 			BatchIsAuthorizedWithTokenRequest.Builder builder = BatchIsAuthorizedWithTokenRequest.builder()
 					.policyStoreId(target.policyStoreId()).entities(entities(target, all)).requests(items);
-			applyToken(builder, request.principal());
+			applyToken(request.principal(), builder::identityToken, builder::accessToken, "BatchIsAuthorizedWithToken");
 			requests.add(builder.build());
+		}
+		return requests;
+	}
+
+	/**
+	 * Builds {@code BatchIsAuthorized} requests that ask about one resource for several principals. The items are split
+	 * into requests of {@link #getMaxBatchSize() maxBatchSize} items. Each request contains the shared entities, then
+	 * the principal, related entities and entities of each of its items.
+	 * @param target policy store target
+	 * @param request the questions about one resource
+	 * @return one SDK request per chunk, in item order
+	 */
+	public final List<BatchIsAuthorizedRequest> batchIsAuthorized(PolicyStoreTarget target,
+			ResourceBatchAuthorizationRequest request) {
+		EntityIdentifier resourceId = identifier(target, request.resource());
+		List<BatchIsAuthorizedRequest> requests = new ArrayList<>();
+		for (List<ResourceBatchAuthorizationRequest.Item> chunk : chunks(request.items())) {
+			List<Entity> all = new ArrayList<>(request.sharedEntities());
+			for (ResourceBatchAuthorizationRequest.Item item : chunk) {
+				all.add(item.principal().principal());
+				all.addAll(item.principal().relatedEntities());
+				all.addAll(item.entities());
+			}
+			List<BatchIsAuthorizedInputItem> items = chunk.stream()
+					.map(item -> BatchIsAuthorizedInputItem.builder()
+							.principal(identifier(target, item.principal().principal().ref()))
+							.action(action(target, item.action(), item.actionType())).resource(resourceId)
+							.context(context(target, item.context())).build())
+					.toList();
+			requests.add(BatchIsAuthorizedRequest.builder().policyStoreId(target.policyStoreId())
+					.entities(entities(target, all)).requests(items).build());
 		}
 		return requests;
 	}
@@ -165,65 +247,42 @@ public class VerifiedPermissionsRequestFactory {
 				item -> outcome(item.decision(), item.determiningPolicies(), item.errors()));
 	}
 
-	public String qualifyType(PolicyStoreTarget target, String type) {
-		return target.qualifyType(type);
-	}
-
-	@Nullable
-	AttributeValue attributeValue(@Nullable Object value) {
-		return attributeValue(new PolicyStoreTarget("unused", null), value, "attribute");
-	}
-
-	private ActionIdentifier action(PolicyStoreTarget target, String action, @Nullable String actionType) {
-		String type = actionType != null ? target.qualifyType(actionType)
+	/**
+	 * Creates an action identifier for both single and batch requests.
+	 */
+	protected ActionIdentifier action(PolicyStoreTarget target, String action, @Nullable String actionType) {
+		String type = actionType != null ? actionType
 				: target.namespace() == null ? "Action" : target.namespace() + "::Action";
 		return ActionIdentifier.builder().actionType(type).actionId(action).build();
 	}
 
-	private EntityIdentifier identifier(PolicyStoreTarget target, EntityRef ref) {
-		return EntityIdentifier.builder().entityType(qualifyType(target, ref.type())).entityId(ref.id()).build();
+	/**
+	 * Creates an entity identifier for both single and batch requests.
+	 */
+	protected EntityIdentifier identifier(PolicyStoreTarget target, EntityRef ref) {
+		return EntityIdentifier.builder().entityType(target.qualifyType(ref.type())).entityId(ref.id()).build();
 	}
 
-	private void checkTokenEntities(PolicyStoreTarget target, Collection<Entity> entities) {
-		Set<String> managed = new LinkedHashSet<>();
-		target.tokenManagedEntityTypes().forEach(type -> managed.add(qualifyType(target, type)));
-		for (Entity entity : entities) {
-			if (managed.contains(qualifyType(target, entity.ref().type()))) {
-				throw new IllegalStateException("Entity " + entity.ref()
-						+ " cannot be sent with a token because Verified Permissions supplies it from the identity source");
-			}
-		}
-	}
-
-	private static void applyToken(IsAuthorizedWithTokenRequest.Builder builder, PrincipalSource principal) {
+	/**
+	 * Passes the token of a token principal to the matching builder method.
+	 */
+	private static void applyToken(PrincipalSource principal, Consumer<String> identityToken,
+			Consumer<String> accessToken, String operation) {
 		if (principal instanceof PrincipalSource.IdentityToken token) {
-			builder.identityToken(token.token());
+			identityToken.accept(token.token());
 		}
 		else if (principal instanceof PrincipalSource.AccessToken token) {
-			builder.accessToken(token.token());
+			accessToken.accept(token.token());
 		}
 		else {
-			throw new IllegalArgumentException("IsAuthorizedWithToken needs a token principal");
+			throw new IllegalArgumentException(operation + " needs a token principal");
 		}
 	}
 
-	private static void applyToken(BatchIsAuthorizedWithTokenRequest.Builder builder, PrincipalSource principal) {
-		if (principal instanceof PrincipalSource.IdentityToken token) {
-			builder.identityToken(token.token());
-		}
-		else if (principal instanceof PrincipalSource.AccessToken token) {
-			builder.accessToken(token.token());
-		}
-		else {
-			throw new IllegalArgumentException("BatchIsAuthorizedWithToken needs a token principal");
-		}
-	}
-
-	private static List<List<io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest.Item>> chunks(
-			List<io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest.Item> items) {
-		List<List<io.awspring.cloud.verifiedpermissions.BatchAuthorizationRequest.Item>> chunks = new ArrayList<>();
-		for (int i = 0; i < items.size(); i += MAX_BATCH_SIZE) {
-			chunks.add(items.subList(i, Math.min(i + MAX_BATCH_SIZE, items.size())));
+	private <T> List<List<T>> chunks(List<T> items) {
+		List<List<T>> chunks = new ArrayList<>();
+		for (int i = 0; i < items.size(); i += maxBatchSize) {
+			chunks.add(items.subList(i, Math.min(i + maxBatchSize, items.size())));
 		}
 		return chunks;
 	}
@@ -244,36 +303,49 @@ public class VerifiedPermissionsRequestFactory {
 				errors.stream().map(EvaluationErrorItem::errorDescription).toList());
 	}
 
-	private EntitiesDefinition entities(PolicyStoreTarget target, Collection<Entity> source) {
-		Map<EntityRef, Entity> unique = new LinkedHashMap<>();
-		source.forEach(entity -> unique.merge(target.qualify(entity.ref()), entity,
-				(first, second) -> merge(target, first, second)));
-		List<EntityItem> items = unique.values().stream()
-				.map(entity -> EntityItem.builder().identifier(identifier(target, entity.ref()))
-						.attributes(attributes(target, entity.attributes(), "entity " + entity.ref()))
-						.parents(entity.parents().stream().map(parent -> identifier(target, parent)).toList()).build())
-				.toList();
-		return EntitiesDefinition.builder().entityList(items).build();
+	/**
+	 * Converts one entity to the exact wire representation used by single and batch requests. Security checks use this
+	 * method so custom identifier and value conversion cannot diverge from request construction.
+	 * @param target policy store target
+	 * @param entity source entity
+	 * @return SDK entity item
+	 */
+	public final EntityItem entityItem(PolicyStoreTarget target, Entity entity) {
+		return EntityItem.builder().identifier(identifier(target, entity.ref()))
+				.attributes(attributes(target, entity.attributes(), "entity " + entity.ref()))
+				.parents(entity.parents().stream().map(parent -> identifier(target, parent)).toList()).build();
 	}
 
-	private Entity merge(PolicyStoreTarget target, Entity first, Entity second) {
-		Map<String, @Nullable Object> attributes = new LinkedHashMap<>(second.attributes());
-		for (Map.Entry<String, @Nullable Object> entry : first.attributes().entrySet()) {
-			if (second.attributes().containsKey(entry.getKey())) {
-				AttributeValue firstValue = attributeValue(target, entry.getValue(),
-						"entity " + first.ref() + "." + entry.getKey());
-				AttributeValue secondValue = attributeValue(target, second.attributes().get(entry.getKey()),
-						"entity " + first.ref() + "." + entry.getKey());
-				if (!Objects.equals(firstValue, secondValue)) {
-					throw new IllegalArgumentException("Conflicting definitions for entity " + first.ref()
-							+ ": attribute " + entry.getKey() + " has different values");
-				}
+	/**
+	 * Converts the entities of one request, in first-occurrence order. Entities are compared by their wire form: an
+	 * entity repeated with the same identifier, attributes and parents is sent once, and two different definitions with
+	 * the same identifier are rejected. Cedar sets and parents are compared without regard to order.
+	 */
+	private EntitiesDefinition entities(PolicyStoreTarget target, Collection<Entity> source) {
+		Map<EntityIdentifier, EntityItem> unique = new LinkedHashMap<>();
+		for (Entity entity : source) {
+			EntityItem item = entityItem(target, entity);
+			EntityItem existing = unique.putIfAbsent(item.identifier(), item);
+			if (existing != null && !comparable(existing).equals(comparable(item))) {
+				throw new IllegalArgumentException("Entity " + item.identifier().entityType() + "::\""
+						+ item.identifier().entityId()
+						+ "\" is defined more than once with different attributes or parents. Define each entity once.");
 			}
-			attributes.put(entry.getKey(), entry.getValue());
 		}
-		Set<EntityRef> parents = new LinkedHashSet<>(first.parents());
-		parents.addAll(second.parents());
-		return new Entity(first.ref(), attributes, parents);
+		return EntitiesDefinition.builder().entityList(new ArrayList<>(unique.values())).build();
+	}
+
+	private static Object comparable(EntityItem item) {
+		return List.of(comparable(AttributeValue.fromRecord(item.attributes())), Set.copyOf(item.parents()));
+	}
+
+	private static Object comparable(AttributeValue value) {
+		return switch (value.type()) {
+		case SET -> value.set().stream().map(VerifiedPermissionsRequestFactory::comparable).collect(Collectors.toSet());
+		case RECORD -> value.record().entrySet().stream()
+				.collect(Collectors.toMap(Map.Entry::getKey, entry -> comparable(entry.getValue())));
+		default -> value;
+		};
 	}
 
 	private ContextDefinition context(PolicyStoreTarget target, Map<String, @Nullable Object> source) {
@@ -281,26 +353,68 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	private Map<String, AttributeValue> attributes(PolicyStoreTarget target, Map<?, ?> values, String path) {
-		Map<String, AttributeValue> result = new LinkedHashMap<>();
-		for (Map.Entry<?, ?> entry : values.entrySet()) {
-			if (!(entry.getKey() instanceof String key) || key.isBlank()) {
-				throw new IllegalArgumentException(path + " keys must be nonblank Strings, got " + entry.getKey());
+		return attributes(target, values, path, new IdentityHashMap<>());
+	}
+
+	private Map<String, AttributeValue> attributes(PolicyStoreTarget target, Map<?, ?> values, String path,
+			IdentityHashMap<Object, String> activeContainers) {
+		enterContainer(values, path, activeContainers);
+		try {
+			Map<String, AttributeValue> result = new LinkedHashMap<>();
+			for (Map.Entry<?, ?> entry : values.entrySet()) {
+				if (!(entry.getKey() instanceof String key)) {
+					throw new IllegalArgumentException(path + " keys must be Strings, got " + entry.getKey());
+				}
+				AttributeValue converted = convert(target, entry.getValue(), path + "." + key, activeContainers);
+				if (converted != null) {
+					result.put(key, converted);
+				}
 			}
-			AttributeValue converted = attributeValue(target, entry.getValue(), path + "." + key);
-			if (converted != null && result.putIfAbsent(key, converted) != null) {
-				throw new IllegalArgumentException(path + " contains duplicate key " + key);
-			}
+			return result;
 		}
-		return result;
+		finally {
+			activeContainers.remove(values);
+		}
+	}
+
+	/**
+	 * Converts a Java value to its Cedar representation.
+	 * @param target policy store target used to qualify entity identifiers
+	 * @param value value to convert
+	 * @param path diagnostic path used in conversion errors
+	 * @return the Cedar value, or {@code null} when the source value is absent
+	 */
+	@Nullable
+	public final AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path) {
+		return convert(target, value, path, new IdentityHashMap<>());
+	}
+
+	/**
+	 * Converts a value of a type this factory does not support, or overrides the built-in conversion of a type. It is
+	 * called for every non-null value before the built-in conversion, including the elements of collections, arrays and
+	 * maps. The default returns {@code null}.
+	 * @param target policy store target used to qualify entity identifiers
+	 * @param value value to convert
+	 * @param path diagnostic path of the value, for error messages
+	 * @return the Cedar value, or {@code null} to use the built-in conversion
+	 */
+	@Nullable
+	protected AttributeValue customAttributeValue(PolicyStoreTarget target, Object value, String path) {
+		return null;
 	}
 
 	@Nullable
-	private AttributeValue attributeValue(PolicyStoreTarget target, @Nullable Object value, String path) {
+	private AttributeValue convert(PolicyStoreTarget target, @Nullable Object value, String path,
+			IdentityHashMap<Object, String> activeContainers) {
 		if (value == null) {
 			return null;
 		}
+		AttributeValue custom = customAttributeValue(target, value, path);
+		if (custom != null) {
+			return custom;
+		}
 		if (value instanceof Optional<?> optional) {
-			return attributeValue(target, optional.orElse(null), path);
+			return convert(target, optional.orElse(null), path, activeContainers);
 		}
 		if (value instanceof AttributeValue attributeValue) {
 			return attributeValue;
@@ -318,23 +432,21 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromLongValue(((Number) value).longValue());
 		}
 		if (value instanceof BigInteger integer) {
-			return AttributeValue.fromLongValue(integer.longValueExact());
+			if (integer.bitLength() > 63) {
+				throw new IllegalArgumentException("Cedar long at " + path + " is outside the supported range");
+			}
+			return AttributeValue.fromLongValue(integer.longValue());
 		}
 		if (value instanceof BigDecimal || value instanceof Double || value instanceof Float) {
-			if (value instanceof Double doubleValue && !Double.isFinite(doubleValue)
-					|| value instanceof Float floatValue && !Float.isFinite(floatValue)) {
-				throw new IllegalArgumentException(path + " must be a finite decimal");
-			}
-			BigDecimal decimal = value instanceof BigDecimal number ? number
-					: BigDecimal.valueOf(((Number) value).doubleValue());
-			String text = decimal.toPlainString();
-			return AttributeValue.fromDecimal(text.contains(".") ? text : text + ".0");
+			return AttributeValue.fromDecimal(decimal(value, path));
 		}
 		if (value instanceof EntityRef ref) {
 			return AttributeValue.fromEntityIdentifier(identifier(target, ref));
 		}
-		if (value instanceof Entity entity) {
-			return AttributeValue.fromEntityIdentifier(identifier(target, entity.ref()));
+		if (value instanceof Entity) {
+			// Only a reference could be sent here: the attributes and parents would be lost without an error.
+			throw new IllegalArgumentException("Cannot send an Entity as the value at " + path
+					+ ". Use its EntityRef and add the Entity to the entities of the request.");
 		}
 		if (value instanceof ExtensionValue extension) {
 			return switch (extension.kind()) {
@@ -345,44 +457,116 @@ public class VerifiedPermissionsRequestFactory {
 			};
 		}
 		if (value instanceof InetAddress address) {
-			return AttributeValue.fromIpaddr(address.getHostAddress());
+			// A scope id (fe80::1%en0) names a local network interface and is not part of a Cedar ipaddr.
+			String host = address.getHostAddress();
+			int scope = host.indexOf('%');
+			return AttributeValue.fromIpaddr(scope >= 0 ? host.substring(0, scope) : host);
 		}
 		if (value instanceof Instant instant) {
-			return AttributeValue.fromDatetime(DATETIME.format(instant.truncatedTo(ChronoUnit.MILLIS)));
+			try {
+				return AttributeValue.fromDatetime(datetimeFormatter.format(instant.atOffset(ZoneOffset.UTC)));
+			}
+			catch (DateTimeException ex) {
+				// The message names the path and type but not the value, which can be sensitive and end up in logs.
+				throw new IllegalArgumentException(
+						"Cannot format the " + value.getClass().getName() + " at " + path + " as a Cedar datetime", ex);
+			}
 		}
 		if (value instanceof OffsetDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path);
+			return convert(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof ZonedDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(), path);
+			return convert(target, dateTime.toInstant(), path, activeContainers);
 		}
 		if (value instanceof LocalDateTime dateTime) {
-			return attributeValue(target, dateTime.toInstant(ZoneOffset.UTC), path);
+			// A LocalDateTime has no offset; it is read as UTC, as documented.
+			return convert(target, dateTime.toInstant(ZoneOffset.UTC), path, activeContainers);
 		}
 		if (value instanceof LocalDate date) {
 			return AttributeValue.fromDatetime(date.toString());
 		}
 		if (value instanceof Duration duration) {
-			return AttributeValue.fromDuration(duration.toMillis() + "ms");
+			try {
+				// Cedar durations are sent in milliseconds; finer precision is dropped, as for datetimes.
+				return AttributeValue.fromDuration(duration.toMillis() + "ms");
+			}
+			catch (ArithmeticException ex) {
+				throw new IllegalArgumentException("Cedar duration at " + path + " is outside the supported range", ex);
+			}
 		}
 		if (value instanceof Map<?, ?> map) {
-			return AttributeValue.fromRecord(attributes(target, map, path));
+			return AttributeValue.fromRecord(attributes(target, map, path, activeContainers));
 		}
 		if (value instanceof Collection<?> collection) {
-			return AttributeValue.fromSet(collection.stream().map(element -> attributeValue(target, element, path))
-					.filter(java.util.Objects::nonNull).toList());
+			enterContainer(collection, path, activeContainers);
+			try {
+				List<AttributeValue> elements = new ArrayList<>();
+				int index = 0;
+				for (Object element : collection) {
+					AttributeValue converted = convert(target, element, path + "[" + index + "]", activeContainers);
+					if (converted != null) {
+						elements.add(converted);
+					}
+					index++;
+				}
+				return AttributeValue.fromSet(elements);
+			}
+			finally {
+				activeContainers.remove(collection);
+			}
 		}
 		if (value.getClass().isArray()) {
-			List<AttributeValue> elements = new ArrayList<>();
-			for (int i = 0; i < Array.getLength(value); i++) {
-				AttributeValue converted = attributeValue(target, Array.get(value, i), path + "[" + i + "]");
-				if (converted != null) {
-					elements.add(converted);
+			enterContainer(value, path, activeContainers);
+			try {
+				List<AttributeValue> elements = new ArrayList<>();
+				for (int i = 0; i < Array.getLength(value); i++) {
+					AttributeValue converted = convert(target, Array.get(value, i), path + "[" + i + "]",
+							activeContainers);
+					if (converted != null) {
+						elements.add(converted);
+					}
 				}
+				return AttributeValue.fromSet(elements);
 			}
-			return AttributeValue.fromSet(elements);
+			finally {
+				activeContainers.remove(value);
+			}
 		}
 		throw new IllegalArgumentException("Cannot convert " + value.getClass().getName() + " at " + path
 				+ " to a Cedar value. Use a supported type, an EntityRef or an ExtensionValue.");
+	}
+
+	private static void enterContainer(Object container, String path,
+			IdentityHashMap<Object, String> activeContainers) {
+		String previousPath = activeContainers.get(container);
+		if (previousPath != null) {
+			throw new IllegalArgumentException("Cyclic Cedar value at " + path + " refers back to " + previousPath);
+		}
+		activeContainers.put(container, path);
+	}
+
+	/**
+	 * Formats a number for Cedar's decimal extension. Values are never rounded: insignificant trailing zeros are
+	 * removed, and values with more than four significant fractional digits fail. The range is checked by Verified
+	 * Permissions.
+	 */
+	private static String decimal(Object value, String path) {
+		BigDecimal number;
+		try {
+			number = value instanceof BigDecimal decimal ? decimal
+					: value instanceof Float floatValue ? new BigDecimal(Float.toString(floatValue))
+							: BigDecimal.valueOf((Double) value);
+		}
+		catch (NumberFormatException ex) {
+			throw new IllegalArgumentException("Cannot convert the non-finite " + value.getClass().getName() + " at "
+					+ path + " to a Cedar decimal", ex);
+		}
+		BigDecimal normalized = number.stripTrailingZeros();
+		if (normalized.scale() > 4) {
+			throw new IllegalArgumentException("Cannot convert the " + value.getClass().getName() + " at " + path
+					+ " to a Cedar decimal without rounding; Cedar supports at most four fractional digits");
+		}
+		String decimal = normalized.toPlainString();
+		return normalized.scale() <= 0 ? decimal + ".0" : decimal;
 	}
 }

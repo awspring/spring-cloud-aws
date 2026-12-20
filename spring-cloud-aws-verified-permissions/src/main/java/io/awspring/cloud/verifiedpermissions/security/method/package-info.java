@@ -15,7 +15,8 @@
  */
 
 /**
- * Method security annotations backed by Amazon Verified Permissions.
+ * Experimental method security annotations backed by Amazon Verified Permissions. APIs and behavior may change before
+ * the integration is declared stable.
  */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.verifiedpermissions.security.method;

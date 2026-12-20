@@ -18,26 +18,24 @@ package io.awspring.cloud.verifiedpermissions.security.method;
 import io.awspring.cloud.verifiedpermissions.AuthorizationRequest;
 import io.awspring.cloud.verifiedpermissions.EntityRef;
 import io.awspring.cloud.verifiedpermissions.security.AuthorizationQuery;
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import org.aopalliance.intercept.MethodInvocation;
 import org.jspecify.annotations.Nullable;
-import org.springframework.aop.support.AopUtils;
 import org.springframework.core.annotation.MergedAnnotation;
-import org.springframework.core.annotation.MergedAnnotations;
 import org.springframework.expression.EvaluationContext;
 import org.springframework.expression.Expression;
-import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.support.StandardEvaluationContext;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionOperations;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.SecurityAnnotationScanners;
 import org.springframework.util.StringUtils;
 
 /**
@@ -53,107 +51,102 @@ final class AvpExpressionEvaluator {
 
 	private final Map<CacheKey, Optional<Attributes>> cache = new ConcurrentHashMap<>();
 
-	public AvpExpressionEvaluator(Supplier<MethodSecurityExpressionHandler> expressionHandler) {
+	AvpExpressionEvaluator(Supplier<MethodSecurityExpressionHandler> expressionHandler) {
 		this.expressionHandler = expressionHandler;
 	}
 
+	/**
+	 * Returns the {@link Query} or {@link Target} of an {@link AvpPreAuthorize} or {@link AvpPostAuthorize} annotation,
+	 * or {@code null} when the method has none. See {@link #attributes} for how the annotation is found.
+	 */
 	@Nullable
-	public Attributes attributes(MethodInvocation invocation, Class<? extends Annotation> annotationType) {
+	Attributes authorizationAttributes(MethodInvocation invocation, Class<? extends Annotation> annotationType) {
+		return attributes(invocation, annotationType, this::parseAuthorization);
+	}
+
+	/**
+	 * Returns the {@link Query} or {@link Filter} of an {@link AvpPostFilter} annotation, or {@code null} when the
+	 * method has none.
+	 */
+	@Nullable
+	Attributes filterAttributes(MethodInvocation invocation) {
+		return attributes(invocation, AvpPostFilter.class, this::parseFilter);
+	}
+
+	/**
+	 * Finds the annotation of the given type with Spring Security's annotation scanner, exactly as it finds
+	 * {@code @PreAuthorize}: on the method, on methods it overrides, then on the class that declares the method and
+	 * that class's superclasses and interfaces, including composed annotations and their templates. The runtime class
+	 * of the invocation target selects the most specific method, which matters when the target is itself a proxy, such
+	 * as a Spring Data repository. A class-level annotation does not cover a method that the annotated class inherits
+	 * from an unannotated superclass. More than one annotation of the type on the same element, directly or through
+	 * meta-annotations, is rejected.
+	 */
+	@Nullable
+	private Attributes attributes(MethodInvocation invocation, Class<? extends Annotation> annotationType,
+			BiFunction<MergedAnnotation<?>, Method, Attributes> parser) {
 		Method method = invocation.getMethod();
 		Object target = invocation.getThis();
-		Class<?> targetClass = target != null ? AopUtils.getTargetClass(target) : method.getDeclaringClass();
-		return cache.computeIfAbsent(new CacheKey(method, targetClass, annotationType),
-				key -> Optional.ofNullable(parse(method, targetClass, annotationType))).orElse(null);
+		Class<?> targetClass = target != null ? target.getClass() : method.getDeclaringClass();
+		return cache.computeIfAbsent(new CacheKey(method, targetClass, annotationType), key -> {
+			Annotation annotation = find(annotationType, method, targetClass);
+			return Optional
+					.ofNullable(annotation != null ? parser.apply(MergedAnnotation.from(annotation), method) : null);
+		}).orElse(null);
 	}
 
-	public Target evaluate(Attributes attributes, Supplier<? extends @Nullable Authentication> authentication,
-			MethodInvocation invocation, @Nullable Object returnObject, boolean afterInvocation) {
+	@Nullable
+	private static <A extends Annotation> A find(Class<A> annotationType, Method method, Class<?> targetClass) {
+		return SecurityAnnotationScanners.requireUnique(annotationType).scan(method, targetClass);
+	}
+
+	Evaluation evaluateBefore(Attributes attributes, Supplier<? extends @Nullable Authentication> authentication,
+			MethodInvocation invocation) {
+		return evaluate(attributes, expressionHandler.get().createEvaluationContext(authentication, invocation));
+	}
+
+	Evaluation evaluateAfter(Attributes attributes, Supplier<? extends @Nullable Authentication> authentication,
+			MethodInvocation invocation, @Nullable Object returnObject) {
 		MethodSecurityExpressionHandler handler = expressionHandler.get();
 		EvaluationContext context = handler.createEvaluationContext(authentication, invocation);
-		if (afterInvocation) {
-			handler.setReturnObject(returnObject, context);
-		}
-		if (attributes.query() != null) {
-			AuthorizationQuery query = evaluateQuery(attributes.query(), context);
-			if (afterInvocation && query.returnObject() == null) {
-				query = query.withReturnObject(returnObject);
-			}
-			return new Target(query.action(), query.resource(), query.context(), attributes.tokenMode(), query);
-		}
-		Object resource = null;
-		if (attributes.resourceId() != null && attributes.resourceType() != null) {
-			Object id = attributes.resourceId().getValue(context);
-			if (id == null) {
-				throw new IllegalArgumentException("resourceId expression '"
-						+ attributes.resourceId().getExpressionString() + "' evaluated to null");
-			}
-			resource = EntityRef.of(attributes.resourceType(), id);
-		}
-		else if (attributes.resource() != null) {
-			resource = attributes.resource().getValue(context);
-		}
-		Map<String, @Nullable Object> cedarContext = new LinkedHashMap<>();
-		if (attributes.context() != null) {
-			Object value = attributes.context().getValue(context);
-			if (value instanceof Map<?, ?> map) {
-				map.forEach((key, element) -> {
-					if (!(key instanceof String text) || text.isBlank()) {
-						throw new IllegalArgumentException(
-								"context expression keys must be nonblank Strings, got " + key);
-					}
-					if (cedarContext.putIfAbsent(text, element) != null) {
-						throw new IllegalArgumentException("context expression contains duplicate key " + text);
-					}
-				});
-			}
-			else if (value != null) {
-				throw new IllegalArgumentException("context expression '" + attributes.context().getExpressionString()
-						+ "' must evaluate to a Map, got " + value.getClass().getName());
-			}
-		}
-		return new Target(attributes.action(), resource, cedarContext, attributes.tokenMode(), null);
+		handler.setReturnObject(returnObject, context);
+		return evaluate(attributes, context);
 	}
 
-	public Map<String, @Nullable Object> evaluateFilterContext(Attributes attributes,
-			Supplier<? extends @Nullable Authentication> authentication, MethodInvocation invocation,
+	EvaluationContext filterContext(Supplier<? extends @Nullable Authentication> authentication,
+			MethodInvocation invocation) {
+		return expressionHandler.get().createEvaluationContext(authentication, invocation);
+	}
+
+	static AuthorizationQuery evaluateFilterQuery(Query query, EvaluationContext context, Object filterObject) {
+		setFilterObject(context, filterObject);
+		return evaluateQuery(query.expression(), context);
+	}
+
+	static Map<String, @Nullable Object> evaluateFilterContext(Filter filter, EvaluationContext context,
 			Object filterObject) {
-		if (attributes.context() == null) {
+		Expression expression = filter.context();
+		if (expression == null) {
 			return Map.of();
 		}
-		EvaluationContext context = filterContext(authentication, invocation, filterObject);
-		Object value = attributes.context().getValue(context);
-		if (!(value instanceof Map<?, ?> map)) {
-			throw new IllegalArgumentException(
-					"context expression '" + attributes.context().getExpressionString() + "' must evaluate to a Map");
-		}
-		Map<String, @Nullable Object> result = new LinkedHashMap<>();
-		map.forEach((key, element) -> {
-			if (!(key instanceof String text) || text.isBlank()) {
-				throw new IllegalArgumentException("context expression keys must be nonblank Strings, got " + key);
-			}
-			result.put(text, element);
-		});
-		return result;
+		setFilterObject(context, filterObject);
+		return toContext(expression, expression.getValue(context));
 	}
 
-	public AuthorizationQuery evaluateFilterQuery(Attributes attributes,
-			Supplier<? extends @Nullable Authentication> authentication, MethodInvocation invocation,
-			Object filterObject) {
-		AuthorizationQuery query = evaluateQuery(attributes.query(),
-				filterContext(authentication, invocation, filterObject));
-		return query.returnObject() != null ? query : query.withReturnObject(filterObject);
-	}
-
-	private EvaluationContext filterContext(Supplier<? extends @Nullable Authentication> authentication,
-			MethodInvocation invocation, Object filterObject) {
-		EvaluationContext context = expressionHandler.get().createEvaluationContext(authentication, invocation);
-		if (context.getRootObject().getValue() instanceof MethodSecurityExpressionOperations operations) {
-			operations.setFilterObject(filterObject);
+	private static Evaluation evaluate(Attributes attributes, EvaluationContext context) {
+		if (attributes instanceof Query query) {
+			return new Resolved(evaluateQuery(query.expression(), context));
 		}
-		if (context instanceof StandardEvaluationContext standard) {
-			standard.setVariable("filterObject", filterObject);
+		if (attributes instanceof Target target) {
+			Object resource = target.resource().value(context);
+			Expression expression = target.context();
+			Map<String, @Nullable Object> cedarContext = expression != null
+					? toContext(expression, expression.getValue(context))
+					: Map.of();
+			return resource != null ? new Resolved(new AuthorizationQuery(target.action(), resource, cedarContext))
+					: new NullResource(target.action(), target.resource().description());
 		}
-		return context;
+		throw new IllegalStateException("Cannot evaluate " + attributes + " before or after a method call");
 	}
 
 	private static AuthorizationQuery evaluateQuery(Expression expression, EvaluationContext context) {
@@ -170,94 +163,207 @@ final class AvpExpressionEvaluator {
 				"query expression '" + expression.getExpressionString() + "' must evaluate to an AuthorizationQuery");
 	}
 
-	@Nullable
-	private Attributes parse(Method method, Class<?> targetClass, Class<? extends Annotation> annotationType) {
-		MergedAnnotation<? extends Annotation> annotation = find(method, targetClass, annotationType);
-		if (annotation == null) {
-			return null;
+	/**
+	 * Copies the value of a {@code context} expression into a Cedar context. {@code null} means no context; any other
+	 * value must be a Map with String keys.
+	 */
+	private static Map<String, @Nullable Object> toContext(Expression expression, @Nullable Object value) {
+		if (value == null) {
+			return Map.of();
 		}
-		ExpressionParser parser = expressionHandler.get().getExpressionParser();
+		if (!(value instanceof Map<?, ?> map)) {
+			throw new IllegalArgumentException("context expression '" + expression.getExpressionString()
+					+ "' must evaluate to a Map, got " + value.getClass().getName());
+		}
+		Map<String, @Nullable Object> result = new LinkedHashMap<>();
+		map.forEach((key, element) -> {
+			if (!(key instanceof String text)) {
+				throw new IllegalArgumentException("context expression '" + expression.getExpressionString()
+						+ "' keys must be Strings, got " + key);
+			}
+			result.put(text, element);
+		});
+		return result;
+	}
+
+	private static void setFilterObject(EvaluationContext context, Object filterObject) {
+		if (context.getRootObject().getValue() instanceof MethodSecurityExpressionOperations operations) {
+			operations.setFilterObject(filterObject);
+		}
+		if (context instanceof StandardEvaluationContext standard) {
+			standard.setVariable("filterObject", filterObject);
+		}
+	}
+
+	/**
+	 * Parses {@link AvpPreAuthorize} and {@link AvpPostAuthorize}. A {@code resource} that differs from the
+	 * annotation's default counts as set, so the {@code returnObject} default of {@code @AvpPostAuthorize} can be
+	 * combined with {@code resourceType} and {@code resourceId}.
+	 */
+	private Attributes parseAuthorization(MergedAnnotation<?> annotation, Method method) {
+		String description = "@" + annotation.getType().getSimpleName() + " on " + method;
+		String query = annotation.getString("query");
 		String action = annotation.getString("action");
-		String contextExpression = annotation.getString("context");
-		String queryExpression = annotation.getString("query");
-		TokenModeOverride tokenMode = annotation.getEnum("tokenMode", TokenModeOverride.class);
-		if (StringUtils.hasText(queryExpression)) {
-			boolean convenienceAttributes = StringUtils.hasText(action) || StringUtils.hasText(contextExpression);
-			if (annotationType != AvpPostFilter.class) {
-				String resource = annotation.getString("resource");
-				String resourceType = annotation.getString("resourceType");
-				String resourceId = annotation.getString("resourceId");
-				boolean explicitResource = StringUtils.hasText(resource)
-						&& !(annotationType == AvpPostAuthorize.class && "returnObject".equals(resource));
-				convenienceAttributes = convenienceAttributes || explicitResource || StringUtils.hasText(resourceType)
-						|| StringUtils.hasText(resourceId);
-			}
-			if (convenienceAttributes) {
-				throw new IllegalStateException("@" + annotationType.getSimpleName() + " on " + method
-						+ " cannot combine query with action, resource, resourceType, resourceId or context");
-			}
-			return new Attributes(null, null, null, null, null, tokenMode, parser.parseExpression(queryExpression));
-		}
-		if (annotationType == AvpPostFilter.class) {
-			if (!StringUtils.hasText(action)) {
-				throw new IllegalStateException(
-						"@AvpPostFilter on " + method + " needs an action or a query expression");
-			}
-			return new Attributes(action, null, null, null,
-					StringUtils.hasText(contextExpression) ? parser.parseExpression(contextExpression) : null,
-					tokenMode, null);
-		}
-		if (!StringUtils.hasText(action)) {
-			action = StringUtils.capitalize(method.getName());
-		}
+		String context = annotation.getString("context");
 		String resource = annotation.getString("resource");
 		String resourceType = annotation.getString("resourceType");
 		String resourceId = annotation.getString("resourceId");
+		boolean explicitResource = !resource.equals(annotation.getDefaultValue("resource", String.class).orElse(""));
+		if (StringUtils.hasText(query)) {
+			if (StringUtils.hasText(action) || StringUtils.hasText(context) || explicitResource
+					|| StringUtils.hasText(resourceType) || StringUtils.hasText(resourceId)) {
+				throw new IllegalStateException(description
+						+ " cannot combine query with action, resource, resourceType, resourceId or context");
+			}
+			return new Query(parse(query));
+		}
 		boolean byId = StringUtils.hasText(resourceId);
 		if (byId != StringUtils.hasText(resourceType)) {
-			throw new IllegalStateException("@" + annotationType.getSimpleName() + " on " + method
-					+ " must set resourceType and resourceId together");
+			throw new IllegalStateException(description + " must set resourceType and resourceId together");
 		}
-		boolean explicitResource = StringUtils.hasText(resource)
-				&& !(annotationType == AvpPostAuthorize.class && "returnObject".equals(resource));
 		if (byId && explicitResource) {
-			throw new IllegalStateException("@" + annotationType.getSimpleName() + " on " + method
-					+ " sets both resource and resourceType/resourceId; use one");
+			throw new IllegalStateException(description + " sets both resource and resourceType/resourceId; use one");
 		}
 		if (!byId && !StringUtils.hasText(resource)) {
-			throw new IllegalStateException("@" + annotationType.getSimpleName() + " on " + method
-					+ " needs a resource expression or resourceType and resourceId");
+			throw new IllegalStateException(
+					description + " needs a resource expression or resourceType and resourceId");
 		}
-		return new Attributes(action, byId ? null : parser.parseExpression(resource), byId ? resourceType : null,
-				byId ? parser.parseExpression(resourceId) : null,
-				StringUtils.hasText(contextExpression) ? parser.parseExpression(contextExpression) : null, tokenMode,
-				null);
+		Resource target = byId ? new TypedResource(resourceType, parse(resourceId))
+				: new ResourceExpression(parse(resource));
+		return new Target(StringUtils.hasText(action) ? action : StringUtils.capitalize(method.getName()), target,
+				parseIfSet(context));
+	}
+
+	private Attributes parseFilter(MergedAnnotation<?> annotation, Method method) {
+		String description = "@AvpPostFilter on " + method;
+		String query = annotation.getString("query");
+		String action = annotation.getString("action");
+		String context = annotation.getString("context");
+		if (StringUtils.hasText(query)) {
+			if (StringUtils.hasText(action) || StringUtils.hasText(context)) {
+				throw new IllegalStateException(description + " cannot combine query with action or context");
+			}
+			return new Query(parse(query));
+		}
+		if (!StringUtils.hasText(action)) {
+			throw new IllegalStateException(description + " needs an action or a query expression");
+		}
+		return new Filter(action, parseIfSet(context));
+	}
+
+	private Expression parse(String expression) {
+		return expressionHandler.get().getExpressionParser().parseExpression(expression);
 	}
 
 	@Nullable
-	private static MergedAnnotation<? extends Annotation> find(Method method, Class<?> targetClass,
-			Class<? extends Annotation> annotationType) {
-		Method specificMethod = AopUtils.getMostSpecificMethod(method, targetClass);
-		for (MergedAnnotations annotations : new MergedAnnotations[] {
-				MergedAnnotations.from(specificMethod, MergedAnnotations.SearchStrategy.TYPE_HIERARCHY),
-				MergedAnnotations.from(method, MergedAnnotations.SearchStrategy.TYPE_HIERARCHY),
-				MergedAnnotations.from(targetClass, MergedAnnotations.SearchStrategy.TYPE_HIERARCHY),
-				MergedAnnotations.from(method.getDeclaringClass(), MergedAnnotations.SearchStrategy.TYPE_HIERARCHY) }) {
-			MergedAnnotation<? extends Annotation> annotation = annotations.get(annotationType);
-			if (annotation.isPresent()) {
-				return annotation;
-			}
+	private Expression parseIfSet(String expression) {
+		return StringUtils.hasText(expression) ? parse(expression) : null;
+	}
+
+	/**
+	 * The parsed attributes of an annotation: a {@link Query}, a {@link Target} or a {@link Filter}.
+	 */
+	interface Attributes {
+	}
+
+	/**
+	 * A {@code query} expression that evaluates to an {@link AuthorizationQuery}.
+	 */
+	record Query(Expression expression) implements Attributes {
+	}
+
+	/**
+	 * The convenience attributes of {@link AvpPreAuthorize} and {@link AvpPostAuthorize}.
+	 */
+	record Target(String action, Resource resource, @Nullable Expression context) implements Attributes {
+	}
+
+	/**
+	 * The convenience attributes of {@link AvpPostFilter}; each element is the resource.
+	 */
+	record Filter(String action, @Nullable Expression context) implements Attributes {
+	}
+
+	/**
+	 * Where the resource of a {@link Target} comes from.
+	 */
+	interface Resource {
+
+		@Nullable
+		Object value(EvaluationContext context);
+
+		String description();
+	}
+
+	/**
+	 * A {@code resource} expression, for example {@code #photo} or {@code returnObject}.
+	 */
+	static final class ResourceExpression implements Resource {
+
+		private final Expression expression;
+
+		ResourceExpression(Expression expression) {
+			this.expression = expression;
 		}
-		return null;
+
+		@Override
+		@Nullable
+		public Object value(EvaluationContext context) {
+			return unwrap(expression.getValue(context));
+		}
+
+		@Override
+		public String description() {
+			return "resource expression '" + expression.getExpressionString() + "'";
+		}
 	}
 
-	public record Attributes(@Nullable String action, @Nullable Expression resource, @Nullable String resourceType,
-			@Nullable Expression resourceId, @Nullable Expression context, TokenModeOverride tokenMode,
-			@Nullable Expression query) {
+	/**
+	 * Returns the value of an {@link Optional}, or {@code null} when it is empty, so an {@code Optional<Photo>} return
+	 * value is authorized as its photo, and an empty one as a {@code null} resource.
+	 */
+	@Nullable
+	private static Object unwrap(@Nullable Object value) {
+		return value instanceof Optional<?> optional ? optional.orElse(null) : value;
 	}
 
-	public record Target(String action, @Nullable Object resource, Map<String, ?> context, TokenModeOverride tokenMode,
-			@Nullable AuthorizationQuery query) {
+	/**
+	 * A {@code resourceType} with a {@code resourceId} expression, sent as an {@link EntityRef}.
+	 */
+	static final class TypedResource implements Resource {
+
+		private final String type;
+
+		private final Expression id;
+
+		TypedResource(String type, Expression id) {
+			this.type = type;
+			this.id = id;
+		}
+
+		@Override
+		@Nullable
+		public Object value(EvaluationContext context) {
+			Object value = unwrap(id.getValue(context));
+			return value != null ? EntityRef.of(type, value) : null;
+		}
+
+		@Override
+		public String description() {
+			return "resourceId expression '" + id.getExpressionString() + "'";
+		}
+	}
+
+	/**
+	 * The evaluated target of an annotation: either {@link Resolved} or {@link NullResource}.
+	 */
+	interface Evaluation {
+	}
+
+	record Resolved(AuthorizationQuery query) implements Evaluation {
+	}
+
+	record NullResource(String action, String source) implements Evaluation {
 	}
 
 	private record CacheKey(Method method, Class<?> targetClass, Class<? extends Annotation> annotationType) {

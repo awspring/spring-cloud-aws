@@ -15,33 +15,25 @@
  */
 package io.awspring.cloud.verifiedpermissions;
 
-import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 
 /**
- * Immutable destination and naming rules for one authorization call.
+ * The policy store an authorization request is sent to, and the Cedar namespace added to entity and action types that
+ * do not have one.
  *
- * @param policyStoreId policy store id or alias
- * @param namespace Cedar namespace, if any
- * @param tokenManagedEntityTypes entity types supplied by the selected identity source
- * @param cachePartition application-controlled cache partition or policy epoch
+ * @param policyStoreId policy store id or alias; must not be blank
+ * @param namespace Cedar namespace, or {@code null} for none; must not be blank
  * @author Matej Nedic
  * @since 4.3.0
  */
-public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace, Set<String> tokenManagedEntityTypes,
-		String cachePartition) {
+public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
 
 	public PolicyStoreTarget {
-		Assert.hasText(policyStoreId, "policyStoreId must not be empty");
-		namespace = StringUtils.hasText(namespace) ? namespace : null;
-		tokenManagedEntityTypes = Set.copyOf(tokenManagedEntityTypes);
-		Assert.hasText(cachePartition, "cachePartition must not be empty");
-	}
-
-	public PolicyStoreTarget(String policyStoreId, @Nullable String namespace) {
-		this(policyStoreId, namespace, Set.of(), policyStoreId);
+		Assert.hasText(policyStoreId, "policyStoreId must not be blank");
+		Assert.isTrue(namespace == null || StringUtils.hasText(namespace),
+				"namespace must be null or not blank");
 	}
 
 	/**
@@ -49,13 +41,5 @@ public record PolicyStoreTarget(String policyStoreId, @Nullable String namespace
 	 */
 	public String qualifyType(String type) {
 		return namespace == null || type.contains("::") ? type : namespace + "::" + type;
-	}
-
-	/**
-	 * Returns the reference with its type qualified by {@link #qualifyType(String)}.
-	 */
-	public EntityRef qualify(EntityRef ref) {
-		String type = qualifyType(ref.type());
-		return type.equals(ref.type()) ? ref : new EntityRef(type, ref.id());
 	}
 }

@@ -15,7 +15,8 @@
  */
 
 /**
- * Auto-configuration for Amazon Verified Permissions integrations.
+ * Auto-configuration for the experimental Amazon Verified Permissions integration. APIs and behavior may change before
+ * the integration is declared stable.
  */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.autoconfigure.verifiedpermissions;

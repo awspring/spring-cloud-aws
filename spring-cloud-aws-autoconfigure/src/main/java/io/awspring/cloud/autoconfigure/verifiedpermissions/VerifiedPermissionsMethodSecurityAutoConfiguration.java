@@ -26,23 +26,27 @@ import org.springframework.aop.Advisor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Role;
+import org.springframework.security.access.PermissionEvaluator;
 import org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler;
 import org.springframework.security.access.expression.method.MethodSecurityExpressionHandler;
+import org.springframework.security.access.hierarchicalroles.RoleHierarchy;
 import org.springframework.security.authorization.AuthorizationEventPublisher;
 import org.springframework.security.authorization.AuthorizationManager;
-import org.springframework.security.authorization.ObservationAuthorizationManager;
-import org.springframework.security.authorization.SpringAuthorizationEventPublisher;
+import org.springframework.security.authorization.method.AuthorizationInterceptorsOrder;
 import org.springframework.security.authorization.method.AuthorizationManagerAfterMethodInterceptor;
 import org.springframework.security.authorization.method.AuthorizationManagerBeforeMethodInterceptor;
 import org.springframework.security.authorization.method.MethodInvocationResult;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.core.GrantedAuthorityDefaults;
 import org.springframework.security.core.context.SecurityContextHolderStrategy;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.function.SingletonSupplier;
 
 /**
@@ -53,79 +57,146 @@ import org.springframework.util.function.SingletonSupplier;
  */
 @AutoConfiguration(after = { VerifiedPermissionsAutoConfiguration.class,
 		VerifiedPermissionsSecurityAutoConfiguration.class })
-@ConditionalOnClass(name = { "org.springframework.security.authorization.AuthorizationManager",
+@ConditionalOnClass(name = {
+		"io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorizeAuthorizationManager",
+		"org.springframework.security.authorization.AuthorizationManager",
 		"org.springframework.security.access.expression.method.MethodSecurityExpressionHandler",
 		"org.springframework.security.access.expression.method.DefaultMethodSecurityExpressionHandler",
 		"org.springframework.security.core.context.SecurityContextHolderStrategy", "org.springframework.aop.Advisor",
 		"org.aopalliance.intercept.MethodInvocation" })
-@ConditionalOnProperty(name = "spring.cloud.aws.verified-permissions.enabled", havingValue = "true", matchIfMissing = true)
-@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-		+ ".method-security", name = "enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = { "enabled",
+		"method-security.enabled" }, matchIfMissing = true)
 public class VerifiedPermissionsMethodSecurityAutoConfiguration {
+
+	private static final boolean SECURITY_CONFIG_PRESENT = ClassUtils.isPresent(
+			"org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity",
+			VerifiedPermissionsMethodSecurityAutoConfiguration.class.getClassLoader());
 
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-	static Advisor avpPreAuthorizeAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
-			ObjectProvider<MethodSecurityExpressionHandler> handlers,
+	static Advisor avpPreAuthorizeAdvisor(ObjectProvider<MethodSecurityExpressionHandler> handlers,
 			ObjectProvider<ObservationRegistry> observationRegistry,
 			ObjectProvider<AuthorizationEventPublisher> eventPublisher,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy, ApplicationContext context) {
-		AuthorizationManager<MethodInvocation> manager = new AvpPreAuthorizeAuthorizationManager(
-				SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
-		ObservationRegistry registry = observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
-		manager = new ObservationAuthorizationManager<>(registry, manager);
+		AvpPreAuthorizeAuthorizationManager avpManager = new AvpPreAuthorizeAuthorizationManager(authorizer(context),
+				expressionHandler(handlers, context));
+		avpManager.setApplicationContext(context);
+		AuthorizationManager<MethodInvocation> manager = new DeferringObservationAuthorizationManager<>(
+				observationRegistry, avpManager);
 		AuthorizationManagerBeforeMethodInterceptor interceptor = AvpPreAuthorizeAuthorizationManager
 				.interceptor(manager);
+		interceptor
+				.setOrder(AuthorizationInterceptorsOrder.PRE_AUTHORIZE.getOrder() + methodSecurityOffset(context) + 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
-		interceptor.setAuthorizationEventPublisher(
-				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
+		eventPublisher.ifAvailable(interceptor::setAuthorizationEventPublisher);
 		return interceptor;
 	}
 
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-	static Advisor avpPostAuthorizeAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
-			ObjectProvider<MethodSecurityExpressionHandler> handlers,
+	static Advisor avpPostAuthorizeAdvisor(ObjectProvider<MethodSecurityExpressionHandler> handlers,
 			ObjectProvider<ObservationRegistry> observationRegistry,
 			ObjectProvider<AuthorizationEventPublisher> eventPublisher,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy,
 			VerifiedPermissionsProperties properties, ApplicationContext context) {
-		AuthorizationManager<MethodInvocationResult> manager = new AvpPostAuthorizeAuthorizationManager(
-				SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context),
-				properties.getMethodSecurity().isDenyNullPostResource());
-		ObservationRegistry registry = observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP);
-		manager = new ObservationAuthorizationManager<>(registry, manager);
+		AvpPostAuthorizeAuthorizationManager avpManager = new AvpPostAuthorizeAuthorizationManager(authorizer(context),
+				expressionHandler(handlers, context), properties.getMethodSecurity().isDenyNullPostResource());
+		avpManager.setApplicationContext(context);
+		AuthorizationManager<MethodInvocationResult> manager = new DeferringObservationAuthorizationManager<>(
+				observationRegistry, avpManager);
 		AuthorizationManagerAfterMethodInterceptor interceptor = AvpPostAuthorizeAuthorizationManager
 				.interceptor(manager);
+		interceptor
+				.setOrder(AuthorizationInterceptorsOrder.POST_AUTHORIZE.getOrder() + methodSecurityOffset(context) - 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
-		interceptor.setAuthorizationEventPublisher(
-				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
+		eventPublisher.ifAvailable(interceptor::setAuthorizationEventPublisher);
 		return interceptor;
 	}
 
 	@Bean
 	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-	static Advisor avpPostFilterAdvisor(ObjectProvider<VerifiedPermissionsAuthorizer> authorizer,
-			ObjectProvider<MethodSecurityExpressionHandler> handlers,
-			ObjectProvider<ObservationRegistry> observationRegistry,
-			ObjectProvider<AuthorizationEventPublisher> eventPublisher,
+	static Advisor avpPostAuthorizeAsynchronousReturnCheck(ObjectProvider<MethodSecurityExpressionHandler> handlers,
+			VerifiedPermissionsProperties properties, ApplicationContext context) {
+		return new AvpPostAuthorizeAuthorizationManager(authorizer(context), expressionHandler(handlers, context),
+				properties.getMethodSecurity().isDenyNullPostResource()).asynchronousReturnCheck();
+	}
+
+	@Bean
+	@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+	static Advisor avpPostFilterAdvisor(ObjectProvider<MethodSecurityExpressionHandler> handlers,
 			ObjectProvider<SecurityContextHolderStrategy> securityContextHolderStrategy, ApplicationContext context) {
-		AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(
-				SingletonSupplier.of(authorizer::getObject), expressionHandler(handlers, context));
+		AvpPostFilterMethodInterceptor interceptor = new AvpPostFilterMethodInterceptor(authorizer(context),
+				expressionHandler(handlers, context));
+		interceptor.setOrder(AuthorizationInterceptorsOrder.POST_FILTER.getOrder() + methodSecurityOffset(context) - 1);
 		securityContextHolderStrategy.ifAvailable(interceptor::setSecurityContextHolderStrategy);
-		interceptor.setObservationRegistry(observationRegistry.getIfAvailable(() -> ObservationRegistry.NOOP));
-		interceptor.setAuthorizationEventPublisher(
-				eventPublisher.getIfAvailable(() -> new SpringAuthorizationEventPublisher(context)));
 		return interceptor;
+	}
+
+	/**
+	 * The AVP annotations use the authorizer named {@code avp}, the same one as the {@code @avp} SpEL bean.
+	 * {@link VerifiedPermissionsSecurityAutoConfiguration} makes sure that name points to exactly one authorizer.
+	 */
+	private static Supplier<VerifiedPermissionsAuthorizer> authorizer(ApplicationContext context) {
+		return SingletonSupplier.of(() -> context.getBean(VerifiedPermissionsSecurityAutoConfiguration.AUTHORIZER_BEAN,
+				VerifiedPermissionsAuthorizer.class));
+	}
+
+	/**
+	 * Spring Security adds the {@code offset} of {@code @EnableMethodSecurity} to the order of its own advisors, so the
+	 * AVP advisors add it too and keep their place next to them. Without {@code @EnableMethodSecurity} it is 0.
+	 */
+	private static int methodSecurityOffset(ApplicationContext context) {
+		return SECURITY_CONFIG_PRESENT ? SecurityConfigSupport.methodSecurityOffset(context) : 0;
 	}
 
 	static Supplier<MethodSecurityExpressionHandler> expressionHandler(
 			ObjectProvider<MethodSecurityExpressionHandler> expressionHandler, ApplicationContext context) {
-		return SingletonSupplier.of(() -> expressionHandler.getIfAvailable(() -> {
-			DefaultMethodSecurityExpressionHandler handler = new DefaultMethodSecurityExpressionHandler();
-			handler.setApplicationContext(context);
-			return handler;
-		}));
+		return SingletonSupplier.of(() -> expressionHandler.getIfAvailable(() -> defaultExpressionHandler(context)));
+	}
+
+	/**
+	 * Configures the handler like the one {@code @EnableMethodSecurity} creates for its own annotations: with the
+	 * application's {@code RoleHierarchy}, {@code PermissionEvaluator} and {@code GrantedAuthorityDefaults} beans,
+	 * through the same setters that Spring Security's {@code PrePostMethodSecurityConfiguration} calls.
+	 */
+	@SuppressWarnings("deprecation")
+	private static MethodSecurityExpressionHandler defaultExpressionHandler(ApplicationContext context) {
+		DefaultMethodSecurityExpressionHandler handler = new DefaultMethodSecurityExpressionHandler();
+		handler.setApplicationContext(context);
+		context.getBeanProvider(RoleHierarchy.class).ifAvailable(handler::setRoleHierarchy);
+		context.getBeanProvider(PermissionEvaluator.class).ifAvailable(handler::setPermissionEvaluator);
+		if (SECURITY_CONFIG_PRESENT) {
+			SecurityConfigSupport.applyGrantedAuthorityDefaults(context, handler);
+		}
+		return handler;
+	}
+
+	/**
+	 * Keeps the types of the optional {@code spring-security-config}, {@code EnableMethodSecurity} and
+	 * {@code GrantedAuthorityDefaults}, out of the method signatures of the auto-configuration class.
+	 */
+	private static final class SecurityConfigSupport {
+
+		/**
+		 * Reads the offset from the bean definition that carries {@code @EnableMethodSecurity}, without creating beans.
+		 */
+		static int methodSecurityOffset(ApplicationContext context) {
+			for (String name : context.getBeanDefinitionNames()) {
+				EnableMethodSecurity enableMethodSecurity = context.findAnnotationOnBean(name,
+						EnableMethodSecurity.class, false);
+				if (enableMethodSecurity != null) {
+					return enableMethodSecurity.offset();
+				}
+			}
+			return 0;
+		}
+
+		@SuppressWarnings("deprecation")
+		static void applyGrantedAuthorityDefaults(ApplicationContext context,
+				DefaultMethodSecurityExpressionHandler handler) {
+			context.getBeanProvider(GrantedAuthorityDefaults.class)
+					.ifAvailable(defaults -> handler.setDefaultRolePrefix(defaults.getRolePrefix()));
+		}
 	}
 
 	/**

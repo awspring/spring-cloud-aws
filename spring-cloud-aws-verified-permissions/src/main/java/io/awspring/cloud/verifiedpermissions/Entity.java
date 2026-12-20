@@ -16,7 +16,6 @@
 package io.awspring.cloud.verifiedpermissions;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -32,6 +31,9 @@ import org.springframework.util.Assert;
  * types (Cedar {@code datetime}), {@link java.time.Duration} (Cedar {@code duration}), {@link EntityRef}, {@link Map}
  * (Cedar record), {@link java.util.Collection} or array (Cedar set), {@link ExtensionValue}, or an SDK
  * {@link software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue}. {@code null} values are left out.
+ * <p>
+ * The attributes are copied deeply when the entity is created, so later changes to nested maps, collections or arrays
+ * do not change it. Arrays are stored as lists, so entities with equal array contents are equal.
  *
  * @param ref the entity identifier
  * @param attributes the entity attributes
@@ -43,7 +45,9 @@ public record Entity(EntityRef ref, Map<String, @Nullable Object> attributes, Se
 
 	public Entity {
 		Assert.notNull(ref, "ref must not be null");
-		attributes = Collections.unmodifiableMap(new LinkedHashMap<>(attributes));
+		Assert.notNull(attributes, "attributes must not be null");
+		Assert.notNull(parents, "parents must not be null");
+		attributes = NestedValues.copy(attributes, "entity " + ref);
 		parents = Collections.unmodifiableSet(new LinkedHashSet<>(parents));
 	}
 
@@ -57,7 +61,6 @@ public record Entity(EntityRef ref, Map<String, @Nullable Object> attributes, Se
 
 	@Override
 	public String toString() {
-		// attribute values are deliberately left out: they may contain personal data
 		return "Entity[" + ref + ", attributes=" + attributes.keySet() + ", parents=" + parents + "]";
 	}
 }

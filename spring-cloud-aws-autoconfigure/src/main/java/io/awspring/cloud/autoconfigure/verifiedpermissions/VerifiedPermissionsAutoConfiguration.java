@@ -23,23 +23,15 @@ import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
-import io.awspring.cloud.verifiedpermissions.cache.ConcurrentDecisionCache;
-import io.awspring.cloud.verifiedpermissions.cache.DecisionCache;
-import io.awspring.cloud.verifiedpermissions.cache.NoOpDecisionCache;
 import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.DefaultEntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityGraphResolver;
-import io.awspring.cloud.verifiedpermissions.mapping.EntityLoader;
+import java.time.format.DateTimeFormatter;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 
 /**
@@ -53,7 +45,7 @@ import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsCl
 @AutoConfiguration(after = { CredentialsProviderAutoConfiguration.class, RegionProviderAutoConfiguration.class })
 @EnableConfigurationProperties(VerifiedPermissionsProperties.class)
 @ConditionalOnClass({ VerifiedPermissionsClient.class, VerifiedPermissionsTemplate.class })
-@ConditionalOnProperty(name = "spring.cloud.aws.verified-permissions.enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnBooleanProperty(prefix = VerifiedPermissionsProperties.PREFIX, name = "enabled", matchIfMissing = true)
 public class VerifiedPermissionsAutoConfiguration {
 
 	@Bean
@@ -69,8 +61,12 @@ public class VerifiedPermissionsAutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingBean
-	public VerifiedPermissionsRequestFactory verifiedPermissionsRequestFactory() {
-		return new VerifiedPermissionsRequestFactory();
+	public VerifiedPermissionsRequestFactory verifiedPermissionsRequestFactory(
+			VerifiedPermissionsProperties properties) {
+		VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
+		requestFactory.setMaxBatchSize(properties.getMaxBatchSize());
+		requestFactory.setDatetimeFormatter(DateTimeFormatter.ofPattern(properties.getDatetimePattern()));
+		return requestFactory;
 	}
 
 	@Bean
@@ -84,72 +80,5 @@ public class VerifiedPermissionsAutoConfiguration {
 	@ConditionalOnMissingBean
 	public AnnotatedEntityResolver annotatedEntityResolver() {
 		return new AnnotatedEntityResolver();
-	}
-
-	@Bean
-	@ConditionalOnMissingBean
-	public EntityGraphResolver verifiedPermissionsEntityGraphResolver(ObjectProvider<EntityLoader> loaders,
-			VerifiedPermissionsProperties properties) {
-		return new DefaultEntityGraphResolver(loaders.orderedStream().toList(),
-				properties.getEntityLoading().getMaxDepth());
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "false", matchIfMissing = true)
-	static class DisabledCacheConfiguration {
-
-		@Bean
-		DecisionCache verifiedPermissionsDecisionCache() {
-			return new NoOpDecisionCache();
-		}
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "concurrent")
-	static class ConcurrentCacheConfiguration {
-
-		@Bean
-		DecisionCache verifiedPermissionsDecisionCache(VerifiedPermissionsProperties properties) {
-			return new ConcurrentDecisionCache(Math.toIntExact(properties.getCache().getMaxSize()));
-		}
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnClass(name = "com.github.benmanes.caffeine.cache.Caffeine")
-	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "caffeine", matchIfMissing = true)
-	static class CaffeineCacheConfiguration {
-
-		@Bean
-		DecisionCache verifiedPermissionsDecisionCache(VerifiedPermissionsProperties properties) {
-			return new CaffeineDecisionCache(properties.getCache().getMaxSize());
-		}
-	}
-
-	@Configuration(proxyBeanMethods = false)
-	@ConditionalOnMissingClass("com.github.benmanes.caffeine.cache.Caffeine")
-	@ConditionalOnMissingBean(DecisionCache.class)
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "enabled", havingValue = "true")
-	@ConditionalOnProperty(prefix = VerifiedPermissionsProperties.PREFIX
-			+ ".cache", name = "strategy", havingValue = "caffeine", matchIfMissing = true)
-	static class MissingCaffeineConfiguration {
-
-		@Bean
-		DecisionCache verifiedPermissionsDecisionCache() {
-			throw new InvalidConfigurationPropertyValueException(
-					VerifiedPermissionsProperties.PREFIX + ".cache.strategy", "caffeine",
-					"Caffeine is not on the classpath. Add com.github.ben-manes.caffeine:caffeine for production, use"
-							+ " strategy=concurrent for tests and small applications, or define a DecisionCache bean.");
-		}
 	}
 }

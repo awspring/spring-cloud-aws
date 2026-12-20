@@ -22,8 +22,8 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks a field (or record component) of an {@link AvpEntity} that holds the id, or a collection of ids, of parent
- * entities. Policies can then use {@code resource in Album::"a1"}.
+ * Marks a field (or record component) of an {@link AvpEntity} that holds the id, or a collection or array of ids, of
+ * parent entities. Policies can then use {@code resource in Album::"a1"}.
  *
  * @author Matej Nedic
  * @since 4.3.0

@@ -16,6 +16,7 @@
 package io.awspring.cloud.verifiedpermissions;
 
 import java.util.List;
+import org.springframework.util.Assert;
 
 /**
  * The answer Verified Permissions gave to one authorization question.
@@ -32,14 +33,26 @@ import java.util.List;
 public record AuthorizationOutcome(boolean allowed, List<String> determiningPolicies, List<String> errors) {
 
 	public AuthorizationOutcome {
+		Assert.notNull(determiningPolicies, "determiningPolicies must not be null");
+		Assert.notNull(errors, "errors must not be null");
 		determiningPolicies = List.copyOf(determiningPolicies);
 		errors = List.copyOf(errors);
 	}
 
+	/**
+	 * Creates an {@code ALLOW} outcome, for example in a test double of {@link VerifiedPermissionsOperations}.
+	 * @param determiningPolicies ids of the policies that produced the decision
+	 * @return the outcome
+	 */
 	public static AuthorizationOutcome allow(String... determiningPolicies) {
 		return new AuthorizationOutcome(true, List.of(determiningPolicies), List.of());
 	}
 
+	/**
+	 * Creates a {@code DENY} outcome, for example in a test double of {@link VerifiedPermissionsOperations}.
+	 * @param determiningPolicies ids of the policies that produced the decision
+	 * @return the outcome
+	 */
 	public static AuthorizationOutcome deny(String... determiningPolicies) {
 		return new AuthorizationOutcome(false, List.of(determiningPolicies), List.of());
 	}

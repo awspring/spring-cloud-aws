@@ -22,6 +22,9 @@ import org.springframework.security.core.Authentication;
 /**
  * Turns the current Spring Security {@link Authentication} into the principal of a Verified Permissions request.
  * Declare a bean to replace {@link DefaultPrincipalResolver}.
+ * <p>
+ * {@link VerifiedPermissionsAuthorizer} calls the resolver only for an authenticated, non-anonymous caller; every other
+ * caller is denied before.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -30,10 +33,11 @@ import org.springframework.security.core.Authentication;
 public interface PrincipalResolver {
 
 	/**
-	 * @param authentication the current authentication, may be {@code null}
-	 * @return the principal, or {@code null} when the caller is not authenticated. Access is then denied without
-	 * calling Verified Permissions.
+	 * @param authentication the authenticated, non-anonymous authentication
+	 * @param tokenMode how the principal is sent
+	 * @return the principal, or {@code null} to deny the call without calling Verified Permissions, as for an
+	 * unauthenticated caller
 	 */
 	@Nullable
-	PrincipalSource resolve(@Nullable Authentication authentication, TokenMode tokenMode);
+	PrincipalSource resolve(Authentication authentication, TokenMode tokenMode);
 }

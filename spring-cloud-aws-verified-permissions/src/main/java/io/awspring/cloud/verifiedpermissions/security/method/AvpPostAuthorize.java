@@ -15,7 +15,6 @@
  */
 package io.awspring.cloud.verifiedpermissions.security.method;
 
-import io.awspring.cloud.verifiedpermissions.security.TokenModeOverride;
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
@@ -24,7 +23,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Asks Verified Permissions after the method returned, using the returned object as the resource by default.
+ * Asks Verified Permissions after a blocking method returned, using the returned object as the resource by default.
+ * Reactive publishers and asynchronous wrappers are not supported because their eventual values are not available when
+ * post-authorization runs.
  *
  * <pre class="code">
  * &#64;AvpPostAuthorize(action = "ViewPhoto")
@@ -32,7 +33,15 @@ import java.lang.annotation.Target;
  * </pre>
  *
  * A {@code null} resource is denied unless {@code method-security.deny-null-post-resource} is {@code false}, in which
- * case it is not checked.
+ * case it is not checked. An {@link java.util.Optional} resource or resource id is unwrapped first, so an empty
+ * {@code Optional} counts as a {@code null} resource.
+ * <p>
+ * The return type is checked when the method has returned, so a method that returns a {@code CompletionStage} or a
+ * reactive type runs before the call fails with {@link IllegalStateException}. Annotate blocking methods only.
+ * <p>
+ * A denial throws {@link org.springframework.security.authorization.AuthorizationDeniedException}, unless the method
+ * has a {@link org.springframework.security.authorization.method.HandleAuthorizationDenied} handler, as with
+ * {@code @PostAuthorize}.
  *
  * @author Matej Nedic
  * @since 4.3.0
@@ -66,7 +75,8 @@ public @interface AvpPostAuthorize {
 	String resourceType() default "";
 
 	/**
-	 * SpEL expression for the resource id, used with {@link #resourceType()}, for example {@code returnObject.id}.
+	 * SpEL expression for the resource id, used with {@link #resourceType()}, for example {@code returnObject?.id}. Use
+	 * the null-safe {@code ?.} operator so that a {@code null} return value is handled as a {@code null} resource.
 	 */
 	String resourceId() default "";
 
@@ -74,9 +84,4 @@ public @interface AvpPostAuthorize {
 	 * SpEL expression for the Cedar context; must evaluate to a {@link java.util.Map}.
 	 */
 	String context() default "";
-
-	/**
-	 * Principal mode for this call, or {@link TokenModeOverride#DEFAULT}.
-	 */
-	TokenModeOverride tokenMode() default TokenModeOverride.DEFAULT;
 }

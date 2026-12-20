@@ -15,7 +15,8 @@
  */
 
 /**
- * Amazon Verified Permissions integration: request model and templates.
+ * Experimental Amazon Verified Permissions integration: request model and templates. APIs and behavior may change
+ * before the integration is declared stable.
  */
 @org.jspecify.annotations.NullMarked
 package io.awspring.cloud.verifiedpermissions;
