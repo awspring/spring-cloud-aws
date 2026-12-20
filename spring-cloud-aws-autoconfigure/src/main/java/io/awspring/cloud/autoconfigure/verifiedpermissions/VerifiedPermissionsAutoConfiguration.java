@@ -24,6 +24,7 @@ import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsOperations;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsRequestFactory;
 import io.awspring.cloud.verifiedpermissions.VerifiedPermissionsTemplate;
 import io.awspring.cloud.verifiedpermissions.mapping.AnnotatedEntityResolver;
+import java.time.format.DateTimeFormatter;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
@@ -60,8 +61,12 @@ public class VerifiedPermissionsAutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingBean
-	public VerifiedPermissionsRequestFactory verifiedPermissionsRequestFactory() {
-		return new VerifiedPermissionsRequestFactory();
+	public VerifiedPermissionsRequestFactory verifiedPermissionsRequestFactory(
+			VerifiedPermissionsProperties properties) {
+		VerifiedPermissionsRequestFactory requestFactory = new VerifiedPermissionsRequestFactory();
+		requestFactory.setMaxBatchSize(properties.getMaxBatchSize());
+		requestFactory.setDatetimeFormatter(DateTimeFormatter.ofPattern(properties.getDatetimePattern()));
+		return requestFactory;
 	}
 
 	@Bean

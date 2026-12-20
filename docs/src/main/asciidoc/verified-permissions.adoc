@@ -114,8 +114,8 @@ When a call to Verified Permissions fails, for example through throttling, netwo
 `@AvpPostFilter` authorizes each element of the return value and keeps the allowed elements.
 
 - The declared return type must be `Collection`, `List`, `Set`, `SortedSet`, `NavigableSet`, `Map`, `SortedMap`, `NavigableMap`, `Optional`, `Stream` or an array. Any other return type, including a concrete class such as `ArrayList` or a type variable, is rejected before the method runs. A `Set` or `Map` is returned as a new set or map of the same kind; any other collection is returned as a new list that keeps order and duplicates. For a `Map`, the entry value is the resource when `action` is used, and `filterObject` is the `Map.Entry`; a `query` can choose a different resource. A denied `Optional` value becomes `Optional.empty()`.
-- All elements of a collection, array or map are sent in one `authorizeAll` call, one item per element in element order. `VerifiedPermissionsTemplate` splits it into `BatchIsAuthorized` requests of up to 30 items, or `BatchIsAuthorizedWithToken` in the token modes. A result with exactly one element is sent as `IsAuthorized` (or `IsAuthorizedWithToken`).
-- A returned `Stream` is filtered lazily: up to 30 elements are pulled from the source and authorized in one call before the next ones are pulled, so the source is read only as far as the caller consumes the result, rounded up to the end of the current chunk. A chunk with one element is sent as a single request. Closing the result closes the source.
+- All elements of a collection, array or map are sent in one `authorizeAll` call, one item per element in element order. `VerifiedPermissionsTemplate` splits it into `BatchIsAuthorized` requests of up to `spring.cloud.aws.verified-permissions.max-batch-size` items, 30 by default, or `BatchIsAuthorizedWithToken` in the token modes. A result with exactly one element is sent as `IsAuthorized` (or `IsAuthorizedWithToken`).
+- A returned `Stream` is filtered lazily: up to 30 elements are pulled from the source and authorized in one call before the next ones are pulled, so the source is read only as far as the caller consumes the result, rounded up to the end of the current chunk. The call is split into batch requests of `max-batch-size` items like any other batch call. A chunk with one element is sent as a single request. Closing the result closes the source.
 - Each element is asked about separately, even when two elements are equal; nothing is deduplicated or cached.
 - A `null` element is removed without a check, and so is a `Map` entry with a `null` value when `action` is used.
 - An element whose resource has the identifier of the caller, a related entity, or one of their groups is removed, so that, for example, a list of users can contain the caller. `filterAllowed` and `allowedActions` behave the same way. A single `authorize` call with such a resource fails with `IllegalArgumentException` instead.
@@ -295,7 +295,8 @@ Set<String> actions(@PathVariable String id) {
 - `filterAllowed(resources, action)` returns the resources the user may act on, in input order, using one batch call.
 
 The methods without an `Authentication` argument read it from the `SecurityContextHolderStrategy`; the auto-configured authorizer uses the strategy bean when the application declares one.
-A batch call sends up to 30 questions in each `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` request.
+A batch call is split into `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` requests of up to `spring.cloud.aws.verified-permissions.max-batch-size` questions each, 30 by default.
+If Verified Permissions changes its batch limit, set this property to the new limit.
 The authorizer does not cache decisions, so every call asks Verified Permissions again.
 
 Use the Spring Security `avp` bean and the AVP annotations for authenticated web and application calls.
@@ -370,9 +371,9 @@ Additional entities come only from `AuthorizationQuery.entities()`. Build them f
 Supported attribute types:
 
 - `String`, `boolean` and integral numbers; a `BigInteger` outside Cedar's `long` range fails locally;
-- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Values are written without scientific notation and insignificant trailing zeros are removed. The framework never rounds: values with more than four significant fraction digits, non-finite floating-point values, and values outside Cedar's `-922337203685477.5808` to `922337203685477.5807` range fail locally;
+- `BigDecimal`, `double` and `float`, sent as a Cedar `decimal`. Values are written without scientific notation and insignificant trailing zeros are removed. The framework never rounds: values with more than four significant fraction digits and non-finite floating-point values fail locally. Cedar's `-922337203685477.5808` to `922337203685477.5807` range is checked by Verified Permissions, which rejects the request;
 - `InetAddress`, sent as `ipaddr`; the scope id of an IPv6 address, such as `%en0`, is dropped;
-- `Instant`, `OffsetDateTime` and `ZonedDateTime`, sent as a UTC `datetime` with millisecond precision; a `LocalDateTime` has no offset and is read as UTC, and a `LocalDate` is sent as a date-only `datetime`. Cedar's `datetime` takes four-digit years, so values outside 0000-01-01 to 9999-12-31 UTC fail locally;
+- `Instant`, `OffsetDateTime` and `ZonedDateTime`, converted to UTC and sent as a `datetime` formatted with `spring.cloud.aws.verified-permissions.datetime-pattern`, by default `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` (millisecond precision); a `LocalDateTime` has no offset and is read as UTC, and a `LocalDate` is sent as a date-only `datetime`. Cedar's `datetime` takes four-digit years; values outside 0000-01-01 to 9999-12-31 UTC are sent as they are and rejected by Verified Permissions;
 - `Duration`, sent as `duration` with millisecond precision; finer precision is dropped;
 - collections and arrays, sent as sets;
 - maps, sent as records;
@@ -380,6 +381,7 @@ Supported attribute types:
 - `ExtensionValue`, for giving an extension value as a string;
 - an AWS SDK `AttributeValue`, sent unchanged as an opaque wire value.
 
+Without auto-configuration, set the datetime format and the batch size with `setDatetimeFormatter` and `setMaxBatchSize` on `VerifiedPermissionsRequestFactory`.
 `null` values are left out. The extension types need a Cedar 4 policy store.
 Context and attribute values are copied deeply when a request or `Entity` is created, so later changes to nested maps, collections or arrays do not change it. Arrays are stored as lists.
 Conversion errors name the attribute path and the Java type, never the value, so sensitive attribute values do not end up in logs.
@@ -473,6 +475,8 @@ Verified Permissions checks a token's signature and expiry. It does not contact 
 | `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type for token mode `entity`.
 | `spring.cloud.aws.verified-permissions.group-entity-type` | `Role` | Group type for token mode `entity`.
 | `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups.
+| `spring.cloud.aws.verified-permissions.max-batch-size` | `30` | Maximum items in one `BatchIsAuthorized` or `BatchIsAuthorizedWithToken` request; larger batches are split.
+| `spring.cloud.aws.verified-permissions.datetime-pattern` | `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` | `DateTimeFormatter` pattern of Cedar `datetime` values, applied in UTC.
 | `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the AVP annotation interceptors.
 | `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a null post-authorization resource; when `false` it is not checked.
 | `spring.cloud.aws.verified-permissions.endpoint` | | Overrides the service endpoint.

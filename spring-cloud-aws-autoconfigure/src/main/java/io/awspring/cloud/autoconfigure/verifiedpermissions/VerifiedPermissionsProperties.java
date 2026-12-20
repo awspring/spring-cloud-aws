@@ -17,6 +17,7 @@ package io.awspring.cloud.autoconfigure.verifiedpermissions;
 
 import io.awspring.cloud.autoconfigure.AwsClientProperties;
 import io.awspring.cloud.verifiedpermissions.security.TokenMode;
+import java.time.format.DateTimeFormatter;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.util.StringUtils;
@@ -52,6 +53,16 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 	private String groupEntityType = "Role";
 	/** Prefix removed from authorities mapped to groups. */
 	private String rolePrefix = "ROLE_";
+	/**
+	 * Maximum number of items in one BatchIsAuthorized or BatchIsAuthorizedWithToken request. Larger batches are split
+	 * into several requests.
+	 */
+	private int maxBatchSize = 30;
+	/**
+	 * DateTimeFormatter pattern of Cedar datetime values. Date-time values are converted to UTC before they are
+	 * formatted.
+	 */
+	private String datetimePattern = "uuuu-MM-dd'T'HH:mm:ss.SSS'Z'";
 	private final MethodSecurity methodSecurity = new MethodSecurity();
 
 	@Nullable
@@ -104,6 +115,22 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		this.rolePrefix = rolePrefix;
 	}
 
+	public int getMaxBatchSize() {
+		return maxBatchSize;
+	}
+
+	public void setMaxBatchSize(int maxBatchSize) {
+		this.maxBatchSize = maxBatchSize;
+	}
+
+	public String getDatetimePattern() {
+		return datetimePattern;
+	}
+
+	public void setDatetimePattern(String datetimePattern) {
+		this.datetimePattern = datetimePattern;
+	}
+
 	public MethodSecurity getMethodSecurity() {
 		return methodSecurity;
 	}
@@ -127,6 +154,21 @@ public class VerifiedPermissionsProperties extends AwsClientProperties implement
 		}
 		if (properties.getNamespace() != null && !StringUtils.hasText(properties.getNamespace())) {
 			errors.rejectValue("namespace", "blank", "Namespace must not be blank; leave it unset for no namespace");
+		}
+		if (properties.getMaxBatchSize() <= 0) {
+			errors.rejectValue("maxBatchSize", "positive", "Max batch size must be greater than zero");
+		}
+		if (!StringUtils.hasText(properties.getDatetimePattern())) {
+			errors.rejectValue("datetimePattern", "blank", "Datetime pattern must not be blank");
+		}
+		else {
+			try {
+				DateTimeFormatter.ofPattern(properties.getDatetimePattern());
+			}
+			catch (IllegalArgumentException ex) {
+				errors.rejectValue("datetimePattern", "invalid",
+						"Datetime pattern is not a valid DateTimeFormatter pattern: " + ex.getMessage());
+			}
 		}
 	}
 

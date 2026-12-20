@@ -52,8 +52,9 @@ import software.amazon.awssdk.services.verifiedpermissions.model.EntityItem;
  * <p>
  * The principal always comes from the Spring Security {@link Authentication}, through the {@link PrincipalResolver}; a
  * query cannot override it. Each {@link AuthorizationQuery} becomes one Verified Permissions request, and several
- * queries become one batch call, which the request factory splits into chunks of
- * {@value VerifiedPermissionsRequestFactory#MAX_BATCH_SIZE} items. Resources and additional entities are sent as given.
+ * queries become one batch call, which the request factory splits into chunks of its
+ * {@link VerifiedPermissionsRequestFactory#getMaxBatchSize() maximum batch size}. Resources and additional entities are
+ * sent as given.
  * <p>
  * In {@link TokenMode#ENTITY entity mode}, a resource or additional entity must not have the wire identifier of the
  * authenticated principal, one of its related entities, or one of their direct parents (groups), and an additional

@@ -131,20 +131,19 @@ class VerifiedPermissionsRequestFactoryCedarValueTests {
 	}
 
 	@Test
-	void convertsCedarDecimalBoundariesExactlyAndRejectsTheNextValue() {
+	void convertsCedarDecimalsExactlyAndLeavesTheRangeCheckToVerifiedPermissions() {
 		assertThat(convert(new BigDecimal("-922337203685477.5808")))
 				.isEqualTo(AttributeValue.fromDecimal("-922337203685477.5808"));
 		assertThat(convert(new BigDecimal("922337203685477.5807")))
 				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5807"));
+		assertThat(convert(new BigDecimal("922337203685477.5808")))
+				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5808"));
+		assertThat(convert(new BigDecimal("1E+20"))).isEqualTo(AttributeValue.fromDecimal("100000000000000000000.0"));
 		assertThat(convert(new BigDecimal("1E+3"))).isEqualTo(AttributeValue.fromDecimal("1000.0"));
 		assertThat(convert(new BigDecimal("0.00000"))).isEqualTo(AttributeValue.fromDecimal("0.0"));
 		assertThat(convert(-0.0d)).isEqualTo(AttributeValue.fromDecimal("0.0"));
 		assertThat(convert(0.1f)).isEqualTo(AttributeValue.fromDecimal("0.1"));
 
-		assertThatThrownBy(() -> convert(new BigDecimal("922337203685477.5808")))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the supported range");
-		assertThatThrownBy(() -> convert(new BigDecimal("-922337203685477.5809")))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the supported range");
 		assertThatThrownBy(() -> convert(Map.of("prices", List.of(new BigDecimal("1.00001")))))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("attribute.prices[0]")
 				.hasMessageContaining("without rounding");
@@ -153,7 +152,7 @@ class VerifiedPermissionsRequestFactoryCedarValueTests {
 	}
 
 	@Test
-	void convertsCedarLongAndDatetimeBoundariesAndRejectsValuesJustOutside() {
+	void convertsCedarLongBoundariesAndSendsDatetimesOutsideCedarYears() {
 		BigInteger maxLong = BigInteger.valueOf(Long.MAX_VALUE);
 		assertThat(convert(maxLong)).isEqualTo(AttributeValue.fromLongValue(Long.MAX_VALUE));
 		assertThatThrownBy(() -> convert(List.of(maxLong.add(BigInteger.ONE))))
@@ -168,13 +167,11 @@ class VerifiedPermissionsRequestFactoryCedarValueTests {
 		assertThat(convert(LocalDate.of(0, 1, 1))).isEqualTo(AttributeValue.fromDatetime("0000-01-01"));
 		assertThat(convert(LocalDate.of(9999, 12, 31))).isEqualTo(AttributeValue.fromDatetime("9999-12-31"));
 
-		assertThatThrownBy(() -> convert(min.minusMillis(1))).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("outside the supported range 0000-01-01 to 9999-12-31");
-		assertThatThrownBy(() -> convert(max.plusMillis(1))).isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> convert(OffsetDateTime.of(0, 1, 1, 0, 30, 0, 0, ZoneOffset.ofHours(1))))
-				.isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> convert(LocalDate.of(10000, 1, 1))).isInstanceOf(IllegalArgumentException.class);
-		assertThatThrownBy(() -> convert(LocalDate.of(-1, 12, 31))).isInstanceOf(IllegalArgumentException.class);
+		assertThat(convert(min.minusMillis(1))).isEqualTo(AttributeValue.fromDatetime("-0001-12-31T23:59:59.999Z"));
+		assertThat(convert(max.plusMillis(1))).isEqualTo(AttributeValue.fromDatetime("+10000-01-01T00:00:00.000Z"));
+		assertThat(convert(OffsetDateTime.of(0, 1, 1, 0, 30, 0, 0, ZoneOffset.ofHours(1))))
+				.isEqualTo(AttributeValue.fromDatetime("-0001-12-31T23:30:00.000Z"));
+		assertThat(convert(LocalDate.of(-1, 12, 31))).isEqualTo(AttributeValue.fromDatetime("-0001-12-31"));
 	}
 
 	@Test

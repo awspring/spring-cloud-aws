@@ -50,6 +50,7 @@ import io.awspring.cloud.verifiedpermissions.security.method.AvpPostAuthorize;
 import io.awspring.cloud.verifiedpermissions.security.method.AvpPreAuthorize;
 import java.io.Serializable;
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -208,6 +209,46 @@ class VerifiedPermissionsAutoConfigurationTest {
 			assertThat(context).hasFailed();
 			assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("namespace");
 		});
+	}
+
+	@Test
+	void configuresTheRequestFactoryFromProperties() {
+		contextRunner.run(context -> {
+			VerifiedPermissionsRequestFactory factory = context.getBean(VerifiedPermissionsRequestFactory.class);
+			VerifiedPermissionsProperties properties = context.getBean(VerifiedPermissionsProperties.class);
+			assertThat(properties.getMaxBatchSize())
+					.isEqualTo(VerifiedPermissionsRequestFactory.DEFAULT_MAX_BATCH_SIZE);
+			assertThat(properties.getDatetimePattern())
+					.isEqualTo(VerifiedPermissionsRequestFactory.DEFAULT_DATETIME_PATTERN);
+			assertThat(factory.getMaxBatchSize()).isEqualTo(VerifiedPermissionsRequestFactory.DEFAULT_MAX_BATCH_SIZE);
+			assertThat(factory.attributeValue(new PolicyStoreTarget("ps", null),
+					Instant.parse("2026-03-01T01:30:00.123456Z"), "context.at").datetime())
+					.isEqualTo("2026-03-01T01:30:00.123Z");
+		});
+		contextRunner
+				.withPropertyValues("spring.cloud.aws.verified-permissions.max-batch-size=50",
+						"spring.cloud.aws.verified-permissions.datetime-pattern=uuuu-MM-dd'T'HH:mm:ssXXX")
+				.run(context -> {
+					VerifiedPermissionsRequestFactory factory = context
+							.getBean(VerifiedPermissionsRequestFactory.class);
+					assertThat(factory.getMaxBatchSize()).isEqualTo(50);
+					assertThat(factory.attributeValue(new PolicyStoreTarget("ps", null),
+							Instant.parse("2026-03-01T01:30:00.123Z"), "context.at").datetime())
+							.isEqualTo("2026-03-01T01:30:00Z");
+				});
+	}
+
+	@Test
+	void rejectsAnInvalidMaxBatchSizeOrDatetimePattern() {
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.max-batch-size=0").run(context -> {
+			assertThat(context).hasFailed();
+			assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("maxBatchSize");
+		});
+		contextRunner.withPropertyValues("spring.cloud.aws.verified-permissions.datetime-pattern=uuuu-MM-dd{")
+				.run(context -> {
+					assertThat(context).hasFailed();
+					assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("datetimePattern");
+				});
 	}
 
 	@Test

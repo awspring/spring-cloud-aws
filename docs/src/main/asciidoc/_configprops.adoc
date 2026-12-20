@@ -152,10 +152,12 @@
 |spring.cloud.aws.sqs.observation-enabled | `+++false+++` | 
 |spring.cloud.aws.sqs.queue-not-found-strategy |  | 
 |spring.cloud.aws.sqs.region |  | Overrides the default region.
+|spring.cloud.aws.verified-permissions.datetime-pattern | `+++uuuu-MM-dd'T'HH:mm:ss.SSS'Z'+++` | DateTimeFormatter pattern of Cedar datetime values. Date-time values are converted to UTC before they are formatted.
 |spring.cloud.aws.verified-permissions.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
 |spring.cloud.aws.verified-permissions.enabled | `+++true+++` | Enables Verified Permissions integration.
 |spring.cloud.aws.verified-permissions.endpoint |  | Overrides the default endpoint.
 |spring.cloud.aws.verified-permissions.group-entity-type | `+++Role+++` | Parent type used for mapped authorities.
+|spring.cloud.aws.verified-permissions.max-batch-size | `+++30+++` | Maximum number of items in one BatchIsAuthorized or BatchIsAuthorizedWithToken request. Larger batches are split into several requests.
 |spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource | `+++true+++` | Whether a null post-authorization resource is denied instead of skipped.
 |spring.cloud.aws.verified-permissions.method-security.enabled | `+++true+++` | Whether AVP method-security advisors are registered.
 |spring.cloud.aws.verified-permissions.namespace |  | Cedar namespace added to unqualified types.

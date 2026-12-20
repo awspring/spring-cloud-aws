@@ -19,6 +19,7 @@ import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.InetAddress;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,7 +28,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
@@ -40,6 +40,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
+import org.springframework.util.Assert;
 import software.amazon.awssdk.services.verifiedpermissions.model.ActionIdentifier;
 import software.amazon.awssdk.services.verifiedpermissions.model.AttributeValue;
 import software.amazon.awssdk.services.verifiedpermissions.model.BatchIsAuthorizedInputItem;
@@ -61,37 +62,68 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWithTokenResponse;
 
 /**
- * Stateless, customizable translator between this module's request types ({@link AuthorizationRequest},
+ * Customizable translator between this module's request types ({@link AuthorizationRequest},
  * {@link BatchAuthorizationRequest}) and the AWS SDK Verified Permissions requests and responses.
  * <p>
  * Single and batch request assembly is final, so both forms use the same conversion. Batch requests are split into
- * chunks of {@value #MAX_BATCH_SIZE} items. Applications can override the protected hooks {@link #action},
- * {@link #identifier} and {@link #customAttributeValue} to customize action identifiers, entity identifiers and Cedar
- * value conversion.
+ * chunks of {@link #setMaxBatchSize(int) maxBatchSize} items, {@value #DEFAULT_MAX_BATCH_SIZE} by default. Applications
+ * can override the protected hooks {@link #action}, {@link #identifier} and {@link #customAttributeValue} to customize
+ * action identifiers, entity identifiers and Cedar value conversion.
+ * <p>
+ * Values that Verified Permissions limits, such as the range of a Cedar {@code decimal} or {@code datetime}, are not
+ * checked locally: the service rejects a request that exceeds them. The factory is thread-safe once configured.
  *
  * @author Matej Nedic
  * @since 4.3.0
  */
 public class VerifiedPermissionsRequestFactory {
 
-	public static final int MAX_BATCH_SIZE = 30;
-
-	private static final BigDecimal MIN_DECIMAL = new BigDecimal("-922337203685477.5808");
-
-	private static final BigDecimal MAX_DECIMAL = new BigDecimal("922337203685477.5807");
+	/**
+	 * Default maximum number of items in one batch request, the Verified Permissions limit at the time of writing.
+	 */
+	public static final int DEFAULT_MAX_BATCH_SIZE = 30;
 
 	/**
-	 * Proleptic year ({@code uuuu}), so years before year 1 keep their value instead of their year of era.
+	 * Default pattern of Cedar {@code datetime} values. The proleptic year ({@code uuuu}) keeps years before year 1
+	 * instead of using their year of era.
 	 */
-	private static final DateTimeFormatter DATETIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'")
-			.withZone(ZoneOffset.UTC);
+	public static final String DEFAULT_DATETIME_PATTERN = "uuuu-MM-dd'T'HH:mm:ss.SSS'Z'";
+
+	private static final DateTimeFormatter DEFAULT_DATETIME_FORMATTER = DateTimeFormatter
+			.ofPattern(DEFAULT_DATETIME_PATTERN);
+
+	private int maxBatchSize = DEFAULT_MAX_BATCH_SIZE;
+
+	private DateTimeFormatter datetimeFormatter = DEFAULT_DATETIME_FORMATTER;
 
 	/**
-	 * Cedar's {@code datetime} constructor takes four-digit years only, so 0000 to 9999.
+	 * Sets the maximum number of items in one {@code BatchIsAuthorized} or {@code BatchIsAuthorizedWithToken} request.
+	 * Larger batches are split into several requests. The default is {@value #DEFAULT_MAX_BATCH_SIZE}.
+	 * @param maxBatchSize the maximum number of items per request, greater than zero
 	 */
-	private static final Instant MIN_DATETIME = Instant.parse("0000-01-01T00:00:00Z");
+	public void setMaxBatchSize(int maxBatchSize) {
+		Assert.isTrue(maxBatchSize > 0, "maxBatchSize must be greater than zero");
+		this.maxBatchSize = maxBatchSize;
+	}
 
-	private static final Instant MAX_DATETIME = Instant.parse("9999-12-31T23:59:59.999Z");
+	public int getMaxBatchSize() {
+		return maxBatchSize;
+	}
+
+	/**
+	 * Sets the formatter of Cedar {@code datetime} values. {@code Instant}, {@code OffsetDateTime},
+	 * {@code ZonedDateTime} and {@code LocalDateTime} values are converted to an {@code OffsetDateTime} in UTC and
+	 * formatted with it. The default uses the pattern {@value #DEFAULT_DATETIME_PATTERN}.
+	 * @param datetimeFormatter the formatter
+	 */
+	public void setDatetimeFormatter(DateTimeFormatter datetimeFormatter) {
+		Assert.notNull(datetimeFormatter, "datetimeFormatter must not be null");
+		this.datetimeFormatter = datetimeFormatter;
+	}
+
+	public DateTimeFormatter getDatetimeFormatter() {
+		return datetimeFormatter;
+	}
 
 	public final IsAuthorizedRequest isAuthorized(PolicyStoreTarget target, AuthorizationRequest request) {
 		if (!(request.principal() instanceof PrincipalSource.EntityPrincipal principal)) {
@@ -215,10 +247,10 @@ public class VerifiedPermissionsRequestFactory {
 		}
 	}
 
-	private static List<List<BatchAuthorizationRequest.Item>> chunks(List<BatchAuthorizationRequest.Item> items) {
+	private List<List<BatchAuthorizationRequest.Item>> chunks(List<BatchAuthorizationRequest.Item> items) {
 		List<List<BatchAuthorizationRequest.Item>> chunks = new ArrayList<>();
-		for (int i = 0; i < items.size(); i += MAX_BATCH_SIZE) {
-			chunks.add(items.subList(i, Math.min(i + MAX_BATCH_SIZE, items.size())));
+		for (int i = 0; i < items.size(); i += maxBatchSize) {
+			chunks.add(items.subList(i, Math.min(i + maxBatchSize, items.size())));
 		}
 		return chunks;
 	}
@@ -399,11 +431,14 @@ public class VerifiedPermissionsRequestFactory {
 			return AttributeValue.fromIpaddr(scope >= 0 ? host.substring(0, scope) : host);
 		}
 		if (value instanceof Instant instant) {
-			Instant millis = instant.truncatedTo(ChronoUnit.MILLIS);
-			if (millis.isBefore(MIN_DATETIME) || millis.isAfter(MAX_DATETIME)) {
-				throw datetimeOutOfRange(value, path);
+			try {
+				return AttributeValue.fromDatetime(datetimeFormatter.format(instant.atOffset(ZoneOffset.UTC)));
 			}
-			return AttributeValue.fromDatetime(DATETIME.format(millis));
+			catch (DateTimeException ex) {
+				// The message names the path and type but not the value, which can be sensitive and end up in logs.
+				throw new IllegalArgumentException(
+						"Cannot format the " + value.getClass().getName() + " at " + path + " as a Cedar datetime", ex);
+			}
 		}
 		if (value instanceof OffsetDateTime dateTime) {
 			return convert(target, dateTime.toInstant(), path, activeContainers);
@@ -416,9 +451,6 @@ public class VerifiedPermissionsRequestFactory {
 			return convert(target, dateTime.toInstant(ZoneOffset.UTC), path, activeContainers);
 		}
 		if (value instanceof LocalDate date) {
-			if (date.getYear() < 0 || date.getYear() > 9999) {
-				throw datetimeOutOfRange(value, path);
-			}
 			return AttributeValue.fromDatetime(date.toString());
 		}
 		if (value instanceof Duration duration) {
@@ -482,16 +514,9 @@ public class VerifiedPermissionsRequestFactory {
 	}
 
 	/**
-	 * Error messages name the path but not the value, which can be sensitive and end up in logs.
-	 */
-	private static IllegalArgumentException datetimeOutOfRange(Object value, String path) {
-		return new IllegalArgumentException("Cedar datetime at " + path
-				+ " is outside the supported range 0000-01-01 to 9999-12-31 (UTC): " + value.getClass().getName());
-	}
-
-	/**
-	 * Formats and validates a number for Cedar's decimal extension. Values are never rounded: insignificant trailing
-	 * zeros are removed, and values with more than four significant fractional digits or outside Cedar's range fail.
+	 * Formats a number for Cedar's decimal extension. Values are never rounded: insignificant trailing zeros are
+	 * removed, and values with more than four significant fractional digits fail. The range is checked by Verified
+	 * Permissions.
 	 */
 	private static String decimal(Object value, String path) {
 		BigDecimal number;
@@ -508,10 +533,6 @@ public class VerifiedPermissionsRequestFactory {
 		if (normalized.scale() > 4) {
 			throw new IllegalArgumentException("Cannot convert the " + value.getClass().getName() + " at " + path
 					+ " to a Cedar decimal without rounding; Cedar supports at most four fractional digits");
-		}
-		if (normalized.compareTo(MIN_DECIMAL) < 0 || normalized.compareTo(MAX_DECIMAL) > 0) {
-			throw new IllegalArgumentException("Cedar decimal at " + path + " is outside the supported range "
-					+ MIN_DECIMAL + " to " + MAX_DECIMAL);
 		}
 		String decimal = normalized.toPlainString();
 		return normalized.scale() <= 0 ? decimal + ".0" : decimal;

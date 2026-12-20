@@ -25,9 +25,9 @@ import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -190,11 +190,9 @@ class VerifiedPermissionsRequestFactoryTests {
 		assertThatThrownBy(() -> factory.attributeValue(target, salary, "entity User::\"bob\".salary"))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("java.math.BigDecimal")
 				.hasMessageNotContaining("98765");
-		assertThatThrownBy(() -> factory.attributeValue(target, new BigDecimal("1E+20"), "context.amount"))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageNotContaining("1E+20")
-				.hasMessageNotContaining("100000000000000000000");
-		assertThatThrownBy(() -> factory.attributeValue(target, Instant.parse("+10000-01-01T00:00:00Z"), "context.at"))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageEndingWith("java.time.Instant");
+		assertThatThrownBy(() -> factory.attributeValue(target, Instant.MAX, "context.at"))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("context.at")
+				.hasMessageContaining("java.time.Instant").hasMessageNotContaining("1000000000");
 	}
 
 	@Test
@@ -210,17 +208,46 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void datetimesOutsideCedarYearsFailWithTheirPath() {
-		List<Object> outOfRange = List.of(Instant.parse("-0001-12-31T23:59:59.999Z"),
-				LocalDateTime.of(-2030, 6, 1, 12, 0), Instant.parse("+10000-01-01T00:00:00Z"),
-				OffsetDateTime.of(-5, 6, 1, 12, 0, 0, 0, ZoneOffset.UTC), LocalDate.of(-1, 6, 1),
-				LocalDate.of(10000, 1, 1), Instant.MIN, Instant.MAX);
+	void datetimesOutsideCedarYearsAreSentForVerifiedPermissionsToReject() {
+		assertThat(factory.attributeValue(target, Instant.parse("-0001-12-31T23:59:59.999Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("-0001-12-31T23:59:59.999Z"));
+		assertThat(factory.attributeValue(target, Instant.parse("+10000-01-01T00:00:00Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("+10000-01-01T00:00:00.000Z"));
+		assertThat(factory.attributeValue(target, LocalDate.of(10000, 1, 1), "context.on"))
+				.isEqualTo(AttributeValue.fromDatetime("+10000-01-01"));
+	}
 
-		for (Object value : outOfRange) {
-			assertThatThrownBy(() -> factory.attributeValue(target, value, "context.at"))
-					.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("context.at")
-					.hasMessageContaining("0000-01-01 to 9999-12-31");
-		}
+	@Test
+	void formatsDatetimesWithACustomFormatterInUtc() {
+		VerifiedPermissionsRequestFactory custom = new VerifiedPermissionsRequestFactory();
+		DateTimeFormatter formatter = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssXXX");
+		custom.setDatetimeFormatter(formatter);
+
+		assertThat(custom.getDatetimeFormatter()).isSameAs(formatter);
+		assertThat(custom.attributeValue(target, Instant.parse("2026-03-01T01:30:00.123Z"), "context.at"))
+				.isEqualTo(AttributeValue.fromDatetime("2026-03-01T01:30:00Z"));
+		assertThat(custom.attributeValue(target, OffsetDateTime.of(2026, 3, 1, 1, 30, 0, 0, ZoneOffset.ofHours(2)),
+				"context.at")).isEqualTo(AttributeValue.fromDatetime("2026-02-28T23:30:00Z"));
+		assertThat(custom.attributeValue(target, LocalDate.of(2026, 3, 1), "context.on"))
+				.isEqualTo(AttributeValue.fromDatetime("2026-03-01"));
+	}
+
+	@Test
+	void datetimeFormatterThatCannotFormatTheValueFailsWithItsPath() {
+		VerifiedPermissionsRequestFactory custom = new VerifiedPermissionsRequestFactory();
+		custom.setDatetimeFormatter(DateTimeFormatter.ofPattern("uuuu-MM-dd VV"));
+
+		assertThatThrownBy(() -> custom.attributeValue(target, Instant.EPOCH, "context.at"))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("Cannot format the java.time.Instant at context.at as a Cedar datetime");
+	}
+
+	@Test
+	void rejectsInvalidSettings() {
+		assertThatThrownBy(() -> factory.setMaxBatchSize(0)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("maxBatchSize must be greater than zero");
+		assertThatThrownBy(() -> factory.setDatetimeFormatter(null)).isInstanceOf(IllegalArgumentException.class)
+				.hasMessage("datetimeFormatter must not be null");
 	}
 
 	@Test
@@ -500,6 +527,22 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
+	void splitsBatchesIntoChunksOfTheConfiguredMaxBatchSize() {
+		VerifiedPermissionsRequestFactory custom = new VerifiedPermissionsRequestFactory();
+		custom.setMaxBatchSize(50);
+		List<BatchAuthorizationRequest.Item> items = IntStream.range(0, 65)
+				.mapToObj(i -> BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "p" + i)))
+				.toList();
+
+		assertThat(custom.getMaxBatchSize()).isEqualTo(50);
+		assertThat(custom.batchIsAuthorized(target, new BatchAuthorizationRequest(alice, items, List.of())))
+				.extracting(request -> request.requests().size()).containsExactly(50, 15);
+		assertThat(custom.batchIsAuthorizedWithToken(target,
+				new BatchAuthorizationRequest(PrincipalSource.accessToken("jwt"), items, List.of())))
+				.extracting(request -> request.requests().size()).containsExactly(50, 15);
+	}
+
+	@Test
 	void batchKeepsExplicitActionTypesAndDefaultsNull() {
 		List<BatchAuthorizationRequest.Item> items = List.of(
 				BatchAuthorizationRequest.Item.of("ViewPhoto", new EntityRef("Photo", "1")),
@@ -657,17 +700,16 @@ class VerifiedPermissionsRequestFactoryTests {
 	}
 
 	@Test
-	void rejectsDecimalsThatRequireRoundingOrExceedCedarRange() {
+	void rejectsDecimalsThatRequireRoundingAndSendsValuesOutsideCedarRange() {
 		assertThatThrownBy(() -> attributeValue(0.1 + 0.2)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("without rounding").hasMessageContaining("four fractional digits");
 		assertThatThrownBy(() -> attributeValue(1.23455d)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("without rounding");
 		assertThatThrownBy(() -> attributeValue(new BigDecimal("1.23456"))).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("without rounding");
-		assertThatThrownBy(() -> attributeValue(new BigDecimal("922337203685477.5808")))
-				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("outside the supported range");
-		assertThatThrownBy(() -> attributeValue(1e20)).isInstanceOf(IllegalArgumentException.class)
-				.hasMessageContaining("outside the supported range");
+		assertThat(attributeValue(new BigDecimal("922337203685477.5808")))
+				.isEqualTo(AttributeValue.fromDecimal("922337203685477.5808"));
+		assertThat(attributeValue(1e20)).isEqualTo(AttributeValue.fromDecimal("100000000000000000000.0"));
 		assertThatThrownBy(() -> attributeValue(Double.NaN)).isInstanceOf(IllegalArgumentException.class)
 				.hasMessageContaining("to a Cedar decimal");
 		assertThatThrownBy(() -> attributeValue(Double.POSITIVE_INFINITY)).isInstanceOf(IllegalArgumentException.class)

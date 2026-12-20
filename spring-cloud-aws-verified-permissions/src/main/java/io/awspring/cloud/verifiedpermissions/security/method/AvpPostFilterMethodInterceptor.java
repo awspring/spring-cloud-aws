@@ -81,6 +81,12 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			SortedSet.class, NavigableSet.class, Map.class, SortedMap.class, NavigableMap.class, Optional.class,
 			Stream.class);
 
+	/**
+	 * Number of stream elements pulled and authorized in one call. The request factory splits each call into batch
+	 * requests of its configured maximum batch size.
+	 */
+	private static final int STREAM_CHUNK_SIZE = VerifiedPermissionsRequestFactory.DEFAULT_MAX_BATCH_SIZE;
+
 	private final Supplier<VerifiedPermissionsAuthorizer> authorizer;
 
 	private final AvpExpressionEvaluator evaluator;
@@ -262,8 +268,8 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 	}
 
 	/**
-	 * Filters a stream lazily, pulling and authorizing at most one batch of {@code MAX_BATCH_SIZE} elements at a time,
-	 * so large or unbounded streams are never buffered whole. Closing the result closes the source.
+	 * Filters a stream lazily, pulling and authorizing at most {@link #STREAM_CHUNK_SIZE} elements at a time, so large
+	 * or unbounded streams are never buffered whole. Closing the result closes the source.
 	 */
 	private static Stream<Object> lazilyFiltered(Stream<?> source, Function<List<Object>, List<Object>> filter) {
 		Iterator<?> iterator = source.iterator();
@@ -273,8 +279,8 @@ public final class AvpPostFilterMethodInterceptor implements AuthorizationAdviso
 			@Override
 			public boolean hasNext() {
 				while (!current.hasNext() && iterator.hasNext()) {
-					List<Object> chunk = new ArrayList<>(VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE);
-					while (chunk.size() < VerifiedPermissionsRequestFactory.MAX_BATCH_SIZE && iterator.hasNext()) {
+					List<Object> chunk = new ArrayList<>(STREAM_CHUNK_SIZE);
+					while (chunk.size() < STREAM_CHUNK_SIZE && iterator.hasNext()) {
 						chunk.add(iterator.next());
 					}
 					current = filter.apply(chunk).iterator();
