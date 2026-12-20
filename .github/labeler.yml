@@ -44,6 +44,11 @@
     - any-glob-to-any-file:
       - spring-cloud-aws-autoconfigure/src/*/java/io/awspring/cloud/autoconfigure/sqs/*
       - spring-cloud-aws-sqs/**/*
+"component: scheduler":
+  - changed-files:
+    - any-glob-to-any-file:
+      - spring-cloud-aws-autoconfigure/src/*/java/io/awspring/cloud/autoconfigure/scheduler/*
+      - spring-cloud-aws-scheduler/**/*
 "status: waiting-for-triage":
   - changed-files:
     - any-glob-to-any-file:

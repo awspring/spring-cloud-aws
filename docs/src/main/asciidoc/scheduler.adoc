@@ -1,0 +1,321 @@
+[#spring-cloud-aws-scheduler]
+== EventBridge Scheduler integration
+
+https://docs.aws.amazon.com/scheduler/latest/UserGuide/what-is-scheduler.html[Amazon EventBridge Scheduler] invokes a target, such as an SQS queue, once at a given time or repeatedly on a cron or rate expression.
+Spring Cloud AWS provides `SchedulerTemplate` to create, replace, cancel and find schedules.
+
+Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
+
+[source,xml]
+----
+<dependency>
+    <groupId>io.awspring.cloud</groupId>
+    <artifactId>spring-cloud-aws-starter-scheduler</artifactId>
+</dependency>
+----
+
+EventBridge Scheduler invokes a target with an IAM role it assumes.
+Set a default role, which every schedule uses unless it sets its own:
+
+[source,properties]
+----
+spring.cloud.aws.scheduler.role-arn=arn:aws:iam::123456789012:role/scheduler
+----
+
+=== Creating schedules
+
+`SchedulerOperations` is auto-configured as a `SchedulerTemplate` bean.
+A schedule is described with a lambda that sets its name, when it fires, its target and its payload:
+
+[source,java]
+----
+@Service
+class ReminderService {
+
+    private final SchedulerOperations schedulerOperations;
+
+    ReminderService(SchedulerOperations schedulerOperations) {
+        this.schedulerOperations = schedulerOperations;
+    }
+
+    void remindLater(Order order) {
+        schedulerOperations.schedule(s -> s
+            .name("order-" + order.id() + "-reminder")
+            .at(order.createdAt().plus(Duration.ofDays(3)))
+            .sqsTarget("reminders")
+            .payload(new Reminder(order.id())));
+    }
+}
+----
+
+A schedule fires on exactly one of:
+
+* `at(Instant)`: once, at the given time, truncated to whole seconds. EventBridge Scheduler deletes the schedule after it fires.
+* `cron(String)`: on a cron expression, given as the six fields of an https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html#cron-based[EventBridge Scheduler cron expression] without the `cron(...)` wrapper. `timezone(ZoneId)` sets the timezone it is evaluated in; the default is UTC.
+* `rate(Duration)`: repeatedly, at least one minute apart and in whole minutes.
+
+[source,java]
+----
+schedulerOperations.schedule(s -> s
+    .name("nightly-cleanup")
+    .cron("0 2 * * ? *")
+    .timezone(ZoneId.of("Europe/Vienna"))
+    .sqsTarget("jobs.fifo")
+    .messageGroupId("cleanup")
+    .payload("{}"));
+----
+
+Schedules are created enabled, with the flexible time window turned off and with the AWS default retry policy.
+A schedule name is unique within its group, so creating a second schedule with the same name fails.
+
+==== Targets
+
+`sqsTarget(String)` targets an SQS queue by ARN, URL or name.
+A URL or name is resolved to the queue ARN with the `SqsAsyncClient` bean, which `spring-cloud-aws-starter-sqs` provides; resolved queues are cached.
+Without an `SqsAsyncClient` bean, SQS targets must be queue ARNs.
+`messageGroupId(String)` sets the message group ID for a FIFO queue.
+
+`target(String)` targets any other https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html[templated target], such as an SNS topic or a Lambda function, by ARN.
+
+==== Payload
+
+`payload(Object)` is required.
+A `String` is passed to the target as is; any other object is serialized to JSON with the application's `JsonMapper`.
+
+==== Groups and roles
+
+A schedule is created in the group set with `groupName(String)`, or else in the `spring.cloud.aws.scheduler.group-name` group, which defaults to `default`.
+The group must exist.
+`roleArn(String)` overrides the default role for one schedule.
+
+=== Replacing, cancelling and finding schedules
+
+`reschedule` replaces the whole definition of an existing schedule: any option it does not set falls back to its default.
+Keep the definition in one place and change only what differs:
+
+[source,java]
+----
+Consumer<ScheduleOptions> reminder = s -> s
+    .name("order-42-reminder")
+    .at(Instant.parse("2027-01-05T09:00:00Z"))
+    .sqsTarget("reminders")
+    .payload(new Reminder(42));
+
+schedulerOperations.schedule(reminder);
+schedulerOperations.reschedule(reminder.andThen(s -> s.at(Instant.parse("2027-01-06T09:00:00Z"))));
+----
+
+`reschedule` of a schedule that does not exist throws a `SchedulerOperationException`.
+
+`cancel` deletes a schedule and returns `false` if the schedule or its group does not exist, which includes a one-time schedule that has already fired.
+`find` returns the schedule, or an empty `Optional` if the schedule or its group does not exist.
+Both take a group name, or use the default group:
+
+[source,java]
+----
+Optional<Schedule> schedule = schedulerOperations.find("orders", "nightly-cleanup");
+boolean cancelled = schedulerOperations.cancel("order-42-reminder");
+----
+
+A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state and description.
+
+Invalid options throw an `IllegalArgumentException` before AWS is called.
+An SQS queue name or URL without an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, throws an `IllegalStateException`, as does `propagateTraceContext()` without an `SqsQueueResolver`.
+Failed AWS calls throw a `SchedulerOperationException` with the AWS SDK exception as its cause.
+
+For anything `SchedulerTemplate` does not cover, such as listing schedules or managing schedule groups, use the auto-configured `SchedulerClient`.
+
+=== Using `SchedulerTemplate` without Spring Boot
+
+Without Spring Boot, depend on `io.awspring.cloud:spring-cloud-aws-scheduler` and build the template yourself:
+
+[source,java]
+----
+SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
+    .schedulerClient(SchedulerClient.create())
+    .queueResolver(new SqsAsyncClientQueueResolver(SqsAsyncClient.create()))
+    .defaultRoleArn("arn:aws:iam::123456789012:role/scheduler")
+    .build();
+----
+
+`queueResolver` is needed to target queues by name or URL, and for `propagateTraceContext()`. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
+
+=== Observability
+
+Set `spring.cloud.aws.scheduler.observation-enabled=true` to record every `SchedulerTemplate` operation as an observation named `spring.aws.scheduler.template`; the auto-configured template then uses the application's `ObservationRegistry`.
+Each observation has these key values:
+
+[cols="2,1,3"]
+|===
+| Key | Cardinality | Value
+| `aws.scheduler.operation` | low | `schedule`, `reschedule`, `cancel` or `find`
+| `aws.scheduler.group_name` | low | the schedule group
+| `aws.scheduler.schedule_name` | high | the schedule name
+|===
+
+Without auto-configuration, pass the registry to `SchedulerTemplate.builder().observationRegistry(...)`.
+A `SchedulerTemplateObservation.Convention` bean replaces the default convention.
+Extend `SchedulerTemplateObservation.DefaultConvention` to add key values.
+
+Each observation covers one call to EventBridge Scheduler and is recorded as a client span with the remote service name `AWS EventBridge Scheduler`.
+
+==== Trace context propagation
+
+The SQS message of a schedule is sent later by EventBridge Scheduler, not by the application, so by default the SQS listener observation of each delivery starts a new trace.
+For a one-time schedule that targets an SQS queue, `propagateTraceContext()` passes the current trace context to the message as SQS message attributes, so an observed `@SqsListener` continues the trace:
+
+[source,java]
+----
+schedulerOperations.schedule(s -> s
+    .name("order-" + order.id() + "-reminder")
+    .at(order.createdAt().plus(Duration.ofDays(3)))
+    .sqsTarget("reminders")
+    .propagateTraceContext()
+    .payload(new Reminder(order.id())));
+----
+
+The delivery span is then a child of the span that created the schedule, so the trace covers the whole delay between scheduling and delivery.
+
+* It requires `spring.cloud.aws.scheduler.observation-enabled=true` and a tracer in the scheduling application, and `spring.cloud.aws.sqs.observation-enabled=true` in the receiving one.
+* It is only valid together with `at(...)` and `sqsTarget(...)`, and needs an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists. Recurring schedules are rejected, because every run would become a child of the same span.
+* Only the `traceparent`, `tracestate`, `b3` (single header) and `baggage` headers are propagated; B3 multi-header propagation (`X-B3-*` headers) is not.
+* The schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. The role EventBridge Scheduler assumes needs the same permissions as for the SQS templated target; the application also needs `sqs:GetQueueUrl` for a queue given by ARN (see <<scheduler-iam-permissions,IAM permissions>>).
+* Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
+
+=== Configuration
+
+The Spring Boot Starter for EventBridge Scheduler provides the following configuration options:
+
+[cols="2,3,1,1"]
+|===
+| Name | Description | Required | Default value
+| `spring.cloud.aws.scheduler.enabled` | Enables the EventBridge Scheduler integration. | No | `true`
+| `spring.cloud.aws.scheduler.role-arn` | IAM role EventBridge Scheduler assumes to invoke a target, used when a schedule sets none. | No |
+| `spring.cloud.aws.scheduler.group-name` | Schedule group used when a call sets none. | No | `default`
+| `spring.cloud.aws.scheduler.observation-enabled` | Records `SchedulerTemplate` operations as Micrometer observations when an `ObservationRegistry` bean is present. | No | `false`
+| `spring.cloud.aws.scheduler.endpoint` | Configures the endpoint used by `SchedulerClient`. | No |
+| `spring.cloud.aws.scheduler.region` | Configures the region used by `SchedulerClient`. | No |
+|===
+
+=== Client customization
+
+`SchedulerClient` can be further customized by providing a bean of type `SchedulerClientCustomizer`:
+
+[source,java]
+----
+@Bean
+SchedulerClientCustomizer customizer() {
+	return builder -> {
+		builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
+			c.apiCallTimeout(Duration.ofMillis(1500));
+		}));
+	};
+}
+----
+
+[WARNING]
+====
+`builder.overrideConfiguration(..)` replaces the configuration object, so always make sure to use `builder.overrideConfiguration().copy(c -> ..)` to configure only certain properties and keep the already pre-configured values for others.
+====
+
+`SchedulerClientCustomizer` is a functional interface that enables configuring `SchedulerClientBuilder` before the `SchedulerClient` is built in auto-configuration.
+
+There can be multiple `SchedulerClientCustomizer` beans present in a single application context. The `@Order(..)` annotation can be used to define the order of execution.
+
+Note that `SchedulerClientCustomizer` beans are applied **after** `AwsSyncClientCustomizer` beans and therefore can overwrite previously set configurations.
+
+[[scheduler-iam-permissions]]
+=== IAM permissions
+
+The application needs the following permissions:
+
+[cols="2,1"]
+|===
+| To create schedules | `scheduler:CreateSchedule`
+| To replace schedules | `scheduler:UpdateSchedule`
+| To cancel schedules | `scheduler:DeleteSchedule`
+| To find schedules | `scheduler:GetSchedule`
+| To pass the target role to EventBridge Scheduler | `iam:PassRole` on the role
+| To target a queue by name | `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`
+| To target a queue by URL | `sqs:GetQueueAttributes`
+| To propagate trace context to a queue given by ARN | `sqs:GetQueueUrl`
+|===
+
+Sample IAM policy for the application:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "scheduler:CreateSchedule",
+                "scheduler:UpdateSchedule",
+                "scheduler:DeleteSchedule",
+                "scheduler:GetSchedule"
+            ],
+            "Resource": "arn:aws:scheduler:eu-west-1:123456789012:schedule/*/*"
+        },
+        {
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": "arn:aws:iam::123456789012:role/scheduler",
+            "Condition": {
+                "StringEquals": {
+                    "iam:PassedToService": "scheduler.amazonaws.com"
+                }
+            }
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "sqs:GetQueueUrl",
+                "sqs:GetQueueAttributes"
+            ],
+            "Resource": "arn:aws:sqs:eu-west-1:123456789012:*"
+        }
+    ]
+}
+----
+
+The SQS statement is only needed for queues targeted by name or URL, and for schedules with `propagateTraceContext()`.
+For a queue in another account, its owner must also allow `sqs:GetQueueUrl`.
+
+The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Principal": {
+                "Service": "scheduler.amazonaws.com"
+            },
+            "Action": "sts:AssumeRole"
+        }
+    ]
+}
+----
+
+The role must also be allowed to invoke the target, for example to send to an SQS queue:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": "sqs:SendMessage",
+            "Resource": "arn:aws:sqs:eu-west-1:123456789012:reminders"
+        }
+    ]
+}
+----
+
+For a queue encrypted with a customer managed KMS key, the role also needs `kms:GenerateDataKey` and `kms:Decrypt` on that key.
+Without these permissions, creating the schedule succeeds but every invocation fails.
