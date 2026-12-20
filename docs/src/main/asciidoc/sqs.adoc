@@ -1189,6 +1189,25 @@ The Spring Boot Starter for SQS provides the following auto-configuration proper
 | `spring.cloud.aws.sqs.observation-enabled` | Enables observability support for SQS operations. | No | false
 |===
 
+When a custom `SqsMessageListenerContainerFactory` bean is declared, the auto-configured factory backs off and the container related properties above are not applied to the custom one.
+To apply the same properties, inject the auto-configured `SqsContainerOptionsConfigurer` and pass it to the factory:
+
+[source,java]
+----
+@Bean
+SqsMessageListenerContainerFactory<Object> customSqsListenerContainerFactory(SqsAsyncClient sqsAsyncClient,
+        SqsContainerOptionsConfigurer containerOptionsConfigurer) {
+    return SqsMessageListenerContainerFactory.<Object>builder()
+        .sqsAsyncClient(sqsAsyncClient)
+        .configure(containerOptionsConfigurer::configure)
+        .build();
+}
+----
+
+The same method can be used with `SqsMessageListenerContainer.builder().configure(containerOptionsConfigurer::configure)`.
+Options that are not set as properties keep their default values.
+Observation, virtual threads and the message converter are not configured by `SqsContainerOptionsConfigurer`.
+
 
 ===== SqsContainerOptions descriptions
 

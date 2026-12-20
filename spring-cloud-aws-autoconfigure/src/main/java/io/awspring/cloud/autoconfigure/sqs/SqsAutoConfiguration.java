@@ -26,7 +26,6 @@ import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
 import io.awspring.cloud.sqs.config.SqsBootstrapConfiguration;
 import io.awspring.cloud.sqs.config.SqsListenerConfigurer;
 import io.awspring.cloud.sqs.config.SqsMessageListenerContainerFactory;
-import io.awspring.cloud.sqs.listener.SqsContainerOptionsBuilder;
 import io.awspring.cloud.sqs.listener.acknowledgement.AcknowledgementResultCallback;
 import io.awspring.cloud.sqs.listener.acknowledgement.AsyncAcknowledgementResultCallback;
 import io.awspring.cloud.sqs.listener.errorhandler.AsyncErrorHandler;
@@ -53,7 +52,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.context.properties.PropertyMapper;
 import org.springframework.boot.thread.Threading;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -177,6 +175,18 @@ public class SqsAutoConfiguration {
 		return builder.build();
 	}
 
+	/**
+	 * Expose the mapping from {@link SqsProperties} to container options, so that custom container factories can apply
+	 * the same settings as the auto-configured one.
+	 * @return the {@link SqsContainerOptionsConfigurer}
+	 * @since 4.3.0
+	 */
+	@ConditionalOnMissingBean
+	@Bean
+	public SqsContainerOptionsConfigurer sqsContainerOptionsConfigurer() {
+		return new SqsContainerOptionsConfigurer(this.sqsProperties);
+	}
+
 	@ConditionalOnMissingBean
 	@Bean
 	public SqsMessageListenerContainerFactory<Object> defaultSqsListenerContainerFactory(
@@ -189,10 +199,11 @@ public class SqsAutoConfiguration {
 			ObjectProvider<AcknowledgementResultCallback<Object>> acknowledgementResultCallback,
 			ObjectProvider<AsyncAcknowledgementResultCallback<Object>> asyncAcknowledgementResultCallback,
 			ObjectProvider<JacksonMessageConverterMigration> messageConverterFactory,
-			MessagingMessageConverter<?> messagingMessageConverter, Environment environment) {
+			MessagingMessageConverter<?> messagingMessageConverter, Environment environment,
+			SqsContainerOptionsConfigurer containerOptionsConfigurer) {
 
 		SqsMessageListenerContainerFactory<Object> factory = new SqsMessageListenerContainerFactory<>();
-		factory.configure(this::configureProperties);
+		factory.configure(containerOptionsConfigurer::configure);
 		sqsAsyncClient.ifAvailable(factory::setSqsAsyncClient);
 		asyncErrorHandler.ifAvailable(factory::setErrorHandler);
 		errorHandler.ifAvailable(factory::setErrorHandler);
@@ -221,17 +232,6 @@ public class SqsAutoConfiguration {
 		}
 		factory.configure(options -> options.messageConverter(messagingMessageConverter));
 		return factory;
-	}
-
-	private void configureProperties(SqsContainerOptionsBuilder options) {
-		PropertyMapper mapper = PropertyMapper.get();
-		mapper.from(this.sqsProperties.getQueueNotFoundStrategy()).to(options::queueNotFoundStrategy);
-		mapper.from(this.sqsProperties.getListener().getMaxConcurrentMessages()).to(options::maxConcurrentMessages);
-		mapper.from(this.sqsProperties.getListener().getMaxMessagesPerPoll()).to(options::maxMessagesPerPoll);
-		mapper.from(this.sqsProperties.getListener().getPollTimeout()).to(options::pollTimeout);
-		mapper.from(this.sqsProperties.getListener().getMaxDelayBetweenPolls()).to(options::maxDelayBetweenPolls);
-		mapper.from(this.sqsProperties.getListener().getAutoStartup()).to(options::autoStartup);
-		mapper.from(this.sqsProperties.getConvertMessageIdToUuid()).to(options::convertMessageIdToUuid);
 	}
 
 	@ConditionalOnClass(name = "tools.jackson.databind.json.JsonMapper")
