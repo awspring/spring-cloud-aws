@@ -18,6 +18,7 @@ package io.awspring.cloud.sqs.listener.adapter;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.jspecify.annotations.Nullable;
@@ -37,6 +38,7 @@ import org.springframework.messaging.handler.invocation.InvocableHandlerMethod;
  * This class also does caching of resolved handlers and check for ambiguous handler methods.
  *
  * @author José Iêdo
+ * @author kubistar
  */
 public class CompositeInvocableHandler {
 
@@ -85,6 +87,23 @@ public class CompositeInvocableHandler {
 		Class<?> payloadClass = message.getPayload().getClass();
 		InvocableHandlerMethod handler = getHandlerForPayload(payloadClass);
 		return handler.invoke(message);
+	}
+
+	/**
+	 * Return whether the handler that would be invoked for the given message declares a {@link CompletionStage} return
+	 * type.
+	 * @param message the message to handle
+	 * @return {@code true} if the selected handler returns a {@link CompletionStage}
+	 * @throws IllegalStateException if no handler is found and no default handler is configured.
+	 * @since 4.3
+	 */
+	public boolean returnsCompletionStage(Message<?> message) {
+		InvocableHandlerMethod handler = this.handlers.isEmpty() ? this.defaultHandler
+				: getHandlerForPayload(message.getPayload().getClass());
+		if (handler == null) {
+			throw new IllegalStateException("No handler found for message: " + message);
+		}
+		return CompletionStage.class.isAssignableFrom(handler.getReturnType().getParameterType());
 	}
 
 	/**
