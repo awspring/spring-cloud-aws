@@ -1,35 +1,88 @@
 [#spring-cloud-aws-verified-permissions]
-== Verified Permissions integration
+== Verified Permissions integration (experimental)
 
-https://aws.amazon.com/verified-permissions/[Amazon Verified Permissions] evaluates Cedar policies stored in a policy store and answers whether a principal may perform an action on a resource.
-Spring Cloud AWS connects it to Spring Security: you annotate a method, and each call asks Verified Permissions whether the current user may run it.
+IMPORTANT: The Verified Permissions integration is experimental. Its APIs, configuration, and behavior may change before the integration is declared stable.
 
-[IMPORTANT]
-====
-The Verified Permissions integration is experimental. Its APIs, configuration, and behavior may change before the integration is declared stable.
-====
+https://aws.amazon.com/verified-permissions/[Amazon Verified Permissions] is an authorization service that evaluates Cedar policies stored in a policy store and decides whether a principal may perform an action on a resource.
+Spring Cloud AWS Verified Permissions integration connects it to Spring Security through method annotations such as `@AvpPreAuthorize`, `@AvpPostAuthorize` and `@AvpPostFilter`, and through the `VerifiedPermissionsAuthorizer` bean.
+Each protected call asks Verified Permissions whether the current user may run it.
 
-The integration sends what you give it and nothing more. It does not load data, follow relationships, or cache decisions.
-Which facts a decision needs, and how they are fetched, is business logic of your application. <<verified-permissions-your-data>> shows where that code goes.
+The integration has limits that should be taken into consideration.
 
-This guide builds a small photo application: users view and delete photos, an owner can always see their own photos, and administrators can do everything.
+* The integration sends what you give it and nothing more. It does not load data, follow relationships, or cache decisions.
+Which facts a decision needs, and how they are fetched, is business logic of your application. See <<verified-permissions-your-data>>.
+* Only blocking methods are supported. WebFlux applications fail at startup.
+* The starter does not declare or change a security filter chain, and does not need `@EnableMethodSecurity`.
 
-=== Prerequisites
+An experimental Spring Boot starter is provided to auto-configure Verified Permissions integration beans.
+Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
 
-- An AWS account and credentials with the <<verified-permissions-iam, IAM permissions>> below.
-- A Spring Boot application with Spring Security and an authenticated user.
-- The AWS CLI, or access to the Verified Permissions console, to create the policy store.
+[source,xml]
+----
+<dependency>
+    <groupId>io.awspring.cloud</groupId>
+    <artifactId>spring-cloud-aws-starter-verified-permissions</artifactId>
+</dependency>
+----
 
-=== Step 1: Create a policy store
+=== Sample application
+
+The examples in this section use a photo application: users view and delete photos, an owner can always see their own photos, and administrators can do everything.
+The application uses Spring Security and has an authenticated user.
+
+The integration needs the policy store to send requests to:
+
+[source,properties]
+----
+spring.cloud.aws.verified-permissions.policy-store-id=<policyStoreId>
+spring.cloud.aws.verified-permissions.namespace=PhotoFlash
+----
+
+`policy-store-id` also accepts an alias written as `policy-store-alias/<name>`.
+Types and actions without a namespace get the configured one, so `Photo` is sent as `PhotoFlash::Photo` and `ViewPhoto` as `PhotoFlash::Action::"ViewPhoto"`.
+
+The domain object is mapped to a Cedar entity, and the service methods are protected with annotations:
+
+[source,java]
+----
+@AvpEntity("Photo")
+public record Photo(@AvpEntityId String id,
+        @AvpAttribute(entityType = "User") String owner,
+        @AvpAttribute boolean isPrivate,
+        String albumId) {
+}
+
+@Service
+class PhotoService {
+
+    @AvpPostAuthorize(action = "ViewPhoto")
+    Photo find(String id) { ... }
+
+    @AvpPostFilter(action = "ViewPhoto")
+    List<Photo> album(String albumId) { ... }
+
+    @AvpPreAuthorize(action = "DeletePhoto", resource = "#photo")
+    void delete(Photo photo) { ... }
+}
+----
+
+The policy store needs a schema and policies for these calls, as described in <<verified-permissions-policy-store>>.
+
+[[verified-permissions-policy-store]]
+=== Policy store
+
+Verified Permissions keeps the schema and the policies of an application in a policy store.
+A policy store can be created in the Verified Permissions console or with the AWS CLI:
 
 [source,shell]
 ----
 aws verifiedpermissions create-policy-store --validation-settings "mode=STRICT"
 ----
 
-Save the `policyStoreId` from the response. `STRICT` validation checks every policy against the schema from the next step.
+The `policyStoreId` from the response is the value of `spring.cloud.aws.verified-permissions.policy-store-id`.
+`STRICT` validation checks every policy against the schema.
 
-=== Step 2: Add a schema
+==== Schema
 
 The schema declares the entity types and actions of the application:
 
@@ -58,12 +111,14 @@ The schema declares the entity types and actions of the application:
 }
 ----
 
-Add it in the Verified Permissions console under *Schema*, or with `aws verifiedpermissions put-schema`, which takes the schema as a JSON string in its `cedarJson` field.
+The schema is added in the Verified Permissions console under *Schema*, or with `aws verifiedpermissions put-schema`, which takes the schema as a JSON string in its `cedarJson` field.
 `PhotoFlash` is the namespace. By default the integration sends the signed-in user as `User` and each `ROLE_` authority as a `Role` parent, which is why the schema declares those two types.
 
-=== Step 3: Add policies
+==== Policies
 
-Without policies, Verified Permissions denies every request. Add these three static policies in the console under *Policies*, or with `aws verifiedpermissions create-policy`:
+Without policies, Verified Permissions denies every request.
+Policies are added in the Verified Permissions console under *Policies*, or with `aws verifiedpermissions create-policy`.
+The sample application uses three static policies:
 
 [source,cedar]
 ----
@@ -79,31 +134,9 @@ when { resource.owner == principal };
 permit (principal in PhotoFlash::Role::"ADMIN", action, resource);
 ----
 
-=== Step 4: Add the dependency and configuration
+=== Mapping domain objects
 
-Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
-
-[source,xml]
-----
-<dependency>
-    <groupId>io.awspring.cloud</groupId>
-    <artifactId>spring-cloud-aws-starter-verified-permissions</artifactId>
-</dependency>
-----
-
-[source,properties]
-----
-spring.cloud.aws.verified-permissions.policy-store-id=<policyStoreId>
-spring.cloud.aws.verified-permissions.namespace=PhotoFlash
-----
-
-`policy-store-id` also accepts an alias written as `policy-store-alias/<name>`.
-Types and actions without a namespace get the configured one, so `Photo` is sent as `PhotoFlash::Photo` and `ViewPhoto` as `PhotoFlash::Action::"ViewPhoto"`.
-The starter does not declare or change a security filter chain, and does not need `@EnableMethodSecurity`.
-
-=== Step 5: Map the domain object
-
-Annotate the class that policies are written about:
+The class that policies are written about is annotated with `@AvpEntity`, which takes the entity type:
 
 [source,java]
 ----
@@ -115,32 +148,16 @@ public record Photo(@AvpEntityId String id,
 }
 ----
 
-- `@AvpEntityId` marks the entity id.
-- `@AvpAttribute` sends a field as an attribute. With `entityType`, the value is sent as a reference, so a policy can compare `resource.owner == principal`.
+* `@AvpEntityId` marks the entity id.
+* `@AvpAttribute` sends a field as an attribute. With `entityType`, the value is sent as a reference, so a policy can compare `resource.owner == principal`.
 
 Only annotated fields are sent, so `albumId` stays in the application.
 
-=== Step 6: Protect methods
+=== Method security annotations
 
-[source,java]
-----
-@Service
-class PhotoService {
-
-    @AvpPostAuthorize(action = "ViewPhoto")
-    Photo find(String id) { ... }
-
-    @AvpPostFilter(action = "ViewPhoto")
-    List<Photo> album(String albumId) { ... }
-
-    @AvpPreAuthorize(action = "DeletePhoto", resource = "#photo")
-    void delete(Photo photo) { ... }
-}
-----
-
-[cols="1,3"]
+[cols="1,3", options="header"]
 |===
-| Annotation | What it does
+| Annotation | Description
 
 | `@AvpPreAuthorize`
 | Asks before the method runs. The resource is the `resource` expression, or `resourceType` and `resourceId`, which send the id only.
@@ -155,13 +172,11 @@ class PhotoService {
 `resource`, `resourceId` and `context` are SpEL expressions, evaluated like `@PreAuthorize`. `context` passes extra request data, for example `context = "{'size': #file.size}"`.
 When `action` is left out on `@AvpPreAuthorize` or `@AvpPostAuthorize`, the method name is used with its first letter in upper case.
 
-- A denied call throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. `@HandleAuthorizationDenied` works as it does for `@PreAuthorize`.
-- A caller that is not authenticated, or is anonymous, is denied without calling Verified Permissions.
-- When Verified Permissions cannot be reached or the call fails, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
+* A denied call throws Spring Security's `AuthorizationDeniedException`, which results in a 403 response. `@HandleAuthorizationDenied` works as it does for `@PreAuthorize`.
+* A caller that is not authenticated, or is anonymous, is denied without calling Verified Permissions.
+* When Verified Permissions cannot be reached or the call fails, a `VerifiedPermissionsException` is thrown. Access is never granted on failure.
 
-Only blocking methods are supported. WebFlux applications fail at startup.
-
-=== Checking from code
+=== Authorizing from code
 
 The `avp` bean can be used in Spring Security expressions:
 
@@ -181,18 +196,19 @@ Set<String> actions(@PathVariable String id) {
 }
 ----
 
-- `authorize(...)` returns an `AvpAuthorizationResult`, and `isAuthorized(...)` returns a `boolean`.
-- `allowedActions(resource, actions...)` returns the allowed actions, for example to decide which buttons to show.
-- `filterAllowed(resources, action)` returns the resources the user may act on.
+* `authorize(...)` returns an `AvpAuthorizationResult`, and `isAuthorized(...)` returns a `boolean`.
+* `allowedActions(resource, actions...)` returns the allowed actions, for example to decide which buttons to show.
+* `filterAllowed(resources, action)` returns the resources the user may act on.
 
 The bean can also be called from the `access(...)` lambda of an `authorizeHttpRequests` rule.
 
-=== Using identity or access tokens
+=== Identity and access tokens
 
 By default the principal is `User::"<authentication name>"`, with `ROLE_` authorities as `Role` parents.
-If your users sign in with Amazon Cognito or another OIDC provider, Verified Permissions can read the user from the token instead:
+If users sign in with Amazon Cognito or another OIDC provider, Verified Permissions can read the user from the token instead.
+The principal is selected with `spring.cloud.aws.verified-permissions.token-mode`:
 
-[cols="1,3"]
+[cols="1,3", options="header"]
 |===
 | `token-mode` | Principal
 
@@ -210,13 +226,13 @@ The token modes need an identity source on the policy store; see https://docs.aw
 Verified Permissions then validates the token and builds the user and its groups from it.
 
 [[verified-permissions-your-data]]
-=== Your data, your code
+=== Application data
 
 Policies should decide on facts, not search for them.
-Relationships such as albums, accounts, sharing or team membership live in your database, and your code already knows how to query them.
-Resolve the relationship in your code and send the answer as an attribute or a context value.
+Relationships such as albums, accounts, sharing or team membership live in the application database, and the application already knows how to query them.
+Resolve the relationship in application code and send the answer as an attribute or a context value.
 Keep the entities in Cedar flat: the principal, its roles, and the resource.
-The integration never queries a database, follows references, or caches decisions, so you decide how the answer is fetched: one SQL query, a cache, or a call to another service.
+The integration never queries a database, follows references, or caches decisions, so the application decides how the answer is fetched: one SQL query, a cache, or a call to another service.
 
 For example, a photo can be shared with other users. The application checks the sharing table and passes the result as context:
 
@@ -236,7 +252,7 @@ class Sharing {
 Photo find(String id) { ... }
 ----
 
-Declare `sharedWithCaller` in the schema as an optional context attribute of `ViewPhoto`, so other `ViewPhoto` calls can leave it out:
+`sharedWithCaller` is declared in the schema as an optional context attribute of `ViewPhoto`, so other `ViewPhoto` calls can leave it out:
 
 [source,json]
 ----
@@ -260,9 +276,9 @@ permit (principal, action == PhotoFlash::Action::"ViewPhoto", resource)
 when { context has sharedWithCaller && context.sharedWithCaller };
 ----
 
-Other places for this code:
+==== Extension points
 
-[cols="1,3"]
+[cols="1,3", options="header"]
 |===
 | Extension point | Use it for
 
@@ -276,42 +292,89 @@ Other places for this code:
 | Attributes of the user, such as a department or a tenant.
 |===
 
-Keep these rules in mind:
+==== Trusted data
 
-- Build attributes and context from trusted data, never from a request body. Never authorize an object bound from a request body, because the caller would control its attributes.
-- A request cannot redefine the caller. A resource with the identifier of the user or one of the user's roles fails with `IllegalArgumentException`. Pass such a resource as an `EntityRef`, and put user data in a `PrincipalResolver`.
+* Build attributes and context from trusted data, never from a request body. Never authorize an object bound from a request body, because the caller would control its attributes.
+* A request cannot redefine the caller. A resource with the identifier of the user or one of the user's roles fails with `IllegalArgumentException`. Pass such a resource as an `EntityRef`, and put user data in a `PrincipalResolver`.
 
 === Configuration
 
-[cols="2,1,3"]
+The Spring Boot Starter for Verified Permissions provides the following configuration options:
+
+[cols="3,1,3", options="header"]
 |===
 | Property | Default | Description
 
-| `spring.cloud.aws.verified-permissions.enabled` | `true` | Enables the integration.
-| `spring.cloud.aws.verified-permissions.policy-store-id` | | Policy store id or `policy-store-alias/<name>`. Required unless the application declares its own `VerifiedPermissionsAuthorizer`.
-| `spring.cloud.aws.verified-permissions.namespace` | | Namespace added to types and actions without one.
-| `spring.cloud.aws.verified-permissions.token-mode` | `entity` | `entity`, `identity-token` or `access-token`.
-| `spring.cloud.aws.verified-permissions.principal-entity-type` | `User` | Principal type in `entity` mode.
-| `spring.cloud.aws.verified-permissions.group-entity-type` | `Role` | Group type in `entity` mode.
-| `spring.cloud.aws.verified-permissions.role-prefix` | `ROLE_` | Authorities with this prefix become groups, without the prefix.
-| `spring.cloud.aws.verified-permissions.max-batch-size` | `30` | Maximum items in one batch request; larger batches are split. Raise it if Verified Permissions raises its limit.
-| `spring.cloud.aws.verified-permissions.datetime-pattern` | `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'` | `DateTimeFormatter` pattern of Cedar `datetime` values, applied in UTC.
-| `spring.cloud.aws.verified-permissions.method-security.enabled` | `true` | Registers the AVP annotation interceptors.
-| `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource` | `true` | Denies a `null` return value in `@AvpPostAuthorize`; when `false` it is not checked.
-| `spring.cloud.aws.verified-permissions.endpoint` | | Overrides the service endpoint.
-| `spring.cloud.aws.verified-permissions.region` | | Overrides the region.
-| `spring.cloud.aws.verified-permissions.dualstack-enabled` | | Enables the AWS dual-stack endpoint when supported.
+| `spring.cloud.aws.verified-permissions.enabled`
+| `true`
+| Enables the integration.
+
+| `spring.cloud.aws.verified-permissions.policy-store-id`
+|
+| Policy store id or `policy-store-alias/<name>`. Required unless the application declares its own `VerifiedPermissionsAuthorizer`.
+
+| `spring.cloud.aws.verified-permissions.namespace`
+|
+| Namespace added to types and actions without one.
+
+| `spring.cloud.aws.verified-permissions.token-mode`
+| `entity`
+| `entity`, `identity-token` or `access-token`.
+
+| `spring.cloud.aws.verified-permissions.principal-entity-type`
+| `User`
+| Principal type in `entity` mode.
+
+| `spring.cloud.aws.verified-permissions.group-entity-type`
+| `Role`
+| Group type in `entity` mode.
+
+| `spring.cloud.aws.verified-permissions.role-prefix`
+| `ROLE_`
+| Authorities with this prefix become groups, without the prefix.
+
+| `spring.cloud.aws.verified-permissions.max-batch-size`
+| `30`
+| Maximum items in one batch request; larger batches are split. Raise it if Verified Permissions raises its limit.
+
+| `spring.cloud.aws.verified-permissions.datetime-pattern`
+| `uuuu-MM-dd'T'HH:mm:ss.SSS'Z'`
+| `DateTimeFormatter` pattern of Cedar `datetime` values, applied in UTC.
+
+| `spring.cloud.aws.verified-permissions.method-security.enabled`
+| `true`
+| Registers the AVP annotation interceptors.
+
+| `spring.cloud.aws.verified-permissions.method-security.deny-null-post-resource`
+| `true`
+| Denies a `null` return value in `@AvpPostAuthorize`; when `false` it is not checked.
+
+| `spring.cloud.aws.verified-permissions.endpoint`
+|
+| Overrides the service endpoint.
+
+| `spring.cloud.aws.verified-permissions.region`
+|
+| Overrides the region.
+
+| `spring.cloud.aws.verified-permissions.dualstack-enabled`
+|
+| Enables the AWS dual-stack endpoint when supported.
 |===
 
 === Customization
 
-- A `VerifiedPermissionsClientCustomizer` bean customizes the AWS SDK client.
-- A `VerifiedPermissionsRequestFactory` bean changes how action ids, entity ids and attribute values are sent, through its protected methods `action`, `identifier` and `customAttributeValue`.
-- An `AuthenticationTrustResolver` bean decides who counts as authenticated.
-- A `VerifiedPermissionsAuthorizer` bean replaces the default authorizer. Declare one per policy store to use several, and name one `avp` or mark it `@Primary`.
-- `VerifiedPermissionsOperations` sends requests with an explicit principal, for trusted backend code without a Spring Security user. It does not authenticate the principal, so never pass one taken from caller input.
+* A `VerifiedPermissionsClientCustomizer` bean customizes the AWS SDK client.
+* A `VerifiedPermissionsRequestFactory` bean changes how action ids, entity ids and attribute values are sent, through its protected methods `action`, `identifier` and `customAttributeValue`.
+* An `AuthenticationTrustResolver` bean decides who counts as authenticated.
+* A `VerifiedPermissionsAuthorizer` bean replaces the default authorizer. Declare one per policy store to use several, and name one `avp` or mark it `@Primary`.
+* `VerifiedPermissionsOperations` sends requests with an explicit principal, for trusted backend code without a Spring Security user. It does not authenticate the principal, so never pass one taken from caller input.
 
-`VerifiedPermissionsOperations` can also ask about one resource for several users, for example to decide whom a sharing dialog may offer a photo to.
+The Javadoc of each annotation and class describes its exact behavior.
+
+==== Authorizing several principals
+
+`VerifiedPermissionsOperations` can ask about one resource for several users, for example to decide whom a sharing dialog may offer a photo to.
 This form is not available through the annotations or the `avp` bean, which always answer for the current user:
 
 [source,java]
@@ -325,10 +388,9 @@ List<AuthorizationOutcome> outcomes = operations.authorizeAll(
         new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
 ----
 
-It returns one outcome per item, in item order, and is sent with `BatchIsAuthorized` in batches of `max-batch-size` items. Each principal must be an entity, because a token request carries only one token.
+It returns one outcome per item, in item order, and is sent with `BatchIsAuthorized` in batches of `max-batch-size` items.
+Each principal must be an entity, because a token request carries only one token.
 Add the resource as a shared entity with `sharedEntities(...)` when policies read its attributes.
-
-The Javadoc of each annotation and class describes its exact behavior.
 
 === Troubleshooting
 
@@ -345,7 +407,7 @@ The annotations need Spring AOP auto-proxying, which Spring Boot enables by defa
 WARNING: With `spring.aop.auto=false` and nothing else that registers an auto-proxy creator, such as `@EnableMethodSecurity`, annotated methods run unchecked, without an error.
 
 `IllegalArgumentException` when building a request::
-A resource has the identifier of the caller or one of the caller's roles, or one `Entity` is sent twice with different attributes. See the rules in <<verified-permissions-your-data>>.
+A resource has the identifier of the caller or one of the caller's roles, or one `Entity` is sent twice with different attributes. See <<verified-permissions-your-data>>.
 
 Token rejected::
 Use `access-token` for a JWT resource server and `identity-token` for an OIDC login. Verified Permissions rejects a token whose `token_use` does not match, and cannot validate opaque tokens.
@@ -353,13 +415,32 @@ Use `access-token` for a JWT resource server and `identity-token` for an OIDC lo
 [[verified-permissions-iam]]
 === IAM permissions
 
-[cols="2,1"]
-|===
-| Operations | IAM action
+The following IAM permissions are required by Spring Cloud AWS Verified Permissions:
 
-| `IsAuthorized`, `BatchIsAuthorized`
+[cols="2"]
+|===
+| `IsAuthorized` and `BatchIsAuthorized`, used in `entity` mode and by `VerifiedPermissionsOperations`
 | `verifiedpermissions:IsAuthorized`
 
-| `IsAuthorizedWithToken`, `BatchIsAuthorizedWithToken`
+| `IsAuthorizedWithToken` and `BatchIsAuthorizedWithToken`, used in `identity-token` and `access-token` modes
 | `verifiedpermissions:IsAuthorizedWithToken`
 |===
+
+Sample IAM policy granting access to Verified Permissions:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "verifiedpermissions:IsAuthorized",
+                "verifiedpermissions:IsAuthorizedWithToken"
+            ],
+            "Resource": "arn:aws:verifiedpermissions::<account-id>:policy-store/<policy-store-id>"
+        }
+    ]
+}
+----
