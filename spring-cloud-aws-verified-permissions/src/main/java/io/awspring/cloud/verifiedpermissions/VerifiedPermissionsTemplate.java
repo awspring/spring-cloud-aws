@@ -97,6 +97,21 @@ public class VerifiedPermissionsTemplate implements VerifiedPermissionsOperation
 		return outcomes;
 	}
 
+	@Override
+	public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+			ResourceBatchAuthorizationRequest request) {
+		Assert.notNull(target, "target must not be null");
+		Assert.notNull(request, "request must not be null");
+		List<AuthorizationOutcome> outcomes = new ArrayList<>(request.items().size());
+		List<BatchIsAuthorizedRequest> batches = requestFactory.batchIsAuthorized(target, request);
+		for (int i = 0; i < batches.size(); i++) {
+			BatchIsAuthorizedRequest batch = batches.get(i);
+			outcomes.addAll(call(chunk("BatchIsAuthorized", i, batches.size()), target,
+					() -> requestFactory.outcomes(batch, client.batchIsAuthorized(batch))));
+		}
+		return outcomes;
+	}
+
 	private static String chunk(String operation, int index, int count) {
 		return count == 1 ? operation : operation + " (batch " + (index + 1) + " of " + count + ")";
 	}

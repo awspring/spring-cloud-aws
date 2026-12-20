@@ -15,7 +15,9 @@
  */
 package io.awspring.cloud.verifiedpermissions;
 
+import java.util.ArrayList;
 import java.util.List;
+import org.springframework.util.Assert;
 
 /**
  * Blocking operations against an Amazon Verified Permissions policy store.
@@ -51,10 +53,35 @@ public interface VerifiedPermissionsOperations {
 
 	/**
 	 * Answers several questions for one principal with {@code BatchIsAuthorized} or {@code BatchIsAuthorizedWithToken},
-	 * 30 items per call.
+	 * split into calls of the request factory's maximum batch size.
 	 * @return one outcome per item, in item order
 	 * @throws VerifiedPermissionsException when a call fails or its response cannot be read
 	 * @throws IllegalArgumentException when the request cannot be converted, before any call is made
 	 */
 	List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target, BatchAuthorizationRequest request);
+
+	/**
+	 * Answers questions about one resource for several principals, for example which of several users may edit a
+	 * document. Principals are entity principals, so this uses {@code BatchIsAuthorized}.
+	 * <p>
+	 * The default implementation asks one {@link #authorize} question per item, with the shared entities and the
+	 * entities of that item. {@link VerifiedPermissionsTemplate} sends {@code BatchIsAuthorized} calls instead, split
+	 * into calls of the request factory's maximum batch size.
+	 * @return one outcome per item, in item order
+	 * @throws VerifiedPermissionsException when a call fails or its response cannot be read
+	 * @throws IllegalArgumentException when the request cannot be converted, before any call is made
+	 */
+	default List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+			ResourceBatchAuthorizationRequest request) {
+		Assert.notNull(target, "target must not be null");
+		Assert.notNull(request, "request must not be null");
+		List<AuthorizationOutcome> outcomes = new ArrayList<>(request.items().size());
+		for (ResourceBatchAuthorizationRequest.Item item : request.items()) {
+			List<Entity> entities = new ArrayList<>(request.sharedEntities());
+			entities.addAll(item.entities());
+			outcomes.add(authorize(target, new AuthorizationRequest(item.principal(), item.action(), request.resource(),
+					item.context(), entities, item.actionType())));
+		}
+		return outcomes;
+	}
 }

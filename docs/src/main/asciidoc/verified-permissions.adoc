@@ -311,6 +311,23 @@ Keep these rules in mind:
 - A `VerifiedPermissionsAuthorizer` bean replaces the default authorizer. Declare one per policy store to use several, and name one `avp` or mark it `@Primary`.
 - `VerifiedPermissionsOperations` sends requests with an explicit principal, for trusted backend code without a Spring Security user. It does not authenticate the principal, so never pass one taken from caller input.
 
+`VerifiedPermissionsOperations` can also ask about one resource for several users, for example to decide whom a sharing dialog may offer a photo to.
+This form is not available through the annotations or the `avp` bean, which always answer for the current user:
+
+[source,java]
+----
+ResourceBatchAuthorizationRequest request = ResourceBatchAuthorizationRequest
+        .builder(EntityRef.of("Photo", "42"))
+        .addItem(PrincipalSource.entity(EntityRef.of("User", "alice")), "EditPhoto")
+        .addItem(PrincipalSource.entity(EntityRef.of("User", "bob")), "EditPhoto")
+        .build();
+List<AuthorizationOutcome> outcomes = operations.authorizeAll(
+        new PolicyStoreTarget("policy-store-alias/photos", "PhotoFlash"), request);
+----
+
+It returns one outcome per item, in item order, and is sent with `BatchIsAuthorized` in batches of `max-batch-size` items. Each principal must be an entity, because a token request carries only one token.
+Add the resource as a shared entity with `sharedEntities(...)` when policies read its attributes.
+
 The Javadoc of each annotation and class describes its exact behavior.
 
 === Troubleshooting

@@ -729,6 +729,81 @@ class VerifiedPermissionsRequestFactoryTests {
 		return factory.attributeValue(new PolicyStoreTarget("unused", null), value, "attribute");
 	}
 
+	@Test
+	void buildsResourceBatchesWithOnePrincipalPerItem() {
+		Entity photo = new Entity(new EntityRef("Photo", "42"), Map.of("owner", new EntityRef("User", "alice")),
+				Set.of());
+		PrincipalSource.EntityPrincipal aliceAdmin = PrincipalSource
+				.entity(new Entity(new EntityRef("User", "alice"), Map.of(), Set.of(new EntityRef("Role", "ADMIN"))));
+		PrincipalSource.EntityPrincipal bob = new PrincipalSource.EntityPrincipal(
+				new Entity(new EntityRef("User", "bob"), Map.of(), Set.of(new EntityRef("Role", "EDITOR"))),
+				List.of(Entity.of(new EntityRef("Role", "EDITOR"))));
+		ResourceBatchAuthorizationRequest request = ResourceBatchAuthorizationRequest
+				.builder(new EntityRef("Photo", "42")).addItem(aliceAdmin, "EditPhoto")
+				.addItem(ResourceBatchAuthorizationRequest.Item.builder(bob, "EditPhoto").context(Map.of("mfa", true))
+						.actionType("PhotoFlash::Action").build())
+				.sharedEntities(photo).build();
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target, request);
+
+		assertThat(requests).singleElement().satisfies(sdkRequest -> {
+			assertThat(sdkRequest.policyStoreId()).isEqualTo("policy-store-alias/photos");
+			assertThat(sdkRequest.requests()).extracting(BatchIsAuthorizedInputItem::principal)
+					.containsExactly(id("PhotoFlash::User", "alice"), id("PhotoFlash::User", "bob"));
+			assertThat(sdkRequest.requests()).extracting(BatchIsAuthorizedInputItem::resource)
+					.containsOnly(id("PhotoFlash::Photo", "42"));
+			assertThat(sdkRequest.requests()).extracting(item -> item.action().actionId()).containsExactly("EditPhoto",
+					"EditPhoto");
+			assertThat(sdkRequest.requests().get(1).context().contextMap()).containsEntry("mfa",
+					AttributeValue.fromBooleanValue(true));
+			assertThat(sdkRequest.entities().entityList()).extracting(EntityItem::identifier).containsExactly(
+					id("PhotoFlash::Photo", "42"), id("PhotoFlash::User", "alice"), id("PhotoFlash::User", "bob"),
+					id("PhotoFlash::Role", "EDITOR"));
+			assertThat(sdkRequest.entities().entityList().get(1).parents())
+					.containsExactly(id("PhotoFlash::Role", "ADMIN"));
+		});
+	}
+
+	@Test
+	void splitsResourceBatchesIntoChunksOfTheMaxBatchSize() {
+		List<ResourceBatchAuthorizationRequest.Item> items = IntStream.range(0, 65)
+				.mapToObj(i -> ResourceBatchAuthorizationRequest.Item
+						.of(PrincipalSource.entity(new EntityRef("User", "u" + i)), "EditPhoto"))
+				.toList();
+		ResourceBatchAuthorizationRequest request = new ResourceBatchAuthorizationRequest(new EntityRef("Photo", "42"),
+				items, List.of());
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target, request);
+
+		assertThat(requests).extracting(sdkRequest -> sdkRequest.requests().size()).containsExactly(30, 30, 5);
+		assertThat(requests).extracting(sdkRequest -> sdkRequest.entities().entityList().size()).containsExactly(30, 30,
+				5);
+		assertThat(requests.get(2).requests().get(4).principal()).isEqualTo(id("PhotoFlash::User", "u64"));
+	}
+
+	@Test
+	void resourceBatchSendsARepeatedPrincipalOnceAndRejectsConflictingDefinitions() {
+		Entity aliceAdmin = new Entity(new EntityRef("User", "alice"), Map.of(),
+				Set.of(new EntityRef("Role", "ADMIN")));
+		Entity aliceGuest = new Entity(new EntityRef("User", "alice"), Map.of(),
+				Set.of(new EntityRef("Role", "GUEST")));
+		EntityRef photo = new EntityRef("Photo", "42");
+
+		List<BatchIsAuthorizedRequest> requests = factory.batchIsAuthorized(target,
+				ResourceBatchAuthorizationRequest.builder(photo)
+						.addItem(PrincipalSource.entity(aliceAdmin), "ViewPhoto")
+						.addItem(PrincipalSource.entity(aliceAdmin), "EditPhoto").build());
+
+		assertThat(requests.get(0).entities().entityList()).extracting(EntityItem::identifier)
+				.containsExactly(id("PhotoFlash::User", "alice"));
+		assertThatThrownBy(() -> factory.batchIsAuthorized(target,
+				ResourceBatchAuthorizationRequest.builder(photo)
+						.addItem(PrincipalSource.entity(aliceAdmin), "ViewPhoto")
+						.addItem(PrincipalSource.entity(aliceGuest), "EditPhoto").build()))
+				.isInstanceOf(IllegalArgumentException.class)
+				.hasMessageContaining("PhotoFlash::User::\"alice\" is defined more than once");
+	}
+
 	private static EntityIdentifier id(String type, String id) {
 		return EntityIdentifier.builder().entityType(type).entityId(id).build();
 	}

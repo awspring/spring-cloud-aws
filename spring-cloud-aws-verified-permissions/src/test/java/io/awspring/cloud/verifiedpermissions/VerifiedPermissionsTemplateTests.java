@@ -23,6 +23,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -46,7 +47,7 @@ class VerifiedPermissionsTemplateTests {
 
 	private final PolicyStoreTarget target = new PolicyStoreTarget("ps", null);
 
-	private final PrincipalSource alice = PrincipalSource.entity(new EntityRef("User", "alice"));
+	private final PrincipalSource.EntityPrincipal alice = PrincipalSource.entity(new EntityRef("User", "alice"));
 
 	private final AuthorizationRequest viewPhoto = AuthorizationRequest.of(alice, "ViewPhoto",
 			new EntityRef("Photo", "42"));
@@ -146,6 +147,98 @@ class VerifiedPermissionsTemplateTests {
 				.isInstanceOf(VerifiedPermissionsException.class)
 				.hasMessage("Verified Permissions BatchIsAuthorized (batch 2 of 2) call for policy store ps failed")
 				.hasCauseInstanceOf(ThrottlingException.class);
+	}
+
+	@Test
+	void sendsResourceBatchesWithOneBatchCallPerChunkAndKeepsItemOrder() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		// Allow even-numbered users only, so the outcome order is visible.
+		when(client.batchIsAuthorized(any(BatchIsAuthorizedRequest.class))).thenAnswer(invocation -> {
+			BatchIsAuthorizedRequest batch = invocation.getArgument(0);
+			return BatchIsAuthorizedResponse.builder()
+					.results(batch.requests().stream()
+							.map(item -> BatchIsAuthorizedOutputItem.builder().request(item)
+									.decision(Integer.parseInt(item.principal().entityId().substring(1)) % 2 == 0
+											? Decision.ALLOW
+											: Decision.DENY)
+									.build())
+							.toList())
+					.build();
+		});
+		ResourceBatchAuthorizationRequest request = new ResourceBatchAuthorizationRequest(new EntityRef("Photo", "42"),
+				IntStream.range(0, 31)
+						.mapToObj(i -> ResourceBatchAuthorizationRequest.Item
+								.of(PrincipalSource.entity(new EntityRef("User", "u" + i)), "EditPhoto"))
+						.toList(),
+				List.of());
+
+		List<AuthorizationOutcome> outcomes = new VerifiedPermissionsTemplate(client).authorizeAll(target, request);
+
+		assertThat(outcomes).hasSize(31);
+		assertThat(IntStream.range(0, 31).filter(i -> outcomes.get(i).allowed()).boxed().toList())
+				.containsExactlyElementsOf(IntStream.range(0, 31).filter(i -> i % 2 == 0).boxed().toList());
+		ArgumentCaptor<BatchIsAuthorizedRequest> captor = ArgumentCaptor.forClass(BatchIsAuthorizedRequest.class);
+		verify(client, times(2)).batchIsAuthorized(captor.capture());
+		assertThat(captor.getAllValues()).flatExtracting(BatchIsAuthorizedRequest::requests)
+				.extracting(item -> item.resource().entityId()).containsOnly("42");
+	}
+
+	@Test
+	void wrapsResourceBatchSdkErrorsWithThePolicyStoreAndBatch() {
+		VerifiedPermissionsClient client = mock(VerifiedPermissionsClient.class);
+		when(client.batchIsAuthorized(any(BatchIsAuthorizedRequest.class)))
+				.thenAnswer(invocation -> allow(invocation.getArgument(0)))
+				.thenThrow(ThrottlingException.builder().message("slow down").build());
+		ResourceBatchAuthorizationRequest request = new ResourceBatchAuthorizationRequest(new EntityRef("Photo", "42"),
+				IntStream.range(0, 31)
+						.mapToObj(i -> ResourceBatchAuthorizationRequest.Item
+								.of(PrincipalSource.entity(new EntityRef("User", "u" + i)), "EditPhoto"))
+						.toList(),
+				List.of());
+
+		assertThatThrownBy(() -> new VerifiedPermissionsTemplate(client).authorizeAll(target, request))
+				.isInstanceOf(VerifiedPermissionsException.class)
+				.hasMessage("Verified Permissions BatchIsAuthorized (batch 2 of 2) call for policy store ps failed")
+				.hasCauseInstanceOf(ThrottlingException.class);
+	}
+
+	@Test
+	void defaultResourceBatchAsksOneQuestionPerItemWithSharedAndItemEntities() {
+		List<AuthorizationRequest> asked = new ArrayList<>();
+		VerifiedPermissionsOperations operations = new VerifiedPermissionsOperations() {
+			@Override
+			public VerifiedPermissionsRequestFactory requestFactory() {
+				return new VerifiedPermissionsRequestFactory();
+			}
+
+			@Override
+			public AuthorizationOutcome authorize(PolicyStoreTarget target, AuthorizationRequest request) {
+				asked.add(request);
+				return request.principal().equals(alice) ? AuthorizationOutcome.allow("p1")
+						: AuthorizationOutcome.deny();
+			}
+
+			@Override
+			public List<AuthorizationOutcome> authorizeAll(PolicyStoreTarget target,
+					BatchAuthorizationRequest request) {
+				throw new UnsupportedOperationException();
+			}
+		};
+		Entity photo = Entity.of(new EntityRef("Photo", "42"));
+		Entity team = Entity.of(new EntityRef("Team", "t1"));
+		PrincipalSource.EntityPrincipal bob = PrincipalSource.entity(new EntityRef("User", "bob"));
+		ResourceBatchAuthorizationRequest request = ResourceBatchAuthorizationRequest.builder(photo.ref())
+				.addItem(alice, "EditPhoto").addItem(ResourceBatchAuthorizationRequest.Item.builder(bob, "EditPhoto")
+						.context(Map.of("mfa", true)).entities(team).actionType("Action").build())
+				.sharedEntities(photo).build();
+
+		List<AuthorizationOutcome> outcomes = operations.authorizeAll(target, request);
+
+		assertThat(outcomes).extracting(AuthorizationOutcome::allowed).containsExactly(true, false);
+		assertThat(asked).containsExactly(
+				new AuthorizationRequest(alice, "EditPhoto", photo.ref(), Map.of(), List.of(photo)),
+				new AuthorizationRequest(bob, "EditPhoto", photo.ref(), Map.of("mfa", true), List.of(photo, team),
+						"Action"));
 	}
 
 	@Test

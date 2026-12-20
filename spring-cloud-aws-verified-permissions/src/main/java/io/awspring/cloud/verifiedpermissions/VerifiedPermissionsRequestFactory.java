@@ -63,7 +63,8 @@ import software.amazon.awssdk.services.verifiedpermissions.model.IsAuthorizedWit
 
 /**
  * Customizable translator between this module's request types ({@link AuthorizationRequest},
- * {@link BatchAuthorizationRequest}) and the AWS SDK Verified Permissions requests and responses.
+ * {@link BatchAuthorizationRequest}, {@link ResourceBatchAuthorizationRequest}) and the AWS SDK Verified Permissions
+ * requests and responses.
  * <p>
  * Single and batch request assembly is final, so both forms use the same conversion. Batch requests are split into
  * chunks of {@link #setMaxBatchSize(int) maxBatchSize} items, {@value #DEFAULT_MAX_BATCH_SIZE} by default. Applications
@@ -196,6 +197,37 @@ public class VerifiedPermissionsRequestFactory {
 		return requests;
 	}
 
+	/**
+	 * Builds {@code BatchIsAuthorized} requests that ask about one resource for several principals. The items are split
+	 * into requests of {@link #getMaxBatchSize() maxBatchSize} items. Each request contains the shared entities, then
+	 * the principal, related entities and entities of each of its items.
+	 * @param target policy store target
+	 * @param request the questions about one resource
+	 * @return one SDK request per chunk, in item order
+	 */
+	public final List<BatchIsAuthorizedRequest> batchIsAuthorized(PolicyStoreTarget target,
+			ResourceBatchAuthorizationRequest request) {
+		EntityIdentifier resourceId = identifier(target, request.resource());
+		List<BatchIsAuthorizedRequest> requests = new ArrayList<>();
+		for (List<ResourceBatchAuthorizationRequest.Item> chunk : chunks(request.items())) {
+			List<Entity> all = new ArrayList<>(request.sharedEntities());
+			for (ResourceBatchAuthorizationRequest.Item item : chunk) {
+				all.add(item.principal().principal());
+				all.addAll(item.principal().relatedEntities());
+				all.addAll(item.entities());
+			}
+			List<BatchIsAuthorizedInputItem> items = chunk.stream()
+					.map(item -> BatchIsAuthorizedInputItem.builder()
+							.principal(identifier(target, item.principal().principal().ref()))
+							.action(action(target, item.action(), item.actionType())).resource(resourceId)
+							.context(context(target, item.context())).build())
+					.toList();
+			requests.add(BatchIsAuthorizedRequest.builder().policyStoreId(target.policyStoreId())
+					.entities(entities(target, all)).requests(items).build());
+		}
+		return requests;
+	}
+
 	public AuthorizationOutcome outcome(IsAuthorizedResponse response) {
 		return outcome(response.decision(), response.determiningPolicies(), response.errors());
 	}
@@ -247,8 +279,8 @@ public class VerifiedPermissionsRequestFactory {
 		}
 	}
 
-	private List<List<BatchAuthorizationRequest.Item>> chunks(List<BatchAuthorizationRequest.Item> items) {
-		List<List<BatchAuthorizationRequest.Item>> chunks = new ArrayList<>();
+	private <T> List<List<T>> chunks(List<T> items) {
+		List<List<T>> chunks = new ArrayList<>();
 		for (int i = 0; i < items.size(); i += maxBatchSize) {
 			chunks.add(items.subList(i, Math.min(i + maxBatchSize, items.size())));
 		}
