@@ -74,6 +74,7 @@ This project has dependency and transitive dependencies on Spring Projects. The 
 | Spring integration AWS                 | ❌                    | ❌                                                                                                                                           | ✅                      | ✅                      | ✅                      |
 | Spring cloud Stream Binder for Kinesis | ❌                    | ❌                                                                                                                                           | ✅                      | ✅                      | ✅                      |
 | Kinesis (`KinesisTemplate`, `@KclListener`) | ❌                    | ❌                                                                                                                                           | ❌                      | ❌                      | ✅                      |
+| Verified Permissions (experimental)    | ❌                    | ❌                                                                                                                                           | ❌                      | ❌                      | ✅                      |
 
 Note, that Spring provides support for other AWS services in following projects:
 

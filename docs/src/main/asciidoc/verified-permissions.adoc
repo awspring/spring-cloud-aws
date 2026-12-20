@@ -295,7 +295,13 @@ when { context has sharedWithCaller && context.sharedWithCaller };
 ==== Trusted data
 
 * Build attributes and context from trusted data, never from a request body. Never authorize an object bound from a request body, because the caller would control its attributes.
-* A request cannot redefine the caller. A resource with the identifier of the user or one of the user's roles fails with `IllegalArgumentException`. Pass such a resource as an `EntityRef`, and put user data in a `PrincipalResolver`.
+* A request cannot redefine the caller.
+In `entity` mode the application builds the principal entity and sends it with the request, next to the resource and any extra entities, so another entity with the same identifier could change what policies see about the user.
+The integration therefore rejects, with `IllegalArgumentException`, any resource or extra entity that has the identifier of the user, of an entity the `PrincipalResolver` returns with it, or of one of their groups.
+`@AvpPostFilter`, `allowedActions` and `filterAllowed` deny such a resource instead of failing.
+Pass such a resource as an `EntityRef`, and put user data in a `PrincipalResolver`.
+* In `identity-token` and `access-token` modes the application does not build the principal. Verified Permissions builds it from the token and itself rejects request entities of the identity source user or group types, so the call fails with `VerifiedPermissionsException`.
+* `VerifiedPermissionsOperations` does not run this check, because its caller supplies the principal.
 
 === Configuration
 
@@ -407,7 +413,7 @@ The annotations need Spring AOP auto-proxying, which Spring Boot enables by defa
 WARNING: With `spring.aop.auto=false` and nothing else that registers an auto-proxy creator, such as `@EnableMethodSecurity`, annotated methods run unchecked, without an error.
 
 `IllegalArgumentException` when building a request::
-A resource has the identifier of the caller or one of the caller's roles, or one `Entity` is sent twice with different attributes. See <<verified-permissions-your-data>>.
+In `entity` mode, a resource or extra entity has the identifier of the caller, of an entity the `PrincipalResolver` returns, or of one of their groups. In any mode, one `Entity` is sent twice with different attributes or parents. See <<verified-permissions-your-data>>.
 
 Token rejected::
 Use `access-token` for a JWT resource server and `identity-token` for an OIDC login. Verified Permissions rejects a token whose `token_use` does not match, and cannot validate opaque tokens.
