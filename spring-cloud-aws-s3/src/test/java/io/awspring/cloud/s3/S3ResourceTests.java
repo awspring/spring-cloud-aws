@@ -21,6 +21,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Utilities;
@@ -68,6 +70,58 @@ class S3ResourceTests {
 
 		assertThat(resource.getLocation().getObject()).isEqualTo("path/");
 		assertThat(resource.getURL().getPath()).endsWith("/");
+	}
+
+	@Test
+	void getS3UrlReturnsS3Location() {
+		S3Resource resource = new S3Resource("bucket", "path/to/object.parquet", mock(S3Client.class),
+				mock(S3OutputStreamProvider.class));
+
+		assertThat(resource.getS3Url()).isEqualTo("s3://bucket/path/to/object.parquet");
+	}
+
+	@Test
+	void getS3UrlIncludesVersion() {
+		S3Resource resource = new S3Resource("s3://bucket/object^version-1", mock(S3Client.class),
+				mock(S3OutputStreamProvider.class));
+
+		assertThat(resource.getS3Url()).isEqualTo("s3://bucket/object^version-1");
+	}
+
+	@Test
+	void getS3UrlRetainsTrailingSlashForPrefixLocation() {
+		S3Resource resource = new S3Resource("s3://bucket/path/", mock(S3Client.class),
+				mock(S3OutputStreamProvider.class));
+
+		assertThat(resource.getS3Url()).isEqualTo("s3://bucket/path/");
+	}
+
+	@Test
+	void getS3UrlForBucketOnly() {
+		S3Resource resource = new S3Resource("bucket", "", mock(S3Client.class), mock(S3OutputStreamProvider.class));
+
+		assertThat(resource.getS3Url()).isEqualTo("s3://bucket/");
+	}
+
+	@Test
+	void getS3UrlDoesNotEncodeKey() {
+		S3Resource resource = new S3Resource("bucket", "my folder/file name.txt", mock(S3Client.class),
+				mock(S3OutputStreamProvider.class));
+
+		assertThat(resource.getS3Url()).isEqualTo("s3://bucket/my folder/file name.txt");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "s3://bucket/object", "s3://bucket/path/to/object", "s3://bucket/object^version-1",
+			"s3://bucket/" })
+	void getS3UrlCanBeUsedToCreateTheSameResource(String location) {
+		S3Resource resource = new S3Resource(location, mock(S3Client.class), mock(S3OutputStreamProvider.class));
+
+		S3Resource recreated = S3Resource.create(resource.getS3Url(), mock(S3Client.class),
+				mock(S3OutputStreamProvider.class));
+
+		assertThat(recreated).isNotNull();
+		assertThat(recreated.getLocation()).isEqualTo(resource.getLocation());
 	}
 
 }
