@@ -52,10 +52,10 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.retry.backoff.BackOffContext;
-import org.springframework.retry.backoff.BackOffPolicy;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
 import software.amazon.awssdk.services.sqs.model.Message;
 
 /**
@@ -339,14 +339,14 @@ class SemaphoreBackPressureHandlerAbstractPollingMessageSourceTests {
 			}
 		};
 
-		var policy = mock(BackOffPolicy.class);
-		var backOffContext = mock(BackOffContext.class);
-		given(policy.start(null)).willReturn(backOffContext);
+		var backOff = mock(BackOff.class);
+		var backOffExecution = mock(BackOffExecution.class);
+		given(backOff.start()).willReturn(backOffExecution);
 
 		source.setBackPressureHandler(backPressureHandler);
 		source.setMessageSink((msgs, context) -> CompletableFuture.completedFuture(null));
 		source.setId(testName + " source");
-		source.configure(SqsContainerOptions.builder().pollBackOffPolicy(policy).build());
+		source.configure(SqsContainerOptions.builder().pollBackOff(backOff).build());
 
 		source.setTaskExecutor(createTaskExecutor(testName));
 		source.setAcknowledgementProcessor(getNoOpsAcknowledgementProcessor());
@@ -354,8 +354,8 @@ class SemaphoreBackPressureHandlerAbstractPollingMessageSourceTests {
 
 		doAwait(waitThirdPollLatch);
 
-		then(policy).should().start(null);
-		then(policy).should(times(2)).backOff(backOffContext);
+		then(backOff).should().start();
+		then(backOffExecution).should(times(2)).nextBackOff();
 
 	}
 

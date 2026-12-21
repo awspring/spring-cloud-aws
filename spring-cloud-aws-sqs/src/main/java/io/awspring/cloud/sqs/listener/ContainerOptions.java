@@ -26,7 +26,7 @@ import java.time.Duration;
 import java.util.Collection;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.retry.backoff.BackOffPolicy;
+import org.springframework.util.backoff.BackOff;
 
 /**
  * Contains the options to be used by the {@link MessageListenerContainer} at runtime. Note that after the object has
@@ -80,11 +80,11 @@ public interface ContainerOptions<O extends ContainerOptions<O, B>, B extends Co
 	Duration getPollTimeout();
 
 	/**
-	 * Return the {@link BackOffPolicy} to be applied when polling throws an exception.
-	 * @return the timeout duration.
-	 * @since 3.2
+	 * Return the {@link BackOff} to be applied when polling throws an exception.
+	 * @return the back off.
+	 * @since 4.3
 	 */
-	default BackOffPolicy getPollBackOffPolicy() {
+	default BackOff getPollBackOff() {
 		throw new UnsupportedOperationException("Poll Back Off not supported by this ContainerOptions");
 	}
 
