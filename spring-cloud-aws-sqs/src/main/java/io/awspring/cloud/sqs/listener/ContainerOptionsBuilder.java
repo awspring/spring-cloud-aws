@@ -22,7 +22,7 @@ import io.awspring.cloud.sqs.support.converter.MessagingMessageConverter;
 import io.micrometer.observation.ObservationRegistry;
 import java.time.Duration;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.retry.backoff.BackOffPolicy;
+import org.springframework.util.backoff.BackOff;
 
 /**
  * A builder for creating a {@link ContainerOptions} instance.
@@ -81,12 +81,15 @@ public interface ContainerOptionsBuilder<B extends ContainerOptionsBuilder<B, O>
 	B pollTimeout(Duration pollTimeout);
 
 	/**
-	 * Set the {@link BackOffPolicy} to use when polling throws an exception.
-	 * @param pollBackOffPolicy the back off policy.
+	 * Set the {@link BackOff} to use when polling throws an exception. A new
+	 * {@link org.springframework.util.backoff.BackOffExecution} is started after a failed poll and discarded after a
+	 * successful one. If it returns {@link org.springframework.util.backoff.BackOffExecution#STOP}, the sequence starts
+	 * over, so polling neither stops nor speeds up.
+	 * @param pollBackOff the back off.
 	 * @return this instance.
-	 * @since 3.2
+	 * @since 4.3
 	 */
-	default B pollBackOffPolicy(BackOffPolicy pollBackOffPolicy) {
+	default B pollBackOff(BackOff pollBackOff) {
 		throw new UnsupportedOperationException("Poll back off not supported by this container options builder");
 	}
 

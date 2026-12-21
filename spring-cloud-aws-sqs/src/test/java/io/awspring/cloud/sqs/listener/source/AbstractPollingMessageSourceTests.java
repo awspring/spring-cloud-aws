@@ -21,6 +21,7 @@ import static org.assertj.core.api.InstanceOfAssertFactories.type;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 
@@ -62,10 +63,10 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.retry.backoff.BackOffContext;
-import org.springframework.retry.backoff.BackOffPolicy;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
 import software.amazon.awssdk.services.sqs.model.Message;
 
 /**
@@ -407,12 +408,13 @@ class AbstractPollingMessageSourceTests {
 	void shouldBackOffIfPollingThrowsAnError() {
 		var testName = "shouldBackOffIfPollingThrowsAnError";
 
-		var policy = mock(BackOffPolicy.class);
-		var backOffContext = mock(BackOffContext.class);
-		given(policy.start(null)).willReturn(backOffContext);
+		var backOff = mock(BackOff.class);
+		var backOffExecution = mock(BackOffExecution.class);
+		given(backOff.start()).willReturn(backOffExecution);
+		given(backOffExecution.nextBackOff()).willReturn(10L);
 		SqsContainerOptions options = SqsContainerOptions.builder().maxMessagesPerPoll(10).maxConcurrentMessages(40)
 				.backPressureMode(BackPressureMode.ALWAYS_POLL_MAX_MESSAGES)
-				.maxDelayBetweenPolls(Duration.ofMillis(200)).pollBackOffPolicy(policy)
+				.maxDelayBetweenPolls(Duration.ofMillis(200)).pollBackOff(backOff)
 				.listenerShutdownTimeout(Duration.ZERO).build();
 		BackPressureHandler backPressureHandler = BackPressureHandlerFactories.adaptiveThroughputBackPressureHandler()
 				.createBackPressureHandler(options);
@@ -456,8 +458,57 @@ class AbstractPollingMessageSourceTests {
 
 			doAwait(waitThirdPollLatch);
 
-			then(policy).should().start(null);
-			then(policy).should(times(2)).backOff(backOffContext);
+			then(backOff).should().start();
+			then(backOffExecution).should(times(2)).nextBackOff();
+		}
+		finally {
+			source.stop();
+			taskExecutor.shutdown();
+		}
+	}
+
+	@Test
+	void shouldRestartBackOffWhenExecutionReturnsStop() {
+		var testName = "shouldRestartBackOffWhenExecutionReturnsStop";
+
+		var backOff = mock(BackOff.class);
+		var exhaustedExecution = mock(BackOffExecution.class);
+		var restartedExecution = mock(BackOffExecution.class);
+		given(backOff.start()).willReturn(exhaustedExecution, restartedExecution);
+		given(exhaustedExecution.nextBackOff()).willReturn(BackOffExecution.STOP);
+		given(restartedExecution.nextBackOff()).willReturn(10L);
+		SqsContainerOptions options = SqsContainerOptions.builder().maxMessagesPerPoll(10).maxConcurrentMessages(40)
+				.backPressureMode(BackPressureMode.ALWAYS_POLL_MAX_MESSAGES)
+				.maxDelayBetweenPolls(Duration.ofMillis(200)).pollBackOff(backOff)
+				.listenerShutdownTimeout(Duration.ZERO).build();
+		BackPressureHandler backPressureHandler = BackPressureHandlerFactories.adaptiveThroughputBackPressureHandler()
+				.createBackPressureHandler(options);
+
+		var pollLatch = new CountDownLatch(3);
+
+		AbstractPollingMessageSource<Object, Message> source = new AbstractPollingMessageSource<>() {
+			@Override
+			protected CompletableFuture<Collection<Message>> doPollForMessages(int messagesToRequest) {
+				pollLatch.countDown();
+				return CompletableFuture.failedFuture(new RuntimeException("Expected polling exception"));
+			}
+		};
+
+		source.setBackPressureHandler(backPressureHandler);
+		source.setMessageSink((msgs, context) -> CompletableFuture.completedFuture(null));
+		source.setId(testName + " source");
+		source.configure(options);
+
+		ThreadPoolTaskExecutor taskExecutor = createTaskExecutor(testName);
+		source.setTaskExecutor(taskExecutor);
+		source.setAcknowledgementProcessor(getNoOpsAcknowledgementProcessor());
+		try {
+			source.start();
+
+			assertThat(doAwait(pollLatch)).isTrue();
+			then(backOff).should(times(2)).start();
+			then(exhaustedExecution).should().nextBackOff();
+			then(restartedExecution).should(atLeast(2)).nextBackOff();
 		}
 		finally {
 			source.stop();
@@ -480,15 +531,15 @@ class AbstractPollingMessageSourceTests {
 			}
 		};
 
-		BackOffPolicy policy = mock(BackOffPolicy.class);
-		BackOffContext ctx = mock(BackOffContext.class);
-		given(policy.start(null)).willReturn(ctx);
+		BackOff backOff = mock(BackOff.class);
+		BackOffExecution backOffExecution = mock(BackOffExecution.class);
+		given(backOff.start()).willReturn(backOffExecution);
 
 		source.setBackPressureHandler(backPressureHandler);
 		source.setMessageSink((msgs, context) -> CompletableFuture.completedFuture(null));
 		source.setId(testName + " source");
 		source.setPollingEndpointName("test-queue");
-		source.configure(SqsContainerOptions.builder().pollBackOffPolicy(policy).build());
+		source.configure(SqsContainerOptions.builder().pollBackOff(backOff).build());
 		source.setTaskExecutor(createTaskExecutor(testName));
 		source.setAcknowledgementProcessor(getNoOpsAcknowledgementProcessor());
 
