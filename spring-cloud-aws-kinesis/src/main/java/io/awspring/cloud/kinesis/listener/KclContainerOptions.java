@@ -25,6 +25,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.ThreadFactory;
 import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.SmartLifecycle;
@@ -106,6 +107,9 @@ public final class KclContainerOptions {
 	private final KclListenerObservation.@Nullable Convention observationConvention;
 
 	@Nullable
+	private final ThreadFactory threadFactory;
+
+	@Nullable
 	private final Consumer<CheckpointConfig> checkpointConfigCustomizer;
 
 	@Nullable
@@ -151,6 +155,7 @@ public final class KclContainerOptions {
 		this.messageConverter = builder.messageConverter;
 		this.observationRegistry = builder.observationRegistry;
 		this.observationConvention = builder.observationConvention;
+		this.threadFactory = builder.threadFactory;
 		this.checkpointConfigCustomizer = builder.checkpointConfigCustomizer;
 		this.coordinatorConfigCustomizer = builder.coordinatorConfigCustomizer;
 		this.leaseManagementConfigCustomizer = builder.leaseManagementConfigCustomizer;
@@ -190,6 +195,7 @@ public final class KclContainerOptions {
 		builder.messageConverter = this.messageConverter;
 		builder.observationRegistry = this.observationRegistry;
 		builder.observationConvention = this.observationConvention;
+		builder.threadFactory = this.threadFactory;
 		builder.checkpointConfigCustomizer = this.checkpointConfigCustomizer;
 		builder.coordinatorConfigCustomizer = this.coordinatorConfigCustomizer;
 		builder.leaseManagementConfigCustomizer = this.leaseManagementConfigCustomizer;
@@ -335,6 +341,17 @@ public final class KclContainerOptions {
 		return this.observationConvention;
 	}
 
+	/**
+	 * The {@link ThreadFactory} the container creates its threads with, or {@code null} for the default platform
+	 * threads.
+	 * @return the thread factory.
+	 * @see Builder#threadFactory(ThreadFactory)
+	 */
+	@Nullable
+	public ThreadFactory getThreadFactory() {
+		return this.threadFactory;
+	}
+
 	@Nullable
 	public Consumer<CheckpointConfig> getCheckpointConfigCustomizer() {
 		return this.checkpointConfigCustomizer;
@@ -433,6 +450,9 @@ public final class KclContainerOptions {
 		private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
 
 		private KclListenerObservation.@Nullable Convention observationConvention;
+
+		@Nullable
+		private ThreadFactory threadFactory;
 
 		@Nullable
 		private Consumer<CheckpointConfig> checkpointConfigCustomizer;
@@ -650,6 +670,24 @@ public final class KclContainerOptions {
 		public Builder observationConvention(KclListenerObservation.Convention observationConvention) {
 			Assert.notNull(observationConvention, "observationConvention must not be null");
 			this.observationConvention = observationConvention;
+			return this;
+		}
+
+		/**
+		 * Set the {@link ThreadFactory} the container creates its threads with: the thread running the KCL
+		 * {@link software.amazon.kinesis.coordinator.Scheduler} loop, the thread releasing halted shards and the KCL
+		 * shard record processor threads the listener is invoked on. Pass a virtual thread factory to run the listener
+		 * on virtual threads. Defaults to {@code null}, which keeps platform threads and the KCL default shard record
+		 * processor executor.
+		 * <p>
+		 * A {@link CoordinatorConfig#coordinatorFactory(software.amazon.kinesis.coordinator.CoordinatorFactory)} set
+		 * through {@link #coordinatorConfigCustomizer(Consumer)} takes precedence for the shard record processor
+		 * threads.
+		 * @param threadFactory the thread factory, or {@code null} for the default platform threads.
+		 * @return this builder.
+		 */
+		public Builder threadFactory(@Nullable ThreadFactory threadFactory) {
+			this.threadFactory = threadFactory;
 			return this;
 		}
 

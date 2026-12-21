@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.awspring.cloud.kinesis.support.converter.KinesisMessagingMessageConverter;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.ThreadFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.SmartLifecycle;
@@ -42,6 +43,18 @@ class KclContainerOptionsTests {
 		assertThat(options.getInitialPositionInStream()).isEqualTo(InitialPositionInStream.TRIM_HORIZON);
 		assertThat(options.getGracefulShutdownTimeout()).isEqualTo(Duration.ofSeconds(20));
 		assertThat(options.getWorkerIdentifier()).isNotBlank();
+	}
+
+	@Test
+	@DisplayName("thread factory defaults to null and is copied by toBuilder")
+	void configuresThreadFactory() {
+		assertThat(KclContainerOptions.builder().build().getThreadFactory()).isNull();
+
+		ThreadFactory threadFactory = Thread::new;
+		KclContainerOptions options = KclContainerOptions.builder().threadFactory(threadFactory).build();
+
+		assertThat(options.getThreadFactory()).isSameAs(threadFactory);
+		assertThat(options.toBuilder().build().getThreadFactory()).isSameAs(threadFactory);
 	}
 
 	@Test
