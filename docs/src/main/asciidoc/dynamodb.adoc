@@ -89,6 +89,12 @@ public class MyTableSchemaConfiguration {
 
 IMPORTANT: Because of classloader related https://github.com/aws/aws-sdk-java-v2/issues/2604[issue] in AWS SDK DynamoDB Enhanced client, to use Spring Cloud AWS DynamoDB module together with Spring Boot DevTools you must create a custom table schema resolver and define schema using `StaticTableSchema`.
 
+==== Customizing table creation
+
+To customize the table itself, extend `DynamoDbTemplate` and override the protected `prepareTable` methods.
+Operations such as `save(entity)` use `prepareTable(T entity)`, while `load(key, clazz)` uses `prepareTable(Class<T> clazz)`.
+Override both methods if the customization should apply to both paths.
+
 === Using the DynamoDB client
 
 Auto-configuration automatically configures a `DynamoDbClient` for low-level API calls, and a `DynamoDbEnhancedClient` when `DynamoDbOperations` are not sufficient.
