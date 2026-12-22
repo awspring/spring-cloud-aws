@@ -342,6 +342,21 @@ Another feature of `S3Template` is the ability to generate signed URLs for getti
 URL signedGetUrl = s3Template.createSignedGetURL("bucket_name", "file.txt", Duration.ofMinutes(5));
 ----
 
+When a PUT requires signed headers, use `S3Template.createSignedPutRequest` to pass both the URL and the headers to the uploader.
+For example, the checksum algorithm is a signed header and cannot be recovered from the URL alone.
+
+[source,java]
+----
+ObjectMetadata metadata = ObjectMetadata.builder().checksumAlgorithm(ChecksumAlgorithm.SHA256).build();
+PresignedPutObjectRequest request = s3Template.createSignedPutRequest(
+        "bucket-name", "file.txt", Duration.ofMinutes(5), metadata, "text/plain");
+URL uploadUrl = request.url();
+Map<String, List<String>> signedHeaders = request.signedHeaders();
+----
+
+The uploader must send the signed headers with their original values.
+Selecting SHA-256 specifies the algorithm only. The uploader still needs to compute and supply the checksum of the file.
+
 `S3Template` also allows storing and retrieving Java objects.
 
 [source,java]
