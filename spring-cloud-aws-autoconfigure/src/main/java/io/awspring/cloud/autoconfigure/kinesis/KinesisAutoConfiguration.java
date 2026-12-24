@@ -44,6 +44,7 @@ import io.awspring.cloud.kinesis.support.observation.KclListenerObservation;
 import io.awspring.cloud.kinesis.support.observation.KinesisTemplateObservation;
 import io.micrometer.observation.ObservationRegistry;
 import java.util.Map;
+import java.util.concurrent.ThreadFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -61,6 +62,7 @@ import org.springframework.boot.context.properties.PropertyMapper;
 import org.springframework.boot.context.properties.source.ConfigurationPropertyName;
 import org.springframework.boot.health.autoconfigure.contributor.ConditionalOnEnabledHealthIndicator;
 import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.boot.thread.Threading;
 import org.springframework.cloud.stream.binder.BinderFactory;
 import org.springframework.cloud.stream.config.BindingHandlerAdvise.MappingsProvider;
 import org.springframework.cloud.stream.config.ConsumerEndpointCustomizer;
@@ -71,6 +73,8 @@ import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.Environment;
+import org.springframework.core.task.VirtualThreadTaskExecutor;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.integration.endpoint.MessageProducerSupport;
 import org.springframework.integration.handler.AbstractMessageProducingHandler;
@@ -171,7 +175,7 @@ public class KinesisAutoConfiguration {
 			ObjectProvider<KinesisMessageConverter> messageConverter,
 			ObjectProvider<ObservationRegistry> observationRegistry,
 			ObjectProvider<KclListenerObservation.Convention> listenerObservationConvention,
-			ApplicationEventPublisher applicationEventPublisher) {
+			ApplicationEventPublisher applicationEventPublisher, Environment environment) {
 		KclMessageListenerContainerFactory factory = new KclMessageListenerContainerFactory(kinesisAsyncClient,
 				dynamoDbAsyncClient, cloudWatchAsyncClient);
 		factory.configure(this::configureContainerOptions);
@@ -181,6 +185,13 @@ public class KinesisAutoConfiguration {
 					.ifAvailable(registry -> factory.configure(options -> options.observationRegistry(registry)));
 			listenerObservationConvention
 					.ifAvailable(convention -> factory.configure(options -> options.observationConvention(convention)));
+		}
+		// Threading.VIRTUAL checks both spring.threads.virtual.enabled and that the JVM is Java 21+,
+		// so on older JVMs this is a no-op and the containers keep their default platform threads.
+		// spring.cloud.aws.kinesis.listener.virtual-threads-enabled=false keeps platform threads for @KclListener.
+		if (Threading.VIRTUAL.isActive(environment) && this.properties.getListener().isVirtualThreadsEnabled()) {
+			ThreadFactory virtualThreadFactory = new VirtualThreadTaskExecutor().getVirtualThreadFactory();
+			factory.configure(options -> options.threadFactory(virtualThreadFactory));
 		}
 		errorHandler.ifUnique(factory::setErrorHandler);
 		kinesisOperations.ifUnique(factory::setKinesisOperations);
@@ -366,7 +377,7 @@ public class KinesisAutoConfiguration {
 				ObjectProvider<KinesisProducerConfiguration> kinesisProducerConfiguration,
 				ObjectProvider<ProducerMessageHandlerCustomizer<? extends AbstractMessageProducingHandler>> producerMessageHandlerCustomizer,
 				ObjectProvider<ConsumerEndpointCustomizer<? extends MessageProducerSupport>> consumerEndpointCustomizer,
-				ObjectProvider<ObservationRegistry> observationRegistry) {
+				ObjectProvider<ObservationRegistry> observationRegistry, Environment environment) {
 
 			KinesisMessageChannelBinder binder = new KinesisMessageChannelBinder(this.configurationProperties,
 					provisioningProvider, kinesisAsyncClient, dynamoDbAsyncClient, dynamoDbStreamsClient,
@@ -380,6 +391,12 @@ public class KinesisAutoConfiguration {
 			if (this.configurationProperties.isEnableObservation()) {
 				observationRegistry.ifAvailable(binder::setObservationRegistry);
 			}
+			// Threading.VIRTUAL checks both spring.threads.virtual.enabled and that the JVM is Java 21+,
+			// so on older JVMs this is a no-op and the adapters keep their default platform-thread executors.
+			// spring.cloud.stream.kinesis.binder.virtual-threads-enabled=false keeps platform threads for Kinesis
+			// consumers.
+			binder.setVirtualThreadsEnabled(
+					Threading.VIRTUAL.isActive(environment) && this.configurationProperties.isVirtualThreadsEnabled());
 			return binder;
 		}
 

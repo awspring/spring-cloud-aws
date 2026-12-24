@@ -58,6 +58,11 @@ public interface LocalstackContainerTest {
 	static void startContainer() {
 		synchronized (LOCAL_STACK_CONTAINER) {
 			LOCAL_STACK_CONTAINER.start();
+			// Localstack starts its Kinesis backend on the first request and fails concurrent requests with
+			// 'Connection refused' until it is up. Test classes run concurrently, so wait for the backend here.
+			try (KinesisAsyncClient client = kinesisClient()) {
+				client.listStreams().join();
+			}
 		}
 	}
 

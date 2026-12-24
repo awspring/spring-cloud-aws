@@ -58,6 +58,12 @@ public class KinesisBinderConfigurationProperties {
 	 */
 	private boolean enableObservation;
 
+	/**
+	 * Whether the binder uses virtual threads for Kinesis consumers when spring.threads.virtual.enabled is true on JDK
+	 * 21 or later. Set to false to keep platform threads for Kinesis consumers.
+	 */
+	private boolean virtualThreadsEnabled = true;
+
 	private final Checkpoint checkpoint = new Checkpoint();
 
 	private final Locks locks = new Locks();
@@ -132,6 +138,14 @@ public class KinesisBinderConfigurationProperties {
 
 	public void setEnableObservation(boolean enableObservation) {
 		this.enableObservation = enableObservation;
+	}
+
+	public boolean isVirtualThreadsEnabled() {
+		return this.virtualThreadsEnabled;
+	}
+
+	public void setVirtualThreadsEnabled(boolean virtualThreadsEnabled) {
+		this.virtualThreadsEnabled = virtualThreadsEnabled;
 	}
 
 	/**
