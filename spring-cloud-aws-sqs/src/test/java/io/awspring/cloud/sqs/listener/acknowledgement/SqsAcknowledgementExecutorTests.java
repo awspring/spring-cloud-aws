@@ -155,7 +155,7 @@ class SqsAcknowledgementExecutorTests {
 		given(queueAttributes.getQueueUrl()).willReturn(queueUrl);
 
 		BatchResultErrorEntry failedEntry = BatchResultErrorEntry.builder().id("0").code("ReceiptHandleIsInvalid")
-				.message("Receipt handle expired").build();
+				.message("Receipt handle expired").senderFault(true).build();
 
 		DeleteMessageBatchResponse partialFailureResponse = DeleteMessageBatchResponse.builder().failed(failedEntry)
 				.build();
@@ -172,6 +172,10 @@ class SqsAcknowledgementExecutorTests {
 				.asInstanceOf(type(SqsAcknowledgementException.class)).satisfies(ex -> {
 					assertThat(ex.getFailedAcknowledgementMessages()).containsExactly(failedMessage);
 					assertThat(ex.getSuccessfullyAcknowledgedMessages()).containsExactly(successfulMessage);
+					assertThat(ex.getMessage()).contains(queueName)
+							.contains(failedMessageHeaders.getId() + ": code=ReceiptHandleIsInvalid")
+							.contains("senderFault=true").contains("message=Receipt handle expired")
+							.doesNotContain(String.valueOf(successfulMessageHeaders.getId()));
 				});
 	}
 
@@ -231,6 +235,8 @@ class SqsAcknowledgementExecutorTests {
 				.asInstanceOf(type(SqsAcknowledgementException.class)).satisfies(ex -> {
 					assertThat(ex.getSuccessfullyAcknowledgedMessages()).isEmpty();
 					assertThat(ex.getFailedAcknowledgementMessages()).containsExactlyInAnyOrder(message, secondMessage);
+					assertThat(ex.getMessage()).contains("unknown-id").contains("ReceiptHandleIsInvalid")
+							.contains("Receipt handle expired");
 				});
 	}
 
