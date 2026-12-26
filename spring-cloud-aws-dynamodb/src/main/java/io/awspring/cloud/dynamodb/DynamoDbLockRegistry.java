@@ -138,25 +138,36 @@ public class DynamoDbLockRegistry
 		@Override
 		public void lock(Duration ttl) {
 			this.delegate.lock();
-			while (true) {
-				try {
-					while (!doLock(ttl)) {
-						sleepBetweenRetries();
+			boolean interrupted = false;
+			try {
+				while (true) {
+					try {
+						while (!doLock(ttl)) {
+							sleepBetweenRetries();
+						}
+						break;
 					}
-					break;
+					catch (TransactionConflictException ex) {
+						// try again
+					}
+					catch (InterruptedException ex) {
+						/*
+						 * This method must be uninterruptible, so catch and ignore interrupts and only break out of the
+						 * while loop when we get the lock. Clear the interrupted status, otherwise the next attempt
+						 * fails right away, and restore it at the end.
+						 */
+						interrupted = true;
+						Thread.interrupted();
+					}
+					catch (Exception ex) {
+						this.delegate.unlock();
+						rethrowAsLockException(ex);
+					}
 				}
-				catch (TransactionConflictException ex) {
-					// try again
-				}
-				catch (InterruptedException ex) {
-					/*
-					 * This method must be uninterruptible, so catch and ignore interrupts and only break out of the
-					 * while loop when we get the lock.
-					 */
-				}
-				catch (Exception ex) {
-					this.delegate.unlock();
-					rethrowAsLockException(ex);
+			}
+			finally {
+				if (interrupted) {
+					Thread.currentThread().interrupt();
 				}
 			}
 		}

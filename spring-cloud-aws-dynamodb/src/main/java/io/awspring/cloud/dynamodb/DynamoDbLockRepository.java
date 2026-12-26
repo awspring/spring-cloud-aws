@@ -220,6 +220,11 @@ public class DynamoDbLockRepository implements InitializingBean, DisposableBean,
 		Assert.state(this.initialized,
 				() -> "The component has not been initialized: " + this + ".\n Is it declared as a bean?");
 
+		if (this.createTableLatch.getCount() == 0) {
+			// CountDownLatch.await() fails on an interrupted thread even if there is nothing to wait for
+			return;
+		}
+
 		try {
 			if (!this.createTableLatch.await(60, TimeUnit.SECONDS)) {
 				throw new IllegalStateException(
@@ -281,18 +286,15 @@ public class DynamoDbLockRepository implements InitializingBean, DisposableBean,
 
 	private void doDelete(DeleteItemRequest.Builder deleteItemRequest) {
 		try {
-			this.dynamoDB.deleteItem(deleteItemRequest.tableName(this.tableName).build()).get();
+			// Not interruptible: an interrupted thread still has to release its lock
+			this.dynamoDB.deleteItem(deleteItemRequest.tableName(this.tableName).build()).join();
 		}
-		catch (CompletionException | ExecutionException ex) {
+		catch (CompletionException ex) {
 			Throwable cause = ex.getCause();
 			// Ignore - assuming no record in DB anymore.
 			if (!(cause instanceof ConditionalCheckFailedException)) {
 				rethrowAsRuntimeException(cause);
 			}
-		}
-		catch (InterruptedException ex) {
-			Thread.currentThread().interrupt();
-			rethrowAsRuntimeException(ex);
 		}
 	}
 
