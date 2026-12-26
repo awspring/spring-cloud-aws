@@ -29,7 +29,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class SesProperties extends AwsClientProperties {
 
 	/**
-	 * The prefix used for AWS credentials related properties.
+	 * The prefix used for AWS SES v2 related properties.
 	 */
 	public static final String PREFIX = "spring.cloud.aws.sesv2";
 
