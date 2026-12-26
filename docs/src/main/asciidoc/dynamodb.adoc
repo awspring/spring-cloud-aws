@@ -117,7 +117,7 @@ public class DynamoDbService {
 
 === Using DynamoDB Accelerator
 
-The starter automatically configures and registers a `software.amazon.dax.ClusterDaxClient` bean if the following dependency is found on the classpath:
+To use DynamoDB Accelerator (DAX) with `DynamoDbTemplate`, add the DAX client dependency:
 
 [source,xml]
 ----
@@ -126,6 +126,18 @@ The starter automatically configures and registers a `software.amazon.dax.Cluste
 	<artifactId>amazon-dax-client</artifactId>
 </dependency>
 ----
+
+Set `spring.cloud.aws.dynamodb.dax.url` to your cluster's discovery endpoint in `application.properties`.
+For example, if the `DAX_ENDPOINT` environment variable contains the full endpoint URL:
+
+[source,properties]
+----
+spring.cloud.aws.dynamodb.dax.url=${DAX_ENDPOINT}
+----
+
+With the dependency and endpoint configured, the starter creates a `ClusterDaxClient` unless you provide your own `DynamoDbClient` bean.
+The auto-configured `DynamoDbEnhancedClient` and `DynamoDbTemplate` use this client, so existing template calls need no changes.
+For direct client access, inject `DynamoDbClient`, the declared return type of the bean.
 
 === Configuration
 
