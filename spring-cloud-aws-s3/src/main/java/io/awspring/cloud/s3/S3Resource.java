@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
@@ -27,7 +28,9 @@ import org.springframework.core.io.AbstractResource;
 import org.springframework.core.io.WritableResource;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
+import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.GetUrlRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -103,8 +106,11 @@ public class S3Resource extends AbstractResource implements WritableResource {
 
 	@Override
 	public InputStream getInputStream() throws IOException {
-		return s3Client.getObject(request -> request.bucket(location.getBucket()).key(location.getObject())
-				.versionId(location.getVersion()));
+		ResponseInputStream<GetObjectResponse> response = s3Client.getObject(request -> request
+				.bucket(location.getBucket()).key(location.getObject()).versionId(location.getVersion()));
+		// The SDK stream already has a timeout for responses that are never read
+		return new ResponseInputStream<>(response.response(), new AbortOnEarlyCloseInputStream(response),
+				Duration.ZERO);
 	}
 
 	public String contentType() {
