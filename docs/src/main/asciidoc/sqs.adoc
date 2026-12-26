@@ -2149,7 +2149,30 @@ It can also be used in conjunction with immediate acknowledgement.
 
 The `Acknowledgement#acknowledge` and `Acknowledgement#acknowledgeAsync` methods are also available to acknowledge messages received in `MANUAL` acknowledgement mode.
 
-The following arguments can be used in listener methods to manually acknowledge:
+When a `SqsMessageListenerContainer` is configured directly, a message can be acknowledged by passing it to `Acknowledgement.acknowledge(message)` after it has been processed.
+Its visibility timeout can be changed through the `Visibility` object available in the message headers.
+In the following example, the timeout is set to 120 seconds before each message is processed:
+
+[source,java]
+----
+@Bean
+SqsMessageListenerContainer<String> orders(SqsAsyncClient sqsAsyncClient) {
+    return SqsMessageListenerContainer.<String>builder()
+            .sqsAsyncClient(sqsAsyncClient)
+            .queueNames("orders")
+            .configure(options -> options.acknowledgementMode(AcknowledgementMode.MANUAL))
+            .messageListener(message -> {
+                Visibility visibility = MessageHeaderUtils.getHeader(message,
+                        SqsHeaders.SQS_VISIBILITY_TIMEOUT_HEADER, Visibility.class);
+                visibility.changeTo(120);
+                processOrder(message.getPayload());
+                Acknowledgement.acknowledge(message);
+            })
+            .build();
+}
+----
+
+The following arguments can be used in `@SqsListener` methods to manually acknowledge:
 
 ===== `Acknowledgement`
 
