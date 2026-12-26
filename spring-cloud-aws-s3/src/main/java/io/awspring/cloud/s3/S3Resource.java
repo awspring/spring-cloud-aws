@@ -91,6 +91,31 @@ public class S3Resource extends AbstractResource implements WritableResource {
 		return s3Client.utilities().getUrl(getUrlRequest);
 	}
 
+	/**
+	 * Returns the S3 URL of this resource, such as {@code s3://bucket/key}, as opposed to {@link #getURL()}, which
+	 * returns the HTTPS address of the object.
+	 * <p>
+	 * If the resource points to a specific object version, the version is appended as {@code s3://bucket/key^version},
+	 * the format that {@link #create(String, S3Client, S3OutputStreamProvider)} accepts. The {@code ^version} suffix is
+	 * specific to Spring Cloud AWS, so other tools treat it as part of the object key. To pass a versioned object to
+	 * another tool, use {@link Location#getBucket()}, {@link Location#getObject()} and {@link Location#getVersion()}
+	 * instead.
+	 * <p>
+	 * The bucket and key are not URL-encoded, which is why a {@code String} is returned rather than a {@code URI}. An
+	 * object key that contains {@code ^} cannot be told apart from a versioned location when the value is parsed again.
+	 * @return the S3 URL of this resource
+	 * @since 4.3
+	 */
+	public String getS3Url() {
+		String s3Url = Location.S3_PROTOCOL_PREFIX + this.location.getBucket() + Location.PATH_DELIMITER
+				+ this.location.getObject();
+		String version = this.location.getVersion();
+		if (version != null) {
+			return s3Url + Location.VERSION_DELIMITER + version;
+		}
+		return s3Url;
+	}
+
 	@Override
 	public String getDescription() {
 		return location.toString();

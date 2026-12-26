@@ -127,6 +127,15 @@ try (OutputStream outputStream = s3Resource.getOutputStream()) {
 }
 ----
 
+`S3Resource#getURL()` returns the HTTPS address of the object. To get the `s3://` location instead, for example to pass it to a library that reads from S3 by itself, use `S3Resource#getS3Url()`:
+
+[source,java]
+----
+String s3Url = ((S3Resource) s3Resource).getS3Url(); // s3://[S3_BUCKET_NAME]/[FILE_NAME]
+----
+
+If the resource points to a specific object version, `getS3Url()` appends it as `^[VERSION_ID]`. Only Spring Cloud AWS understands that suffix, so pass the bucket, key and version from `S3Resource#getLocation()` to other tools instead.
+
 ==== Object keys and prefix locations
 
 A location is parsed into a bucket and an object key. A trailing slash in the key is significant and is preserved:
