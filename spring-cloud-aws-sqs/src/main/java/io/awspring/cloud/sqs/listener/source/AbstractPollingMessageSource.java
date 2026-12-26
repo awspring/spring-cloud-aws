@@ -40,10 +40,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.messaging.Message;
-import org.springframework.retry.backoff.BackOffContext;
-import org.springframework.retry.backoff.BackOffPolicy;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
 
 /**
  * Base {@link PollingMessageSource} implementation with {@link org.springframework.context.SmartLifecycle}
@@ -71,9 +71,9 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 
 	private Duration shutdownTimeout;
 
-	private BackOffPolicy pollBackOffPolicy;
+	private BackOff pollBackOff;
 
-	private AtomicReference<BackOffContext> pollBackOffContext = new AtomicReference<>();
+	private final AtomicReference<BackOffExecution> pollBackOffExecution = new AtomicReference<>();
 
 	private TaskExecutor taskExecutor;
 
@@ -97,7 +97,7 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 	@Override
 	protected void configureMessageSource(ContainerOptions<?, ?> containerOptions) {
 		this.shutdownTimeout = containerOptions.getListenerShutdownTimeout();
-		this.pollBackOffPolicy = containerOptions.getPollBackOffPolicy();
+		this.pollBackOff = new RepeatingBackOff(containerOptions.getPollBackOff());
 		doConfigure(containerOptions);
 	}
 
@@ -174,7 +174,7 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 			Assert.notNull(this.messageSink, "messageSink not set");
 			Assert.notNull(this.backPressureHandler, "backPressureHandler not set");
 			Assert.notNull(this.acknowledgmentProcessor, "acknowledgmentProcessor not set");
-			Assert.notNull(this.pollBackOffPolicy, "pollBackOffPolicy not set");
+			Assert.notNull(this.pollBackOff, "pollBackOff not set");
 			logger.debug("Starting {} for queue {}", getClass().getSimpleName(), this.pollingEndpointName);
 			this.running = true;
 			ConfigUtils.INSTANCE
@@ -232,7 +232,7 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 				}
 				// @formatter:off
 				managePollingFuture(doPollForMessages(acquiredPermits))
-					.thenApply(this::resetBackOffContext)
+					.thenApply(this::resetBackOffExecution)
 					.exceptionally(this::handlePollingException)
 					.thenApply(this::convertMessages)
 					.thenApply(msgs -> releaseUnusedPermits(acquiredPermits, msgs))
@@ -253,12 +253,23 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 	}
 
 	private void handlePollBackOff() {
-		BackOffContext backOffContext = this.pollBackOffContext.get();
-		if (backOffContext == null) {
+		BackOffExecution backOffExecution = this.pollBackOffExecution.get();
+		if (backOffExecution == null) {
 			return;
 		}
-		logger.trace("Back off context found, backing off");
-		this.pollBackOffPolicy.backOff(backOffContext);
+		long backOffMillis = backOffExecution.nextBackOff();
+		if (backOffMillis <= 0) {
+			return;
+		}
+		logger.trace("Back off execution found, backing off for {}ms", backOffMillis);
+		try {
+			Thread.sleep(backOffMillis);
+		}
+		catch (InterruptedException e) {
+			// Restore the flag and rethrow unchecked so the polling loop logs the error and resumes
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Poll back off interrupted for queue " + this.pollingEndpointName, e);
+		}
 		logger.trace("Resuming from back off");
 	}
 
@@ -305,27 +316,60 @@ public abstract class AbstractPollingMessageSource<T, S> extends AbstractMessage
 
 	private Collection<S> handlePollingException(Throwable t) {
 		logger.error("Error polling for messages in queue {}.", this.pollingEndpointName, t);
-		if (this.pollBackOffContext.get() == null) {
-			logger.trace("Setting back off policy in queue {}", this.pollingEndpointName);
-			this.pollBackOffContext.set(createBackOffContext());
+		if (this.pollBackOffExecution.get() == null) {
+			logger.trace("Starting back off execution in queue {}", this.pollingEndpointName);
+			this.pollBackOffExecution.set(this.pollBackOff.start());
 		}
 		return Collections.emptyList();
 	}
 
-	private BackOffContext createBackOffContext() {
-		BackOffContext context = this.pollBackOffPolicy.start(null);
-		return context != null ? context : new NoOpsBackOffContext();
-	}
-
-	private static class NoOpsBackOffContext implements BackOffContext {
-	}
-
-	private Collection<S> resetBackOffContext(Collection<S> messages) {
-		if (this.pollBackOffContext.get() != null) {
-			logger.trace("Polling successful, resetting back off context.");
-			this.pollBackOffContext.set(null);
+	private Collection<S> resetBackOffExecution(Collection<S> messages) {
+		if (this.pollBackOffExecution.get() != null) {
+			logger.trace("Polling successful, resetting back off execution.");
+			this.pollBackOffExecution.set(null);
 		}
 		return messages;
+	}
+
+	/**
+	 * Repeats the delegate's sequence instead of returning {@link BackOffExecution#STOP}, so a failing queue is neither
+	 * abandoned nor polled faster than the configured back off.
+	 */
+	private static final class RepeatingBackOff implements BackOff {
+
+		private final BackOff delegate;
+
+		private RepeatingBackOff(BackOff delegate) {
+			Assert.notNull(delegate, "pollBackOff cannot be null");
+			this.delegate = delegate;
+		}
+
+		@Override
+		public BackOffExecution start() {
+			return new RepeatingBackOffExecution(this.delegate);
+		}
+	}
+
+	private static final class RepeatingBackOffExecution implements BackOffExecution {
+
+		private final BackOff delegate;
+
+		private BackOffExecution current;
+
+		private RepeatingBackOffExecution(BackOff delegate) {
+			this.delegate = delegate;
+			this.current = delegate.start();
+		}
+
+		@Override
+		public long nextBackOff() {
+			long backOffMillis = this.current.nextBackOff();
+			if (backOffMillis == STOP) {
+				this.current = this.delegate.start();
+				backOffMillis = this.current.nextBackOff();
+			}
+			return backOffMillis;
+		}
 	}
 
 	private <F> CompletableFuture<F> managePollingFuture(CompletableFuture<F> pollingFuture) {

@@ -33,8 +33,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.task.TaskExecutor;
-import org.springframework.retry.backoff.BackOffPolicy;
-import org.springframework.retry.backoff.BackOffPolicyBuilder;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
+import org.springframework.util.backoff.FixedBackOff;
 import software.amazon.awssdk.services.sqs.model.MessageSystemAttributeName;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
@@ -135,10 +136,18 @@ class ContainerOptionsTests {
 	}
 
 	@Test
-	void shouldSetPollBackOffPolicyExecutor() {
-		BackOffPolicy pollBackOffPolicy = BackOffPolicyBuilder.newDefaultPolicy();
-		SqsContainerOptions options = SqsContainerOptions.builder().pollBackOffPolicy(pollBackOffPolicy).build();
-		assertThat(options.getPollBackOffPolicy()).isEqualTo(pollBackOffPolicy);
+	void shouldSetPollBackOff() {
+		BackOff pollBackOff = new FixedBackOff();
+		SqsContainerOptions options = SqsContainerOptions.builder().pollBackOff(pollBackOff).build();
+		assertThat(options.getPollBackOff()).isEqualTo(pollBackOff);
+	}
+
+	@Test
+	void shouldUseExponentialPollBackOffByDefault() {
+		BackOffExecution execution = SqsContainerOptions.builder().build().getPollBackOff().start();
+		assertThat(List.of(execution.nextBackOff(), execution.nextBackOff(), execution.nextBackOff(),
+				execution.nextBackOff(), execution.nextBackOff(), execution.nextBackOff()))
+				.containsExactly(1000L, 2000L, 4000L, 8000L, 10000L, 10000L);
 	}
 
 	@Test
@@ -209,7 +218,7 @@ class ContainerOptionsTests {
 
 		return SqsContainerOptions.builder().acknowledgementShutdownTimeout(Duration.ofSeconds(7))
 				.messageVisibility(Duration.ofSeconds(11))
-				.pollBackOffPolicy(BackOffPolicyBuilder.newBuilder().delay(1000).build())
+				.pollBackOff(new FixedBackOff(1000, FixedBackOff.UNLIMITED_ATTEMPTS))
 				.queueAttributeNames(Collections.singletonList(QueueAttributeName.QUEUE_ARN))
 				.messageSystemAttributeNames(Collections.singletonList(MessageSystemAttributeName.MESSAGE_GROUP_ID))
 				.messageAttributeNames(Collections.singletonList("my-attribute"))
