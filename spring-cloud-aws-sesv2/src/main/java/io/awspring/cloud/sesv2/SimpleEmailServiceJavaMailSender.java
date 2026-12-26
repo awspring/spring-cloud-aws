@@ -55,7 +55,7 @@ import software.amazon.awssdk.services.sesv2.model.SendEmailResponse;
  * @author Agim Emruli
  * @author Eddú Meléndez
  * @author Arun Patra
- * @since 1.0
+ * @since 4.3.0
  */
 public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSender implements JavaMailSender {
 

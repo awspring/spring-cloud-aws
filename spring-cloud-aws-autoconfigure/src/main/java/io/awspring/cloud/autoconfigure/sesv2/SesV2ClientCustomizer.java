@@ -22,7 +22,7 @@ import software.amazon.awssdk.services.sesv2.SesV2ClientBuilder;
  * Callback interface that can be used to customize a {@link SesV2ClientBuilder}.
  *
  * @author Maciej Walkowiak
- * @since 3.3.0
+ * @since 4.3.0
  */
 @FunctionalInterface
 public interface SesV2ClientCustomizer extends AwsClientCustomizer<SesV2ClientBuilder> {
