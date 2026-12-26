@@ -26,11 +26,16 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.mockito.ArgumentMatchers;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
@@ -50,6 +55,22 @@ class S3TemplateTests {
 
 	private final S3Template s3Template = new S3Template(client, s3OutputStreamProvider, s3ObjectConverter,
 			s3Presigner);
+
+	@Test
+	void exposesSignedHeadersForPutWithChecksum() {
+		try (S3Presigner presigner = S3Presigner.builder().region(Region.US_EAST_1)
+				.credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+				.build()) {
+			S3Template template = new S3Template(client, s3OutputStreamProvider, s3ObjectConverter, presigner);
+			ObjectMetadata metadata = ObjectMetadata.builder().checksumAlgorithm(ChecksumAlgorithm.SHA256).build();
+
+			var request = template.createSignedPutRequest("bucket-name", "key-name", Duration.ofMinutes(5), metadata,
+					"text/plain");
+
+			assertThat(request.signedHeaders().get("x-amz-sdk-checksum-algorithm")).containsExactly("SHA256");
+			assertThat(request.signedHeaders().get("content-type")).containsExactly("text/plain");
+		}
+	}
 
 	@Test
 	void throwsExceptionWhenUploadFails() throws IOException {

@@ -212,6 +212,21 @@ public class S3Template implements S3Operations {
 	@Override
 	public URL createSignedPutURL(String bucketName, String key, Duration duration, @Nullable ObjectMetadata metadata,
 			@Nullable String contentType) {
+		return createSignedPutRequest(bucketName, key, duration, metadata, contentType).url();
+	}
+
+	/**
+	 * Create a presigned PUT request including the headers the uploader must send.
+	 * @param bucketName the bucket name
+	 * @param key the object key
+	 * @param duration the signature duration
+	 * @param metadata optional object metadata
+	 * @param contentType optional content type
+	 * @return the presigned request with its URL and signed headers
+	 * @since 4.3.0
+	 */
+	public PresignedPutObjectRequest createSignedPutRequest(String bucketName, String key, Duration duration,
+			@Nullable ObjectMetadata metadata, @Nullable String contentType) {
 		Assert.notNull(bucketName, "bucketName is required");
 		Assert.notNull(key, "key is required");
 		Assert.notNull(duration, "duration is required");
@@ -228,8 +243,7 @@ public class S3Template implements S3Operations {
 		PutObjectPresignRequest presignRequest = PutObjectPresignRequest.builder().putObjectRequest(putObjectRequest)
 				.signatureDuration(duration).build();
 
-		PresignedPutObjectRequest signedRequest = s3Presigner.presignPutObject(presignRequest);
-		return signedRequest.url();
+		return s3Presigner.presignPutObject(presignRequest);
 	}
 
 }
