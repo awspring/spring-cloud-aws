@@ -137,14 +137,22 @@ public class DynamoDbTemplate implements DynamoDbOperations {
 		return prepareTable(clazz).query(queryEnhancedRequest);
 	}
 
-	private <T> DynamoDbTable<T> prepareTable(T entity) {
+	/**
+	 * Resolve the table for operations that take an entity instance.
+	 * @since 4.3.0
+	 */
+	protected <T> DynamoDbTable<T> prepareTable(T entity) {
 		Assert.notNull(entity, "entity is required");
 		String tableName = tableNameResolver.resolve(entity.getClass());
 		return (DynamoDbTable<T>) dynamoDbEnhancedClient.table(tableName,
 				dynamoDbTableSchemaResolver.resolve(entity.getClass()));
 	}
 
-	private <T> DynamoDbTable<T> prepareTable(Class<T> clazz) {
+	/**
+	 * Resolve the table for operations that take an entity class.
+	 * @since 4.3.0
+	 */
+	protected <T> DynamoDbTable<T> prepareTable(Class<T> clazz) {
 		Assert.notNull(clazz, "clazz is required");
 		String tableName = tableNameResolver.resolve(clazz);
 		return dynamoDbEnhancedClient.table(tableName, dynamoDbTableSchemaResolver.resolve(clazz));
