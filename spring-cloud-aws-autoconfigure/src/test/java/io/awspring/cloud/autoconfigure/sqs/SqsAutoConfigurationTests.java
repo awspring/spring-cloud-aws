@@ -33,6 +33,7 @@ import io.awspring.cloud.sqs.config.SqsMessageListenerContainerFactory;
 import io.awspring.cloud.sqs.listener.ContainerOptions;
 import io.awspring.cloud.sqs.listener.ContainerOptionsBuilder;
 import io.awspring.cloud.sqs.listener.QueueNotFoundStrategy;
+import io.awspring.cloud.sqs.listener.SqsContainerOptions;
 import io.awspring.cloud.sqs.listener.acknowledgement.AcknowledgementResultCallback;
 import io.awspring.cloud.sqs.listener.acknowledgement.AsyncAcknowledgementResultCallback;
 import io.awspring.cloud.sqs.listener.errorhandler.AsyncErrorHandler;
@@ -142,6 +143,38 @@ class SqsAutoConfigurationTests {
 			assertThat(context).hasSingleBean(SqsMessageListenerContainerFactory.class);
 			assertThat(sqsProperties.getQueueNotFoundStrategy()).isEqualTo(QueueNotFoundStrategy.FAIL);
 		});
+	}
+
+	@Test
+	void defaultFactoryUsesUserDefinedContainerOptionsConfigurer() {
+		SqsProperties properties = new SqsProperties();
+		properties.getListener().setMaxMessagesPerPoll(5);
+		SqsContainerOptionsConfigurer customConfigurer = new SqsContainerOptionsConfigurer(properties);
+		this.contextRunner.withBean(SqsContainerOptionsConfigurer.class, () -> customConfigurer).run(context -> {
+			assertThat(context.getBean(SqsContainerOptionsConfigurer.class)).isSameAs(customConfigurer);
+			assertThat(context.getBean(SqsMessageListenerContainerFactory.class)).extracting("containerOptionsBuilder")
+					.asInstanceOf(type(ContainerOptionsBuilder.class)).extracting(ContainerOptionsBuilder::build)
+					.isInstanceOfSatisfying(SqsContainerOptions.class,
+							options -> assertThat(options.getMaxMessagesPerPoll()).isEqualTo(5));
+		});
+	}
+
+	@Test
+	void customFactoryCanReuseContainerOptionsConfigurer() {
+		this.contextRunner
+				.withPropertyValues("spring.cloud.aws.sqs.listener.max-messages-per-poll=3",
+						"spring.cloud.aws.sqs.convert-message-id-to-uuid=false")
+				.withUserConfiguration(CustomFactoryConfiguration.class).run(context -> {
+					assertThat(context).hasSingleBean(SqsMessageListenerContainerFactory.class)
+							.hasBean("customSqsListenerContainerFactory");
+					assertThat(context.getBean(SqsMessageListenerContainerFactory.class))
+							.extracting("containerOptionsBuilder").asInstanceOf(type(ContainerOptionsBuilder.class))
+							.extracting(ContainerOptionsBuilder::build)
+							.isInstanceOfSatisfying(SqsContainerOptions.class, options -> {
+								assertThat(options.getMaxMessagesPerPoll()).isEqualTo(3);
+								assertThat(options.getConvertMessageIdToUuid()).isFalse();
+							});
+				});
 	}
 
 	@Test
@@ -614,6 +647,19 @@ class SqsAutoConfigurationTests {
 						.build());
 			});
 			return client;
+		}
+
+	}
+
+	@Configuration(proxyBeanMethods = false)
+	static class CustomFactoryConfiguration {
+
+		@Bean
+		SqsMessageListenerContainerFactory<Object> customSqsListenerContainerFactory(
+				SqsContainerOptionsConfigurer configurer) {
+			SqsMessageListenerContainerFactory<Object> factory = new SqsMessageListenerContainerFactory<>();
+			factory.configure(configurer::configure);
+			return factory;
 		}
 
 	}
