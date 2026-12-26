@@ -97,6 +97,8 @@ SpringApplication.run(...).getResource("s3://[S3_BUCKET_NAME]/[FILE_NAME]");
 
 This creates a `Resource` object that can be used to read the file, among https://docs.spring.io/spring/docs/current/spring-framework-reference/html/resources.html#resources-resource[other possible operations].
 
+When the `InputStream` of an `S3Resource` is closed with more than 64 KiB left to read, the connection to S3 is aborted instead of downloading the rest of the object.
+
 It is also possible to write to a `Resource`, although a `WriteableResource` is required.
 
 [source,java]
