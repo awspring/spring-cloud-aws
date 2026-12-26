@@ -1185,7 +1185,7 @@ The Spring Boot Starter for SQS provides the following auto-configuration proper
 | `spring.cloud.aws.sqs.enabled` | Enables the SQS integration. | No | `true`
 | `spring.cloud.aws.sqs.endpoint` | Configures the endpoint used by `SqsAsyncClient`. | No |
 | `spring.cloud.aws.sqs.region` | Configures the region used by `SqsAsyncClient`. | No |
-| <<maxConcurrentMessages, `spring.cloud.aws.sqs.listener.max-concurrent-messages`>> | Maximum number of inflight messages per queue. | No | 10
+| <<maxConcurrentMessages, `spring.cloud.aws.sqs.listener.max-concurrent-messages`>> | Maximum number of messages processed concurrently per queue. | No | 10
 | <<maxMessagesPerPoll, `spring.cloud.aws.sqs.listener.max-messages-per-poll`>> | Maximum number of messages to be received per poll. | No | 10
 | <<pollTimeout, `spring.cloud.aws.sqs.listener.poll-timeout`>> | Maximum amount of time to wait for messages in a poll. | No | 10 seconds
 | <<maxDelayBetweenPolls, `spring.cloud.aws.sqs.listener.max-delay-between-polls`>> | Maximum amount of time to wait between polls. | No | 10 seconds
