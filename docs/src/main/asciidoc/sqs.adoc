@@ -1368,6 +1368,12 @@ For `FIFO` queues, visibility is extended for all messages in a message group be
 See <<FIFO support>>.
 Otherwise, visibility is specified once when polling SQS.
 
+|`messageFilter`
+|`MessageFilter`
+|`DefaultMessageFilter` (lets every message through)
+|Filters the messages of each poll before they reach the listener.
+See <<Message filtering>>.
+
 |`observationRegistry`
 |`ObservationRegistry`
 |`ObservationRegistry.NOOP`
@@ -1480,6 +1486,47 @@ NOTE: Spring-managed `MessageListenerContainer` beans' lifecycle actions are alw
 
 IMPORTANT: A `MessageListenerContainer` can either have only `Standard` queues or `FIFO` queues - not both.
 This is valid both for manually created containers and `@SqsListener` annotated methods.
+
+=== Message filtering
+
+A `MessageFilter` can be set in the container options to drop messages before they reach the listener, for example messages whose business deadline has passed or events the application is no longer interested in.
+This keeps that logic out of the `@SqsListener` methods.
+
+[source, java]
+----
+@FunctionalInterface
+public interface MessageFilter<T> {
+
+	Collection<Message<T>> filter(Collection<Message<T>> messages);
+
+}
+----
+
+The filter receives the messages of a poll together and returns the ones to be processed, so a check that needs I/O, such as a database query, can be done once for the whole batch.
+For `FIFO` queues, the filter is called once per message group.
+The returned collection should contain instances from the given collection; other instances are ignored.
+
+[source, java]
+----
+@Bean
+SqsMessageListenerContainerFactory<OrderEvent> defaultSqsListenerContainerFactory(SqsAsyncClient sqsAsyncClient) {
+	return SqsMessageListenerContainerFactory.<OrderEvent> builder()
+		.configure(options -> options.messageFilter(messages -> messages.stream()
+			.filter(message -> !message.getPayload().isExpired())
+			.toList()))
+		.sqsAsyncClient(sqsAsyncClient)
+		.build();
+}
+----
+
+The filter is applied before the message processing pipeline, so filtered out messages do not go through interceptors, the listener or the error handler:
+
+* Messages left out by the filter are acknowledged, regardless of the `AcknowledgementMode`, and removed from the queue.
+* The filter runs on the container's components `TaskExecutor`, so a blocking filter does not block the polling thread.
+* If the filter throws an exception, the error is logged and none of the messages of that batch are processed or acknowledged.
+They become visible again in the queue after their visibility timeout.
+* The filter works with single message, batch and `FIFO` listeners.
+The messages that pass the filter keep their original order, which matters for `FIFO` queues.
 
 === Message interceptor
 
