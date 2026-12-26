@@ -936,6 +936,24 @@ The resulting headers match the ones produced with raw message delivery enabled.
 This includes the `contentType` attribute set by `SnsTemplate`, which describes the SNS message.
 Listeners that need the notification envelope should use `SnsNotification<T>`.
 
+===== S3 event notifications
+
+Since 4.3.0, an `@SqsListener` method can receive an S3 event notification that S3 sends directly to an SQS queue as the AWS SDK's `S3EventNotification`.
+To use it, add the `software.amazon.awssdk:s3-event-notifications` dependency.
+Spring Cloud AWS then parses the message body with the SDK's `S3EventNotification.fromJson`:
+
+[source, java]
+----
+@SqsListener("my-queue")
+public void listen(S3EventNotification notification) {
+    notification.getRecords().forEach(record ->
+        System.out.println(record.getEventName() + " " + record.getS3().getObject().getKey()));
+}
+----
+
+When the SDK parses a message without a `Records` field, the listener receives an `S3EventNotification` with an empty record list.
+This includes the `s3:TestEvent` message that S3 sends when you configure the notification.
+
 ===== Specifying a MessageListenerContainerFactory
 A `MessageListenerContainerFactory` can be specified through the `factory` property.
 Such factory will then be used to create the container for the annotated method.
