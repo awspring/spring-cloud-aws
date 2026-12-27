@@ -42,6 +42,7 @@
 		<module>spring-cloud-aws-secrets-manager</module>
 		<module>spring-cloud-aws-ses</module>
 		<module>spring-cloud-aws-sesv2</module>
+		<module>spring-cloud-aws-eventbridgev2</module>
 		<module>spring-cloud-aws-verified-permissions</module>
 		<module>spring-cloud-aws-sns</module>
 		<module>spring-cloud-aws-sqs</module>
