@@ -21,11 +21,20 @@ import io.awspring.cloud.eventbridgev2.support.resolver.DefaultEventBusArnResolv
 import io.awspring.cloud.eventbridgev2.support.resolver.EventBusArnResolver;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.util.Assert;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.BackOffExecution;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2AsyncClient;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequest;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequestEntry;
@@ -50,6 +59,8 @@ import tools.jackson.databind.json.JsonMapper;
  */
 public class EventBridgeTemplate implements EventBridgeOperations {
 
+	private static final Logger logger = LoggerFactory.getLogger(EventBridgeTemplate.class);
+
 	/**
 	 * Maximum number of events a single {@code PutEvents} call accepts.
 	 */
@@ -61,6 +72,16 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	 */
 	static final int MAX_REQUEST_SIZE_BYTES = 1_000_000;
 
+	/**
+	 * Maximum number of times an event is sent again, whatever the back-off.
+	 */
+	static final int MAX_RETRIES = 10;
+
+	/**
+	 * Error codes of events that EventBridge accepts when they are sent again unchanged.
+	 */
+	private static final Set<String> RETRYABLE_ERROR_CODES = Set.of("Throttling", "InternalError");
+
 	private final EventBridgeV2AsyncClient eventBridgeClient;
 
 	private final EventBusArnResolver eventBusArnResolver;
@@ -70,6 +91,8 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	private @Nullable String defaultEventBus;
 
 	private @Nullable String defaultSource;
+
+	private @Nullable BackOff retryBackOff;
 
 	/**
 	 * Create a template that creates missing event buses.
@@ -110,6 +133,21 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	 */
 	public void setDefaultSource(@Nullable String defaultSource) {
 		this.defaultSource = defaultSource;
+	}
+
+	/**
+	 * Set a {@link BackOff} used to send events again that EventBridge did not accept because of throttling or an
+	 * internal error. They are sent in a new {@code PutEvents} call after each back-off interval, without blocking a
+	 * thread, until none remain, the back-off stops or they were sent again {@value #MAX_RETRIES} times. Events that
+	 * failed for another reason are not sent again. Defaults to {@code null}, which disables retrying.
+	 * <p>
+	 * A retried event can end up behind newer events of the same event group. When an internal error leaves open
+	 * whether EventBridge stored the event, a {@link SendRequest#deduplicationId() deduplication id} keeps the retry
+	 * from storing it twice.
+	 * @param retryBackOff the back-off, or {@code null} to disable retrying.
+	 */
+	public void setRetryBackOff(@Nullable BackOff retryBackOff) {
+		this.retryBackOff = retryBackOff;
 	}
 
 	/**
@@ -159,8 +197,9 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	 * <p>
 	 * All details are serialized on the calling thread before the first call, so a serialization failure is thrown by
 	 * this method and nothing is sent. The calls are made one after another, so events of an event group are sent in
-	 * request order. If a {@code PutEvents} call fails as a whole, the future completes exceptionally, the remaining
-	 * events are not sent, and events of earlier calls may already have been accepted.
+	 * request order, unless a {@link #setRetryBackOff(BackOff) back-off} sends some of them again. If a
+	 * {@code PutEvents} call fails as a whole, the future completes exceptionally, the remaining events are not sent,
+	 * and events of earlier calls may already have been accepted.
 	 */
 	@Override
 	public CompletableFuture<BatchSendResult> sendBatchAsync(List<SendRequest> requests) {
@@ -253,12 +292,45 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	private CompletableFuture<List<EventOutcome>> sendChunksSequentially(String eventBusArn, List<List<Event>> chunks) {
 		CompletableFuture<List<EventOutcome>> future = CompletableFuture.completedFuture(new ArrayList<>());
 		for (List<Event> chunk : chunks) {
-			future = future.thenCompose(all -> putEvents(eventBusArn, chunk).thenApply(outcomes -> {
+			future = future.thenCompose(all -> sendChunk(eventBusArn, chunk).thenApply(outcomes -> {
 				all.addAll(outcomes);
 				return all;
 			}));
 		}
 		return future;
+	}
+
+	private CompletableFuture<List<EventOutcome>> sendChunk(String eventBusArn, List<Event> chunk) {
+		CompletableFuture<List<EventOutcome>> future = putEvents(eventBusArn, chunk);
+		BackOff backOff = this.retryBackOff;
+		if (backOff == null) {
+			return future;
+		}
+		return future.thenCompose(outcomes -> retryFailures(eventBusArn, outcomes, backOff.start(), MAX_RETRIES));
+	}
+
+	private CompletableFuture<List<EventOutcome>> retryFailures(String eventBusArn, List<EventOutcome> outcomes,
+			BackOffExecution execution, int retriesLeft) {
+		List<Event> retryable = outcomes.stream().filter(EventOutcome::isRetryable).map(EventOutcome::event).toList();
+		if (retryable.isEmpty() || retriesLeft == 0) {
+			return CompletableFuture.completedFuture(outcomes);
+		}
+		long waitMillis = execution.nextBackOff();
+		if (waitMillis == BackOffExecution.STOP) {
+			return CompletableFuture.completedFuture(outcomes);
+		}
+		Executor delayed = CompletableFuture.delayedExecutor(waitMillis, TimeUnit.MILLISECONDS);
+		return CompletableFuture.supplyAsync(() -> putEvents(eventBusArn, retryable), delayed)
+				.thenCompose(Function.identity()).handle((retried, ex) -> {
+					if (ex != null) {
+						// the other events of the call were already accepted, so keep their outcomes
+						logger.debug("Failed to send {} events again", retryable.size(), ex);
+						return outcomes;
+					}
+					Iterator<EventOutcome> newOutcomes = retried.iterator();
+					return outcomes.stream().map(outcome -> outcome.isRetryable() ? newOutcomes.next() : outcome)
+							.toList();
+				}).thenCompose(merged -> retryFailures(eventBusArn, merged, execution, retriesLeft - 1));
 	}
 
 	/**
@@ -319,6 +391,10 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 			return new EventOutcome(event, null, new Failure(EventBridgeSendException.EVENT_TOO_LARGE,
 					"The event has " + event.sizeBytes() + " bytes, but a request can carry at most "
 							+ MAX_REQUEST_SIZE_BYTES + " bytes"));
+		}
+
+		boolean isRetryable() {
+			return this.failure != null && RETRYABLE_ERROR_CODES.contains(this.failure.errorCode());
 		}
 
 		SendResult requiredResult() {
