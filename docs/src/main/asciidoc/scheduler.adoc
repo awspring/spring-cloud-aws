@@ -65,7 +65,7 @@ schedulerOperations.schedule(s -> s
     .payload("{}"));
 ----
 
-Schedules are created enabled, with the flexible time window turned off and with the AWS default retry policy.
+Schedules are created enabled and with the AWS default retry policy.
 A schedule name is unique within its group, so creating a second schedule with the same name fails.
 
 ==== Targets
@@ -74,13 +74,52 @@ A schedule name is unique within its group, so creating a second schedule with t
 A URL or name is resolved to the queue ARN with the `SqsAsyncClient` bean, which `spring-cloud-aws-starter-sqs` provides; resolved queues are cached.
 Without an `SqsAsyncClient` bean, SQS targets must be queue ARNs.
 `messageGroupId(String)` sets the message group ID for a FIFO queue.
+`messageAttribute(String, String)` adds an SQS message attribute, see <<scheduler-message-attributes,Message attributes>>.
 
 `target(String)` targets any other https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html[templated target], such as an SNS topic or a Lambda function, by ARN.
+
+[[scheduler-message-attributes]]
+==== Message attributes
+
+`messageAttribute(String, String)` adds a message attribute of type String to the SQS message, for metadata a listener needs without reading the body:
+
+[source,java]
+----
+schedulerOperations.schedule(s -> s
+    .name("order-42-reminder")
+    .at(Instant.parse("2027-01-05T09:00:00Z"))
+    .sqsTarget("reminders")
+    .messageAttribute("tenant", "acme")
+    .payload(new Reminder(42)));
+----
+
+An `@SqsListener` receives the attribute as a message header, for example with `@Header("tenant") String tenant`.
+
+* Attributes work with every schedule type. Setting the same name again replaces the value.
+* The name follows SQS's rules: 1 to 256 letters, digits, `_`, `-` and `.`, not starting with `AWS.` or `Amazon.`, and without leading, trailing or consecutive periods. The value must not be empty. Invalid attributes throw an `IllegalArgumentException` before AWS is called.
+* The templated SQS target cannot carry message attributes, so the schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. A queue given by URL is used as is; a name or ARN needs an `SqsQueueResolver`.
+* SQS checks the number of attributes and the message size only when the schedule fires, and such errors do not reach the application. A dead-letter queue on the schedule's target, configured through the `SchedulerClient`, receives messages EventBridge Scheduler could not deliver.
+* Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
 
 ==== Payload
 
 `payload(Object)` is required.
 A `String` is passed to the target as is; any other object is serialized to JSON with the application's `JsonMapper`.
+
+==== Flexible time window
+
+`flexibleTimeWindow(Duration)` lets EventBridge Scheduler invoke the target at any time within the given window after the scheduled time, which spreads the load of many schedules due at the same moment.
+The window is a whole number of minutes, from 1 minute to 24 hours, and is off by default.
+
+[source,java]
+----
+schedulerOperations.schedule(s -> s
+    .name("order-42-reminder")
+    .at(Instant.parse("2027-01-05T09:00:00Z"))
+    .sqsTarget("reminders")
+    .flexibleTimeWindow(Duration.ofMinutes(15))
+    .payload(new Reminder(42)));
+----
 
 ==== Groups and roles
 
@@ -117,10 +156,10 @@ Optional<Schedule> schedule = schedulerOperations.find("orders", "nightly-cleanu
 boolean cancelled = schedulerOperations.cancel("order-42-reminder");
 ----
 
-A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state and description.
+A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state, flexible time window and description.
 
 Invalid options throw an `IllegalArgumentException` before AWS is called.
-An SQS queue name or URL without an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, throws an `IllegalStateException`, as does `propagateTraceContext()` without an `SqsQueueResolver`.
+Without an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, an SQS queue given by name or URL throws an `IllegalStateException`, and so does a queue given by name or ARN together with `messageAttribute(...)` or `propagateTraceContext()`.
 Failed AWS calls throw a `SchedulerOperationException` with the AWS SDK exception as its cause.
 
 For anything `SchedulerTemplate` does not cover, such as listing schedules or managing schedule groups, use the auto-configured `SchedulerClient`.
@@ -138,7 +177,7 @@ SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
     .build();
 ----
 
-`queueResolver` is needed to target queues by name or URL, and for `propagateTraceContext()`. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
+`queueResolver` is needed to target queues by name or URL, and for queues given by name or ARN together with `messageAttribute(...)` or `propagateTraceContext()`. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
 
 === Observability
 
@@ -177,7 +216,8 @@ schedulerOperations.schedule(s -> s
 The delivery span is then a child of the span that created the schedule, so the trace covers the whole delay between scheduling and delivery.
 
 * It requires `spring.cloud.aws.scheduler.observation-enabled=true` and a tracer in the scheduling application, and `spring.cloud.aws.sqs.observation-enabled=true` in the receiving one.
-* It is only valid together with `at(...)` and `sqsTarget(...)`, and needs an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists. Recurring schedules are rejected, because every run would become a child of the same span.
+* It is only valid together with `at(...)` and `sqsTarget(...)`, and needs an `SqsQueueResolver` unless the queue is given by URL; the auto-configuration provides one when an `SqsAsyncClient` bean exists. Recurring schedules are rejected, because every run would become a child of the same span.
+* It can be combined with `messageAttribute(...)`; attributes named `traceparent`, `tracestate`, `b3` or `baggage` are then rejected.
 * Only the `traceparent`, `tracestate`, `b3` (single header) and `baggage` headers are propagated; B3 multi-header propagation (`X-B3-*` headers) is not.
 * The schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. The role EventBridge Scheduler assumes needs the same permissions as for the SQS templated target; the application also needs `sqs:GetQueueUrl` for a queue given by ARN (see <<scheduler-iam-permissions,IAM permissions>>).
 * Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
@@ -237,8 +277,8 @@ The application needs the following permissions:
 | To find schedules | `scheduler:GetSchedule`
 | To pass the target role to EventBridge Scheduler | `iam:PassRole` on the role
 | To target a queue by name | `sqs:GetQueueUrl`, `sqs:GetQueueAttributes`
-| To target a queue by URL | `sqs:GetQueueAttributes`
-| To propagate trace context to a queue given by ARN | `sqs:GetQueueUrl`
+| To target a queue by URL, without message attributes or trace propagation | `sqs:GetQueueAttributes`
+| To send message attributes or propagate trace context to a queue given by ARN | `sqs:GetQueueUrl`
 |===
 
 Sample IAM policy for the application:
@@ -280,7 +320,7 @@ Sample IAM policy for the application:
 }
 ----
 
-The SQS statement is only needed for queues targeted by name or URL, and for schedules with `propagateTraceContext()`.
+The SQS statement is only needed when a queue has to be looked up, as listed in the table above.
 For a queue in another account, its owner must also allow `sqs:GetQueueUrl`.
 
 The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
