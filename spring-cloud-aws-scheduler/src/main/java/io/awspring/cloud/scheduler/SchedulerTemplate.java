@@ -319,7 +319,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 		/**
 		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}, which needs it. Without it, target a
-		 * queue by ARN with {@link ScheduleOptions#target(String)}.
+		 * standard queue by ARN with {@link ScheduleOptions#target(String)}.
 		 */
 		public Builder queueResolver(SqsQueueResolver queueResolver) {
 			Assert.notNull(queueResolver, "queueResolver must not be null");

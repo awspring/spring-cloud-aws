@@ -14,6 +14,8 @@ Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
 </dependency>
 ----
 
+To target SQS queues with `sqsTarget(...)`, also add `spring-cloud-aws-starter-sqs`.
+
 EventBridge Scheduler invokes a target with an IAM role it assumes.
 Set a default role, which every schedule uses unless it sets its own:
 
@@ -72,11 +74,11 @@ A schedule name is unique within its group, so creating a second schedule with t
 
 `sqsTarget(String)` targets an SQS queue by name, URL or ARN.
 The queue is looked up with the `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, for example from `spring-cloud-aws-starter-sqs`; looked-up queues are cached.
-Without one, use `target(String)` with the queue ARN.
 `messageGroupId(String)` sets the message group ID for a FIFO queue.
 `messageAttribute(String, String)` adds an SQS message attribute (see <<scheduler-message-attributes,Message attributes>>).
 
-`target(String)` targets any other https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html[templated target], such as an SNS topic or a Lambda function, by ARN.
+`target(String)` targets any https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html[templated target] by ARN, such as an SNS topic, a Lambda function or an SQS queue.
+Without an `SqsQueueResolver`, it is the way to reach a standard SQS queue; `messageGroupId(...)`, `messageAttribute(...)` and `propagateTraceContext()` need `sqsTarget(...)`.
 
 [[scheduler-message-attributes]]
 ==== Message attributes
@@ -329,7 +331,7 @@ Sample IAM policy for the application:
 ----
 
 The SQS statement is only needed for `sqsTarget(...)`.
-For a queue in another account, its owner must also allow `sqs:GetQueueUrl`.
+For a queue in another account, its owner must also allow `sqs:GetQueueUrl` for a queue given by ARN, or `sqs:GetQueueAttributes` for one given by URL.
 
 The role EventBridge Scheduler assumes must trust `scheduler.amazonaws.com`:
 
