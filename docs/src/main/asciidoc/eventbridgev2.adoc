@@ -1,0 +1,221 @@
+[#spring-cloud-aws-eventbridgev2]
+== EventBridge V2 Integration
+
+https://aws.amazon.com/eventbridge/[Amazon EventBridge] receives events on an event bus and delivers them to the subscribers of that bus.
+Spring Cloud AWS sends events to the event buses of EventBridge V2 with the `EventBridgeTemplate`.
+
+NOTE: This integration uses the `eventbridgev2` client of the AWS SDK. It does not work with the event buses, rules and targets of the earlier EventBridge API.
+
+A Spring Boot starter is provided to auto-configure the integration beans.
+
+Maven coordinates, using <<index.adoc#bill-of-materials, Spring Cloud AWS BOM>>:
+
+[source,xml]
+----
+<dependency>
+    <groupId>io.awspring.cloud</groupId>
+    <artifactId>spring-cloud-aws-starter-eventbridgev2</artifactId>
+</dependency>
+----
+
+=== Sending events
+
+[source,java]
+----
+import io.awspring.cloud.eventbridgev2.operations.EventBridgeTemplate;
+import io.awspring.cloud.eventbridgev2.operations.SendRequest;
+import io.awspring.cloud.eventbridgev2.operations.SendResult;
+
+class OrderEvents {
+
+    private final EventBridgeTemplate eventBridgeTemplate;
+
+    OrderEvents(EventBridgeTemplate eventBridgeTemplate) {
+        this.eventBridgeTemplate = eventBridgeTemplate;
+    }
+
+    void orderPlaced(OrderPlaced order) {
+        SendRequest request = SendRequest.builder()
+            .eventBus("orders")
+            .source("com.example.orders")
+            .detailType("OrderPlaced")
+            .detail(order)
+            .build();
+        SendResult result = eventBridgeTemplate.send(request);
+    }
+}
+----
+
+`eventBus` takes the name or the ARN of the event bus. `eventBus` and `source` can be left out when a default is configured:
+
+[source,properties]
+----
+spring.cloud.aws.eventbridgev2.default-event-bus=orders
+spring.cloud.aws.eventbridgev2.default-source=com.example.orders
+----
+
+The detail is written as JSON with the `JsonMapper` of the application and must result in a JSON object. A `String` is expected to be JSON already and is sent as it is.
+
+`send` waits for the answer of EventBridge and throws an `EventBridgeSendException` with the error code when the event was not accepted. `sendAsync` returns a `CompletableFuture` instead.
+
+IMPORTANT: A successful result means that EventBridge accepted the event. It does not mean that a subscriber received it.
+
+==== Ordering and deduplication
+
+Set an event group id to keep the order of related events, and a deduplication id to store a repeated event only once:
+
+[source,java]
+----
+SendRequest request = SendRequest.builder()
+    .detailType("OrderPlaced")
+    .detail(order)
+    .eventGroupId(order.customerId())
+    .deduplicationId(order.id())
+    .build();
+----
+
+A FIFO subscriber receives the events of an event group in the order they were sent. Within an event group, EventBridge recognizes a deduplication id for five minutes. A repeated event is a success, and `SendResult.deduplicated()` returns `true` for it.
+
+==== Sending a batch
+
+`sendBatch` and `sendBatchAsync` take any number of events for the same event bus. The template splits them into requests of at most 100 events and 1,000,000 bytes, a little below the limit of 1 MiB, and sends the requests one after another.
+
+Single events can fail while the others are accepted, so check the result:
+
+[source,java]
+----
+BatchSendResult result = eventBridgeTemplate.sendBatch(requests);
+for (BatchSendResult.Entry entry : result.failed()) {
+    log.warn("Event {} was not accepted: {}", entry.index(), entry.failure().errorCode());
+}
+----
+
+`BatchSendResult.entries()` has one entry for each event, in the order of the requests.
+
+An event that is larger than a request is not sent. It fails with the error code `EventTooLarge`, and the other events are still sent.
+
+If a whole request fails, for example because of missing permissions, `sendBatch` throws the exception of the AWS SDK. The remaining requests are not sent, and events of earlier requests may already be accepted.
+
+==== Retrying events
+
+The AWS SDK retries requests that fail as a whole. It does not retry single events that EventBridge refuses within a successful request. To send those again, set a `BackOff`:
+
+[source,java]
+----
+@Bean
+EventBridgeTemplate eventBridgeTemplate(EventBridgeV2AsyncClient client, EventBusArnResolver eventBusArnResolver,
+        JsonMapper jsonMapper) {
+    EventBridgeTemplate template = new EventBridgeTemplate(client, eventBusArnResolver, jsonMapper);
+    template.setRetryBackOff(new ExponentialBackOff(100, 2));
+    return template;
+}
+----
+
+Only events refused because of throttling or an internal error of EventBridge are sent again, at most 10 times. Retrying is disabled by default. A template bean of your own replaces the auto-configured one, so the default event bus, the default source and the observation properties do not apply to it; use the setters of the template.
+
+IMPORTANT: A retried event can arrive after newer events of the same event group. A retry can also repeat an event that EventBridge already stored; set a deduplication id to prevent that.
+
+=== Finding and creating the event bus
+
+EventBridge identifies an event bus by an ARN that contains a generated id. When an event bus is given by its name, the template looks up the ARN on first use and remembers it. An ARN is used without a lookup.
+
+An event bus that does not exist is created with the default settings of AWS, and an `INFO` message is logged. To fail with an `EventBusResolvingException` instead:
+
+[source,properties]
+----
+spring.cloud.aws.eventbridgev2.event-bus-not-found-strategy=fail
+----
+
+IMPORTANT: A new event bus has no subscribers. The events sent to it reach no one until you add a subscriber in AWS.
+
+An event bus that another account shares with you can only be used by its ARN.
+
+The ARN is remembered as long as the application runs. Restart the application after deleting and recreating an event bus.
+
+To find event buses in another way, provide a bean of type `EventBusArnResolver`.
+
+=== Observability
+
+Set `spring.cloud.aws.eventbridgev2.observation-enabled=true` to record each `send` and `sendBatch` as one Micrometer observation named `spring.aws.eventbridgev2.template`. The auto-configured template uses the `ObservationRegistry` of the application.
+
+Low cardinality keys: `messaging.system` (`aws_eventbridge`), `messaging.operation` (`publish`), `messaging.destination.name` (the name of the event bus), `messaging.destination.kind` (`event_bus`) and `messaging.batch`. High cardinality keys: `messaging.batch.message_count` (the number of events), `messaging.eventbridge.failed_count` (the number of events that were not accepted, absent when the operation failed as a whole) and `messaging.message.id` (for a single event).
+
+To customize the name or the keys, declare an `EventBridgeTemplateObservation.Convention` bean, or extend `EventBridgeTemplateObservation.DefaultConvention`.
+
+The trace context is not added to the events, so the trace of a subscriber is not linked to the trace of the sender.
+
+=== Configuration
+
+The Spring Boot Starter for EventBridge V2 provides the following configuration options:
+
+[cols="3,3,1,1"]
+|===
+| Name | Description | Required | Default value
+
+| `spring.cloud.aws.eventbridgev2.enabled` | Enables the EventBridge V2 integration. | No | `true`
+| `spring.cloud.aws.eventbridgev2.endpoint` | Configures endpoint used by `EventBridgeV2AsyncClient`. | No |
+| `spring.cloud.aws.eventbridgev2.region` | Configures region used by `EventBridgeV2AsyncClient`. | No |
+| `spring.cloud.aws.eventbridgev2.default-event-bus` | Name or ARN of the event bus used when the request does not name one. | No |
+| `spring.cloud.aws.eventbridgev2.default-source` | Source of the events that are sent without one. | No |
+| `spring.cloud.aws.eventbridgev2.event-bus-not-found-strategy` | What to do when an event bus does not exist: `create` or `fail`. | No | `create`
+| `spring.cloud.aws.eventbridgev2.observation-enabled` | Records send operations as Micrometer observations. | No | `false`
+|===
+
+=== Client Customization
+
+The `EventBridgeV2AsyncClient` can be further customized by providing a bean of type `EventBridgeV2AsyncClientCustomizer`:
+
+[source,java]
+----
+@Bean
+EventBridgeV2AsyncClientCustomizer customizer() {
+    return builder -> builder.overrideConfiguration(builder.overrideConfiguration().copy(c -> {
+        c.apiCallTimeout(Duration.ofMillis(1500));
+    }));
+}
+----
+
+[WARNING]
+====
+`builder.overrideConfiguration(..)` replaces the configuration object, so always make sure to use `builder.overrideConfiguration().copy(c -> ..)` to configure only certain properties and keep the already pre-configured values for others.
+====
+
+`EventBridgeV2AsyncClientCustomizer` beans are applied **after** `AwsAsyncClientCustomizer` beans and therefore can overwrite previously set configurations.
+
+=== IAM permissions
+
+The following IAM permissions are required by Spring Cloud AWS:
+
+[cols="2,1"]
+|===
+| To send events | `events:PutEvents`
+| To find an event bus by its name | `events:ListEventBuses`
+| To create a missing event bus | `events:CreateEventBus` and `events:DescribeEventBus`
+|===
+
+An application that sends events to existing event buses by their ARN needs only `events:PutEvents`.
+
+Sample IAM policy for sending events to the event bus `orders` and creating it when it is missing:
+
+[source,json,indent=0]
+----
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "events:PutEvents",
+                "events:CreateEventBus",
+                "events:DescribeEventBus"
+            ],
+            "Resource": "arn:aws:events:eu-west-1:111122223333:event-busv2/orders/*"
+        },
+        {
+            "Effect": "Allow",
+            "Action": "events:ListEventBuses",
+            "Resource": "*"
+        }
+    ]
+}
+----

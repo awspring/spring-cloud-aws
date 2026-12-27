@@ -43,6 +43,14 @@
 |spring.cloud.aws.dynamodb.table-separator |  | The word separator used to resolve table names.
 |spring.cloud.aws.dynamodb.table-suffix |  | The suffix used to resolve table names.
 |spring.cloud.aws.endpoint |  | Overrides the default endpoint for all auto-configured AWS clients.
+|spring.cloud.aws.eventbridgev2.default-event-bus |  | Name or ARN of the event bus that events are sent to when the request does not name one.
+|spring.cloud.aws.eventbridgev2.default-source |  | Source of the events that are sent without one.
+|spring.cloud.aws.eventbridgev2.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
+|spring.cloud.aws.eventbridgev2.enabled | `+++true+++` | Enables EventBridge V2 integration.
+|spring.cloud.aws.eventbridgev2.endpoint |  | Overrides the default endpoint.
+|spring.cloud.aws.eventbridgev2.event-bus-not-found-strategy | `+++create+++` | What to do when an event bus does not exist: create it or fail.
+|spring.cloud.aws.eventbridgev2.observation-enabled | `+++false+++` | Whether EventBridgeTemplate send operations are recorded as Micrometer observations.
+|spring.cloud.aws.eventbridgev2.region |  | Overrides the default region.
 |spring.cloud.aws.fips-enabled |  | Configure whether the SDK should use the AWS fips endpoints.
 |spring.cloud.aws.kinesis.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
 |spring.cloud.aws.kinesis.dynamodb-streams.dualstack-enabled |  | Configure whether the AWS client should use the AWS dualstack endpoint. Note that not each AWS service supports dual-stack. For complete list check <a href="https://docs.aws.amazon.com/vpc/latest/userguide/aws-ipv6-support.html">AWS services that support IPv6</a>
