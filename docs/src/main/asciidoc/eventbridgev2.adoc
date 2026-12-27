@@ -94,7 +94,22 @@ for (BatchSendResult.Entry entry : result.failed()) {
 
 An event that is larger than a request is not sent. It fails with the error code `EventTooLarge`, and the other events are still sent.
 
-If a whole request fails, for example because of missing permissions, `sendBatch` throws the exception of the AWS SDK. The remaining requests are not sent, and events of earlier requests may already be accepted.
+If a whole request fails, for example because the connection is lost, the remaining requests are not sent and `sendBatch` throws a `SendBatchOperationFailedException`. The future of `sendBatchAsync` completes with the same exception. It carries the accepted events and the failed events, and its cause is the exception of the AWS SDK:
+
+[source,java]
+----
+try {
+    eventBridgeTemplate.sendBatch(requests);
+}
+catch (SendBatchOperationFailedException ex) {
+    log.warn("{} events accepted, {} not confirmed", ex.getAccepted().size(), ex.getFailed().size(), ex);
+    eventBridgeTemplate.sendBatch(ex.getFailed());
+}
+----
+
+`getFailed()` returns the `SendRequest` objects of the failed request, of the requests that were never sent, of events that were refused in an earlier request, and of events that are too large. Events that are too large or were refused because of their content fail again when they are sent unchanged.
+
+IMPORTANT: Failed means not confirmed. EventBridge may still have stored the events of a request that timed out. Set a deduplication id to send them again without storing them twice.
 
 ==== Retrying events
 

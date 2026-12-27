@@ -97,16 +97,17 @@ class EventBridgeTemplateObservationTests {
 	}
 
 	@Test
-	void aFailedCallRecordsTheOriginalError() {
+	void aFailedCallOfABatchIsRecordedAsAnError() {
 		when(this.client.putEvents(any(PutEventsRequest.class))).thenReturn(
 				CompletableFuture.failedFuture(ResourceNotFoundException.builder().message("no bus").build()));
 
 		assertThatThrownBy(() -> template().sendBatch(List.of(request("orders"))))
-				.isInstanceOf(ResourceNotFoundException.class);
+				.isInstanceOf(SendBatchOperationFailedException.class);
 
 		TestObservationRegistryAssert.then(this.registry).hasSingleObservationThat().hasBeenStopped()
 				.doesNotHaveHighCardinalityKeyValueWithKey("messaging.eventbridge.failed_count").assertThatError()
-				.isInstanceOf(ResourceNotFoundException.class);
+				.isInstanceOf(SendBatchOperationFailedException.class)
+				.hasCauseInstanceOf(ResourceNotFoundException.class);
 	}
 
 	@Test

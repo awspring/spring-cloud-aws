@@ -18,6 +18,8 @@ package io.awspring.cloud.eventbridgev2.operations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -32,10 +34,12 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2AsyncClient;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequest;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsRequestEntry;
@@ -187,8 +191,74 @@ class EventBridgeTemplateTests {
 				CompletableFuture.failedFuture(ResourceNotFoundException.builder().message("no bus").build()));
 
 		assertThatExceptionOfType(ResourceNotFoundException.class).isThrownBy(() -> this.template.send(request("a")));
-		assertThatExceptionOfType(ResourceNotFoundException.class)
-				.isThrownBy(() -> this.template.sendBatch(List.of(request("a"))));
+	}
+
+	@Test
+	void aFailedCallOfABatchReportsAcceptedAndFailedEvents() {
+		SdkClientException connectionLost = SdkClientException.create("connection lost");
+		failCall(2, connectionLost);
+		List<SendRequest> requests = requests(300);
+
+		assertThatExceptionOfType(SendBatchOperationFailedException.class)
+				.isThrownBy(() -> this.template.sendBatch(requests))
+				.withMessageContaining("100 events were accepted, 200 events were not confirmed").satisfies(ex -> {
+					assertThat(ex.getCause()).isSameAs(connectionLost);
+					assertThat(ex.getAccepted()).containsExactlyElementsOf(requests.subList(0, 100));
+					assertThat(ex.getFailed()).containsExactlyElementsOf(requests.subList(100, 300));
+				});
+		assertThat(this.sent).hasSize(2);
+	}
+
+	@Test
+	void theFailedEventsCanBeSentAgain() {
+		failCall(2, SdkClientException.create("connection lost"));
+
+		SendBatchOperationFailedException exception = catchThrowableOfType(SendBatchOperationFailedException.class,
+				() -> this.template.sendBatch(requests(300)));
+		BatchSendResult result = this.template.sendBatch(exception.getFailed());
+
+		assertThat(result.hasFailures()).isFalse();
+		assertThat(result.successful()).extracting(SendResult::eventId)
+				.containsExactlyElementsOf(IntStream.range(100, 300).mapToObj(i -> "id-" + i).toList());
+	}
+
+	@Test
+	void sendBatchAsyncFailsWithTheSameException() {
+		SdkClientException connectionLost = SdkClientException.create("connection lost");
+		failCall(1, connectionLost);
+		List<SendRequest> requests = requests(150);
+
+		assertThat(this.template.sendBatchAsync(requests)).failsWithin(Duration.ofSeconds(5))
+				.withThrowableOfType(ExecutionException.class).havingCause()
+				.isInstanceOfSatisfying(SendBatchOperationFailedException.class, ex -> {
+					assertThat(ex.getCause()).isSameAs(connectionLost);
+					assertThat(ex.getAccepted()).isEmpty();
+					assertThat(ex.getFailed()).containsExactlyElementsOf(requests);
+				});
+	}
+
+	@Test
+	void refusedAndTooLargeEventsAreFailedWhenACallFails() {
+		failCall(2, SdkClientException.create("connection lost"));
+		List<SendRequest> requests = new ArrayList<>(requests(150));
+		requests.set(3, request("refused"));
+		requests.set(5, request("large", EventBridgeTemplate.MAX_REQUEST_SIZE_BYTES + 1));
+
+		assertThatExceptionOfType(SendBatchOperationFailedException.class)
+				.isThrownBy(() -> this.template.sendBatch(requests)).satisfies(ex -> {
+					// the first call carries the events 0 to 100 without the one that is too large
+					assertThat(ex.getAccepted()).hasSize(99).doesNotContain(requests.get(3), requests.get(5));
+					assertThat(ex.getFailed()).hasSize(51).startsWith(requests.get(3), requests.get(5),
+							requests.get(101));
+				});
+	}
+
+	@Test
+	void aFailedEventBusLookupIsThrownAsItIs() {
+		IllegalStateException failure = new IllegalStateException("no bus");
+		when(this.resolver.resolveEventBusArn("orders")).thenReturn(CompletableFuture.failedFuture(failure));
+
+		assertThatThrownBy(() -> this.template.sendBatch(requests(2))).isSameAs(failure);
 	}
 
 	@Test
@@ -330,6 +400,24 @@ class EventBridgeTemplateTests {
 
 	private void publishAll() {
 		answer(EventBridgeTemplateTests::published);
+	}
+
+	/**
+	 * Fails the given call, counted from 1. The other calls publish their events, except those of type "refused".
+	 */
+	private void failCall(int number, Throwable failure) {
+		when(this.client.putEvents(any(PutEventsRequest.class))).thenAnswer(invocation -> {
+			PutEventsRequest request = invocation.getArgument(0);
+			this.sent.add(request);
+			if (this.sent.size() == number) {
+				return CompletableFuture.failedFuture(failure);
+			}
+			return CompletableFuture.completedFuture(PutEventsResponse.builder().entries(request.entries().stream()
+					.map(entry -> entry.detailType().equals("refused")
+							? PutEventsResultEntry.builder().errorCode("MalformedDetail").build()
+							: published(entry))
+					.toList()).build());
+		});
 	}
 
 	private void answer(Function<PutEventsRequestEntry, PutEventsResultEntry> answer) {

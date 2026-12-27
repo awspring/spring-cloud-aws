@@ -24,7 +24,6 @@ import io.micrometer.observation.Observation;
 import io.micrometer.observation.ObservationRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -205,7 +204,7 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 		Assert.notNull(request, "request must not be null");
 		String eventBus = eventBusOf(request);
 		EventBridgeTemplateObservation.Context context = EventBridgeTemplateObservation.Context.forEvent(eventBus);
-		return observe(context, () -> sendEvents(eventBus, List.of(toEvent(0, request))).thenApply(outcomes -> {
+		return observe(context, () -> sendEvents(eventBus, List.of(toEvent(0, request)), false).thenApply(outcomes -> {
 			EventOutcome outcome = outcomes.get(0);
 			if (outcome.failure() != null) {
 				context.setFailedEventCount(1);
@@ -221,9 +220,9 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	/**
 	 * {@inheritDoc}
 	 * <p>
-	 * Blocks on {@link #sendBatchAsync(List)} and rethrows a failure of a whole {@code PutEvents} call as the original
-	 * exception instead of a {@link CompletionException}. Events that are not accepted individually do not throw; they
-	 * are reported in {@link BatchSendResult#failed()}.
+	 * Blocks on {@link #sendBatchAsync(List)} and rethrows a failure as the original exception instead of a
+	 * {@link CompletionException}. As long as no {@code PutEvents} call fails as a whole, events that are not accepted
+	 * individually do not throw; they are reported in {@link BatchSendResult#failed()}.
 	 */
 	@Override
 	public BatchSendResult sendBatch(List<SendRequest> requests) {
@@ -236,8 +235,10 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	 * All details are serialized on the calling thread before the first call, so a serialization failure is thrown by
 	 * this method and nothing is sent. The calls are made one after another, so events of an event group are sent in
 	 * request order, unless a {@link #setRetryBackOff(BackOff) back-off} sends some of them again. If a
-	 * {@code PutEvents} call fails as a whole, the future completes exceptionally, the remaining events are not sent,
-	 * and events of earlier calls may already have been accepted.
+	 * {@code PutEvents} call fails as a whole, including one that sends events again, the remaining events are not sent
+	 * and the future completes with a {@link SendBatchOperationFailedException}. Its failed events are those that were
+	 * not confirmed: EventBridge may still have stored the events of a call that timed out, so set a
+	 * {@link SendRequest#deduplicationId() deduplication id} to send them again without storing them twice.
 	 */
 	@Override
 	public CompletableFuture<BatchSendResult> sendBatchAsync(List<SendRequest> requests) {
@@ -256,7 +257,7 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 			for (int i = 0; i < snapshot.size(); i++) {
 				events.add(toEvent(i, snapshot.get(i)));
 			}
-			return sendEvents(eventBus, events).thenApply(outcomes -> {
+			return sendEvents(eventBus, events, true).thenApply(outcomes -> {
 				BatchSendResult result = toBatchSendResult(outcomes);
 				context.setFailedEventCount(result.failed().size());
 				return result;
@@ -291,9 +292,11 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	}
 
 	/**
-	 * Sends the events that fit in a request and returns the outcome of all events in the given order.
+	 * Sends the events that fit in a request and returns the outcome of all events in the given order. In a batch, a
+	 * {@code PutEvents} call that fails as a whole ends the operation with a {@link SendBatchOperationFailedException}.
 	 */
-	private CompletableFuture<List<EventOutcome>> sendEvents(String eventBus, List<Event> events) {
+	private CompletableFuture<List<EventOutcome>> sendEvents(String eventBus, List<Event> events, boolean batch) {
+		@Nullable
 		EventOutcome[] outcomes = new EventOutcome[events.size()];
 		List<Event> sendable = new ArrayList<>(events.size());
 		for (Event event : events) {
@@ -307,11 +310,23 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 		if (sendable.isEmpty()) {
 			return CompletableFuture.completedFuture(List.of(outcomes));
 		}
-		return this.eventBusArnResolver.resolveEventBusArn(eventBus)
-				.thenCompose(arn -> sendChunksSequentially(arn, splitIntoChunks(sendable))).thenApply(sent -> {
-					sent.forEach(outcome -> outcomes[outcome.event().index()] = outcome);
-					return List.of(outcomes);
-				});
+		return this.eventBusArnResolver.resolveEventBusArn(eventBus).thenCompose(arn -> {
+			CompletableFuture<Void> sent = sendChunksSequentially(arn, splitIntoChunks(sendable), outcomes, batch);
+			return batch ? sent.exceptionally(ex -> {
+				throw toBatchException(events, outcomes, ex);
+			}) : sent;
+		}).thenApply(sent -> List.of(outcomes));
+	}
+
+	private static SendBatchOperationFailedException toBatchException(List<Event> events,
+			@Nullable EventOutcome[] outcomes, Throwable ex) {
+		List<SendRequest> accepted = new ArrayList<>();
+		List<SendRequest> failed = new ArrayList<>();
+		for (Event event : events) {
+			EventOutcome outcome = outcomes[event.index()];
+			(outcome != null && outcome.failure() == null ? accepted : failed).add(event.request());
+		}
+		return new SendBatchOperationFailedException(accepted, failed, unwrap(ex));
 	}
 
 	private static List<List<Event>> splitIntoChunks(List<Event> events) {
@@ -335,66 +350,75 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	 * Sends the chunks one after another, starting the next chunk only once the previous one has been answered, so that
 	 * the events of an event group keep their request order.
 	 */
-	private CompletableFuture<List<EventOutcome>> sendChunksSequentially(String eventBusArn, List<List<Event>> chunks) {
-		CompletableFuture<List<EventOutcome>> future = CompletableFuture.completedFuture(new ArrayList<>());
+	private CompletableFuture<Void> sendChunksSequentially(String eventBusArn, List<List<Event>> chunks,
+			@Nullable EventOutcome[] outcomes, boolean batch) {
+		CompletableFuture<Void> future = CompletableFuture.completedFuture(null);
 		for (List<Event> chunk : chunks) {
-			future = future.thenCompose(all -> sendChunk(eventBusArn, chunk).thenApply(outcomes -> {
-				all.addAll(outcomes);
-				return all;
-			}));
+			future = future.thenCompose(previous -> sendChunk(eventBusArn, chunk, outcomes, batch));
 		}
 		return future;
 	}
 
-	private CompletableFuture<List<EventOutcome>> sendChunk(String eventBusArn, List<Event> chunk) {
-		CompletableFuture<List<EventOutcome>> future = putEvents(eventBusArn, chunk);
+	private CompletableFuture<Void> sendChunk(String eventBusArn, List<Event> chunk, @Nullable EventOutcome[] outcomes,
+			boolean batch) {
+		CompletableFuture<Void> future = putEvents(eventBusArn, chunk, outcomes);
 		BackOff backOff = this.retryBackOff;
 		if (backOff == null) {
 			return future;
 		}
-		return future.thenCompose(outcomes -> retryFailures(eventBusArn, outcomes, backOff.start(), MAX_RETRIES));
+		return future
+				.thenCompose(sent -> retryFailures(eventBusArn, chunk, outcomes, backOff.start(), MAX_RETRIES, batch));
 	}
 
-	private CompletableFuture<List<EventOutcome>> retryFailures(String eventBusArn, List<EventOutcome> outcomes,
-			BackOffExecution execution, int retriesLeft) {
-		List<Event> retryable = outcomes.stream().filter(EventOutcome::isRetryable).map(EventOutcome::event).toList();
+	private CompletableFuture<Void> retryFailures(String eventBusArn, List<Event> events,
+			@Nullable EventOutcome[] outcomes, BackOffExecution execution, int retriesLeft, boolean batch) {
+		List<Event> retryable = events.stream().filter(event -> isRetryable(outcomes[event.index()])).toList();
 		if (retryable.isEmpty() || retriesLeft == 0) {
-			return CompletableFuture.completedFuture(outcomes);
+			return CompletableFuture.completedFuture(null);
 		}
 		long waitMillis = execution.nextBackOff();
 		if (waitMillis == BackOffExecution.STOP) {
-			return CompletableFuture.completedFuture(outcomes);
+			return CompletableFuture.completedFuture(null);
 		}
 		Executor delayed = CompletableFuture.delayedExecutor(waitMillis, TimeUnit.MILLISECONDS);
-		return CompletableFuture.supplyAsync(() -> putEvents(eventBusArn, retryable), delayed)
-				.thenCompose(Function.identity()).handle((retried, ex) -> {
-					if (ex != null) {
-						// the other events of the call were already accepted, so keep their outcomes
-						logger.debug("Failed to send {} events again", retryable.size(), ex);
-						return outcomes;
-					}
-					Iterator<EventOutcome> newOutcomes = retried.iterator();
-					return outcomes.stream().map(outcome -> outcome.isRetryable() ? newOutcomes.next() : outcome)
-							.toList();
-				}).thenCompose(merged -> retryFailures(eventBusArn, merged, execution, retriesLeft - 1));
+		CompletableFuture<Void> retried = CompletableFuture
+				.supplyAsync(() -> putEvents(eventBusArn, retryable, outcomes), delayed)
+				.thenCompose(Function.identity());
+		if (!batch) {
+			retried = retried.exceptionally(ex -> {
+				// keep the outcome of the previous call, which tells why the event was not accepted
+				logger.debug("Failed to send an event again", ex);
+				return null;
+			});
+		}
+		return retried.thenCompose(
+				sent -> retryFailures(eventBusArn, retryable, outcomes, execution, retriesLeft - 1, batch));
+	}
+
+	private static boolean isRetryable(@Nullable EventOutcome outcome) {
+		return outcome != null && outcome.failure() != null
+				&& RETRYABLE_ERROR_CODES.contains(outcome.failure().errorCode());
 	}
 
 	/**
-	 * Sends the events in a single {@code PutEvents} call and pairs each result entry with its event.
+	 * Sends the events in a single {@code PutEvents} call and records the outcome of each event at its index.
 	 */
-	private CompletableFuture<List<EventOutcome>> putEvents(String eventBusArn, List<Event> events) {
+	private CompletableFuture<Void> putEvents(String eventBusArn, List<Event> events,
+			@Nullable EventOutcome[] outcomes) {
 		PutEventsRequest request = PutEventsRequest.builder().eventBusArn(eventBusArn)
 				.entries(events.stream().map(Event::entry).toList()).build();
-		return this.eventBridgeClient.putEvents(request).thenApply(response -> {
+		return this.eventBridgeClient.putEvents(request).thenAccept(response -> {
 			List<PutEventsResultEntry> results = response.entries();
 			Assert.state(results.size() == events.size(),
 					() -> "EventBridge returned " + results.size() + " results for " + events.size() + " events");
-			List<EventOutcome> outcomes = new ArrayList<>(events.size());
 			for (int i = 0; i < events.size(); i++) {
-				outcomes.add(EventOutcome.of(events.get(i), results.get(i)));
+				outcomes[events.get(i).index()] = EventOutcome.of(events.get(i), results.get(i));
 			}
-			return outcomes;
 		});
+	}
+
+	private static Throwable unwrap(Throwable ex) {
+		return ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
 	}
 
 	private static BatchSendResult toBatchSendResult(List<EventOutcome> outcomes) {
@@ -423,7 +447,7 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 		}
 		return future.whenComplete((result, ex) -> {
 			if (ex != null) {
-				observation.error(ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex);
+				observation.error(unwrap(ex));
 			}
 			observation.stop();
 		});
@@ -464,10 +488,6 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 			return new EventOutcome(event, null, new Failure(EventBridgeSendException.EVENT_TOO_LARGE,
 					"The event has " + event.sizeBytes() + " bytes, but a request can carry at most "
 							+ MAX_REQUEST_SIZE_BYTES + " bytes"));
-		}
-
-		boolean isRetryable() {
-			return this.failure != null && RETRYABLE_ERROR_CODES.contains(this.failure.errorCode());
 		}
 
 		SendResult requiredResult() {

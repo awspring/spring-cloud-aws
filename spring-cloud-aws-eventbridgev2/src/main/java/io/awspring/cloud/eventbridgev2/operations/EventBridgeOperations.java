@@ -51,6 +51,8 @@ public interface EventBridgeOperations {
 	 * Individual events can fail while the others are accepted, so check the result.
 	 * @param requests the events to send, which must all target the same event bus.
 	 * @return the outcome of each event, in request order.
+	 * @throws SendBatchOperationFailedException if a whole {@code PutEvents} call failed. It carries the accepted
+	 *     events and the failed events, which are those that were not confirmed.
 	 */
 	BatchSendResult sendBatch(List<SendRequest> requests);
 
@@ -58,7 +60,8 @@ public interface EventBridgeOperations {
 	 * Asynchronously sends any number of events to the same event bus, splitting them into as many {@code PutEvents}
 	 * calls as needed.
 	 * @param requests the events to send, which must all target the same event bus.
-	 * @return a future completing with the outcome of each event, in request order.
+	 * @return a future completing with the outcome of each event, in request order, or exceptionally with a
+	 * {@link SendBatchOperationFailedException} if a whole {@code PutEvents} call failed.
 	 */
 	CompletableFuture<BatchSendResult> sendBatchAsync(List<SendRequest> requests);
 

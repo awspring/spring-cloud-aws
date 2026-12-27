@@ -158,13 +158,14 @@ class EventBridgeTemplateRetryTests {
 			return CompletableFuture.failedFuture(ResourceNotFoundException.builder().message("no bus").build());
 		});
 
-		assertThatExceptionOfType(ResourceNotFoundException.class)
-				.isThrownBy(() -> this.template.sendBatch(requests("a")));
+		assertThatExceptionOfType(SendBatchOperationFailedException.class)
+				.isThrownBy(() -> this.template.sendBatch(requests("a")))
+				.withCauseInstanceOf(ResourceNotFoundException.class);
 		assertThat(this.calls).hasSize(1);
 	}
 
 	@Test
-	void keepsTheOutcomesWhenARetryFailsAsAWhole() {
+	void aBatchFailsWhenARetryFailsAsAWhole() {
 		this.template.setRetryBackOff(new FixedBackOff(1, 2));
 		when(this.client.putEvents(any(PutEventsRequest.class)))
 				.thenReturn(CompletableFuture.completedFuture(PutEventsResponse.builder()
@@ -174,11 +175,29 @@ class EventBridgeTemplateRetryTests {
 				.thenReturn(
 						CompletableFuture.failedFuture(ResourceNotFoundException.builder().message("no bus").build()));
 
-		BatchSendResult result = this.template.sendBatch(requests("a", "b"));
+		List<SendRequest> requests = requests("a", "b");
 
-		assertThat(result.successful()).extracting(SendResult::eventId).containsExactly("id-a");
-		assertThat(result.failed()).singleElement()
-				.satisfies(entry -> assertThat(entry.failure().errorCode()).isEqualTo("Throttling"));
+		assertThatExceptionOfType(SendBatchOperationFailedException.class)
+				.isThrownBy(() -> this.template.sendBatch(requests))
+				.withCauseInstanceOf(ResourceNotFoundException.class).satisfies(ex -> {
+					assertThat(ex.getAccepted()).containsExactly(requests.get(0));
+					assertThat(ex.getFailed()).containsExactly(requests.get(1));
+				});
+		verify(this.client, times(2)).putEvents(any(PutEventsRequest.class));
+	}
+
+	@Test
+	void aSingleEventKeepsItsErrorWhenARetryFailsAsAWhole() {
+		this.template.setRetryBackOff(new FixedBackOff(1, 2));
+		when(this.client.putEvents(any(PutEventsRequest.class)))
+				.thenReturn(CompletableFuture.completedFuture(PutEventsResponse.builder()
+						.entries(PutEventsResultEntry.builder().errorCode("Throttling").build()).build()))
+				.thenReturn(
+						CompletableFuture.failedFuture(ResourceNotFoundException.builder().message("no bus").build()));
+
+		assertThatExceptionOfType(EventBridgeSendException.class)
+				.isThrownBy(() -> this.template.send(requests("a").get(0)))
+				.satisfies(ex -> assertThat(ex.getErrorCode()).isEqualTo("Throttling"));
 		verify(this.client, times(3)).putEvents(any(PutEventsRequest.class));
 	}
 
