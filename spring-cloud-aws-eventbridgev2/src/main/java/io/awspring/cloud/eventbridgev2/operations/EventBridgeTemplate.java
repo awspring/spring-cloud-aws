@@ -17,8 +17,11 @@ package io.awspring.cloud.eventbridgev2.operations;
 
 import io.awspring.cloud.eventbridgev2.operations.BatchSendResult.Entry;
 import io.awspring.cloud.eventbridgev2.operations.BatchSendResult.Failure;
+import io.awspring.cloud.eventbridgev2.support.observation.EventBridgeTemplateObservation;
 import io.awspring.cloud.eventbridgev2.support.resolver.DefaultEventBusArnResolver;
 import io.awspring.cloud.eventbridgev2.support.resolver.EventBusArnResolver;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -29,6 +32,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +57,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>
  * An event that does not fit in a request by itself is not sent. It fails with
  * {@link EventBridgeSendException#EVENT_TOO_LARGE}, without affecting the other events of a batch.
+ * <p>
+ * When an {@link ObservationRegistry} is set, every send and batch send is recorded as one
+ * {@link EventBridgeTemplateObservation} named {@code spring.aws.eventbridgev2.template}.
  *
  * @author Khaja Mohammed
  * @since 4.3.0
@@ -60,6 +67,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class EventBridgeTemplate implements EventBridgeOperations {
 
 	private static final Logger logger = LoggerFactory.getLogger(EventBridgeTemplate.class);
+
+	private static final EventBridgeTemplateObservation.DefaultConvention DEFAULT_OBSERVATION_CONVENTION = new EventBridgeTemplateObservation.DefaultConvention();
 
 	/**
 	 * Maximum number of events a single {@code PutEvents} call accepts.
@@ -93,6 +102,10 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	private @Nullable String defaultSource;
 
 	private @Nullable BackOff retryBackOff;
+
+	private ObservationRegistry observationRegistry = ObservationRegistry.NOOP;
+
+	private EventBridgeTemplateObservation.@Nullable Convention observationConvention;
 
 	/**
 	 * Create a template that creates missing event buses.
@@ -151,6 +164,26 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	}
 
 	/**
+	 * Set the {@link ObservationRegistry} send operations are observed with. Defaults to
+	 * {@link ObservationRegistry#NOOP}.
+	 * @param observationRegistry the registry.
+	 */
+	public void setObservationRegistry(ObservationRegistry observationRegistry) {
+		Assert.notNull(observationRegistry, "observationRegistry must not be null");
+		this.observationRegistry = observationRegistry;
+	}
+
+	/**
+	 * Set a custom {@link EventBridgeTemplateObservation.Convention} overriding the default observation name and key
+	 * values.
+	 * @param observationConvention the convention.
+	 */
+	public void setObservationConvention(EventBridgeTemplateObservation.Convention observationConvention) {
+		Assert.notNull(observationConvention, "observationConvention must not be null");
+		this.observationConvention = observationConvention;
+	}
+
+	/**
 	 * {@inheritDoc}
 	 * <p>
 	 * Blocks on {@link #sendAsync(SendRequest)} and rethrows a failure as the original exception instead of a
@@ -171,13 +204,18 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	public CompletableFuture<SendResult> sendAsync(SendRequest request) {
 		Assert.notNull(request, "request must not be null");
 		String eventBus = eventBusOf(request);
-		return sendEvents(eventBus, List.of(toEvent(0, request))).thenApply(outcomes -> {
+		EventBridgeTemplateObservation.Context context = EventBridgeTemplateObservation.Context.forEvent(eventBus);
+		return observe(context, () -> sendEvents(eventBus, List.of(toEvent(0, request))).thenApply(outcomes -> {
 			EventOutcome outcome = outcomes.get(0);
 			if (outcome.failure() != null) {
+				context.setFailedEventCount(1);
 				throw new EventBridgeSendException(outcome.failure().errorCode(), outcome.failure().errorMessage());
 			}
-			return outcome.requiredResult();
-		});
+			SendResult result = outcome.requiredResult();
+			context.setFailedEventCount(0);
+			context.setEventId(result.eventId());
+			return result;
+		}));
 	}
 
 	/**
@@ -211,11 +249,19 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 			Assert.isTrue(eventBus.equals(eventBusOf(request)),
 					() -> "every request must target the same event bus " + eventBus);
 		}
-		List<Event> events = new ArrayList<>(snapshot.size());
-		for (int i = 0; i < snapshot.size(); i++) {
-			events.add(toEvent(i, snapshot.get(i)));
-		}
-		return sendEvents(eventBus, events).thenApply(EventBridgeTemplate::toBatchSendResult);
+		EventBridgeTemplateObservation.Context context = EventBridgeTemplateObservation.Context.forBatch(eventBus,
+				snapshot.size());
+		return observe(context, () -> {
+			List<Event> events = new ArrayList<>(snapshot.size());
+			for (int i = 0; i < snapshot.size(); i++) {
+				events.add(toEvent(i, snapshot.get(i)));
+			}
+			return sendEvents(eventBus, events).thenApply(outcomes -> {
+				BatchSendResult result = toBatchSendResult(outcomes);
+				context.setFailedEventCount(result.failed().size());
+				return result;
+			});
+		});
 	}
 
 	private String eventBusOf(SendRequest request) {
@@ -354,6 +400,33 @@ public class EventBridgeTemplate implements EventBridgeOperations {
 	private static BatchSendResult toBatchSendResult(List<EventOutcome> outcomes) {
 		return new BatchSendResult(outcomes.stream().map(outcome -> new Entry(outcome.event().index(),
 				outcome.event().request(), outcome.result(), outcome.failure())).toList());
+	}
+
+	/**
+	 * Runs the send inside an observation, stopping it when the returned future completes. A failure on the calling
+	 * thread, for example during serialization, is recorded and rethrown.
+	 */
+	private <T> CompletableFuture<T> observe(EventBridgeTemplateObservation.Context context,
+			Supplier<CompletableFuture<T>> send) {
+		Observation observation = EventBridgeTemplateObservation.Documentation.TEMPLATE_OBSERVATION
+				.observation(this.observationConvention, DEFAULT_OBSERVATION_CONVENTION, () -> context,
+						this.observationRegistry)
+				.parentObservation(this.observationRegistry.getCurrentObservation()).start();
+		CompletableFuture<T> future;
+		try (Observation.Scope scope = observation.openScope()) {
+			future = send.get();
+		}
+		catch (RuntimeException ex) {
+			observation.error(ex);
+			observation.stop();
+			throw ex;
+		}
+		return future.whenComplete((result, ex) -> {
+			if (ex != null) {
+				observation.error(ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex);
+			}
+			observation.stop();
+		});
 	}
 
 	private static <T> T join(CompletableFuture<T> future) {
