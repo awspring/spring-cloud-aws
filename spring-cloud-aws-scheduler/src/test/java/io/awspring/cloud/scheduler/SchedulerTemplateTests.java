@@ -43,6 +43,7 @@ import software.amazon.awssdk.services.scheduler.model.ConflictException;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.CreateScheduleResponse;
 import software.amazon.awssdk.services.scheduler.model.DeleteScheduleRequest;
+import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindow;
 import software.amazon.awssdk.services.scheduler.model.FlexibleTimeWindowMode;
 import software.amazon.awssdk.services.scheduler.model.GetScheduleRequest;
 import software.amazon.awssdk.services.scheduler.model.GetScheduleResponse;
@@ -104,7 +105,7 @@ class SchedulerTemplateTests {
 		assertThat(request.target().input()).isEqualTo("hello");
 		assertThat(request.target().sqsParameters()).isNull();
 		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-05T09:00:00)",
-				ZoneId.of("UTC"), QUEUE_ARN, "hello", ScheduleState.ENABLED, null));
+				ZoneId.of("UTC"), QUEUE_ARN, "hello", ScheduleState.ENABLED, null, null));
 	}
 
 	@Test
@@ -302,7 +303,7 @@ class SchedulerTemplateTests {
 		assertThat(request.target().input()).isEqualTo("{}");
 		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("orders");
 		assertThat(schedule).isEqualTo(new Schedule("reminder", "default", SCHEDULE_ARN, "at(2027-01-06T09:00:00)",
-				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED, "Moved"));
+				ZoneId.of("UTC"), fifoQueueArn, "{}", ScheduleState.ENABLED, null, "Moved"));
 	}
 
 	@Test
@@ -314,6 +315,74 @@ class SchedulerTemplateTests {
 				.reschedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN).payload("{}")))
 				.isInstanceOf(SchedulerOperationException.class).hasMessageContaining("reschedule")
 				.hasMessageContaining("default/reminder").cause().isSameAs(notFound);
+	}
+
+	@Test
+	void flexibleTimeWindowIsSentInWholeMinutes() {
+		Schedule schedule = this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
+				.target(QUEUE_ARN).flexibleTimeWindow(Duration.ofMinutes(15)).payload("{}"));
+
+		FlexibleTimeWindow window = capturedCreateRequest().flexibleTimeWindow();
+		assertThat(window.mode()).isEqualTo(FlexibleTimeWindowMode.FLEXIBLE);
+		assertThat(window.maximumWindowInMinutes()).isEqualTo(15);
+		assertThat(schedule.flexibleTimeWindow()).isEqualTo(Duration.ofMinutes(15));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "PT1M, 1", "PT24H, 1440" })
+	void flexibleTimeWindowAcceptsItsBounds(Duration maximumWindow, int minutes) {
+		this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN)
+				.flexibleTimeWindow(maximumWindow).payload("{}"));
+
+		assertThat(capturedCreateRequest().flexibleTimeWindow().maximumWindowInMinutes()).isEqualTo(minutes);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "PT0S", "PT59S", "PT90S", "PT24H1M", "PT-1M" })
+	void flexibleTimeWindowMustBeWholeMinutesBetweenOneMinuteAndOneDay(String maximumWindow) {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+				.target(QUEUE_ARN).flexibleTimeWindow(Duration.parse(maximumWindow)).payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("maximumWindow");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void rescheduleSendsTheFlexibleTimeWindow() {
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class)))
+				.thenReturn(UpdateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+
+		this.template.reschedule(s -> s.name("reminder").rate(Duration.ofDays(1)).target(QUEUE_ARN)
+				.flexibleTimeWindow(Duration.ofHours(2)).payload("{}"));
+
+		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
+		verify(this.client).updateSchedule(captor.capture());
+		assertThat(captor.getValue().flexibleTimeWindow().mode()).isEqualTo(FlexibleTimeWindowMode.FLEXIBLE);
+		assertThat(captor.getValue().flexibleTimeWindow().maximumWindowInMinutes()).isEqualTo(120);
+	}
+
+	@Test
+	void findMapsAFlexibleTimeWindow() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("daily").groupName("default").arn(SCHEDULE_ARN).scheduleExpression("rate(1 day)")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+				.flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.FLEXIBLE)
+						.maximumWindowInMinutes(30).build())
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).input("{}").build()).build());
+
+		assertThat(this.template.find("daily"))
+				.hasValueSatisfying(schedule -> assertThat(schedule.flexibleTimeWindow()).isEqualTo(Duration.ofMinutes(30)));
+	}
+
+	@Test
+	void findMapsAWindowThatIsOffToNull() {
+		when(this.client.getSchedule(any(GetScheduleRequest.class))).thenReturn(GetScheduleResponse.builder()
+				.name("daily").groupName("default").arn(SCHEDULE_ARN).scheduleExpression("rate(1 day)")
+				.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
+				.flexibleTimeWindow(FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.OFF).build())
+				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).input("{}").build()).build());
+
+		assertThat(this.template.find("daily"))
+				.hasValueSatisfying(schedule -> assertThat(schedule.flexibleTimeWindow()).isNull());
 	}
 
 	@Test
@@ -360,7 +429,7 @@ class SchedulerTemplateTests {
 
 		assertThat(this.template.find("orders", "nightly"))
 				.contains(new Schedule("nightly", "orders", SCHEDULE_ARN, "cron(0 2 * * ? *)",
-						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED, "Nightly cleanup"));
+						ZoneId.of("Europe/Vienna"), QUEUE_ARN, "{}", ScheduleState.DISABLED, null, "Nightly cleanup"));
 		GetScheduleRequest request = capturedGetRequest();
 		assertThat(request.groupName()).isEqualTo("orders");
 		assertThat(request.name()).isEqualTo("nightly");
@@ -374,7 +443,7 @@ class SchedulerTemplateTests {
 				.target(Target.builder().arn(QUEUE_ARN).roleArn(ROLE_ARN).build()).build());
 
 		assertThat(this.template.find("daily")).contains(new Schedule("daily", "default", SCHEDULE_ARN,
-				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED, null));
+				"rate(1 day)", null, QUEUE_ARN, null, ScheduleState.ENABLED, null, null));
 		assertThat(capturedGetRequest().groupName()).isEqualTo("default");
 	}
 

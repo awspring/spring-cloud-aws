@@ -64,6 +64,12 @@ public interface ScheduleOptions {
 	 */
 	ScheduleOptions timezone(ZoneId timezone);
 
+	/**
+	 * Lets EventBridge Scheduler invoke the target at any time within the given window after the scheduled time, to
+	 * spread load. The window must be a whole number of minutes, from 1 minute to 24 hours. Off by default.
+	 */
+	ScheduleOptions flexibleTimeWindow(Duration maximumWindow);
+
 	ScheduleOptions description(String description);
 
 	/**

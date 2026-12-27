@@ -155,6 +155,18 @@ class SchedulerTemplateIntegrationTests {
 				.isInstanceOf(SchedulerOperationException.class).hasCauseInstanceOf(ConflictException.class);
 	}
 
+	@Test
+	void flexibleTimeWindowIsKept() {
+		String queueArn = queueArn(createQueue("windowed", Map.of()));
+
+		template.schedule(s -> s.name("windowed-daily").rate(Duration.ofDays(1))
+				.flexibleTimeWindow(Duration.ofMinutes(15)).target(queueArn).payload("{}"));
+
+		assertThat(template.find("windowed-daily"))
+				.hasValueSatisfying(found -> assertThat(found.flexibleTimeWindow()).isEqualTo(Duration.ofMinutes(15)));
+		assertThat(template.cancel("windowed-daily")).isTrue();
+	}
+
 	private static String createQueue(String name, Map<QueueAttributeName, String> attributes) {
 		return sqsAsyncClient.createQueue(queue -> queue.queueName(name).attributes(attributes)).join().queueUrl();
 	}

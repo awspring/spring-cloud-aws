@@ -47,12 +47,13 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * {@link SchedulerOperations} on a blocking {@link SchedulerClient}.
  * <p>
- * Every schedule is created in the {@code ENABLED} state with the flexible time window turned off, and with the AWS
- * default retry policy. One-time schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge
- * Scheduler deletes them after they fire. Payloads other than a {@link String} are serialized with the configured
- * {@link JsonMapper}. With {@link ScheduleOptions#propagateTraceContext()}, a one-time SQS schedule uses the universal
- * {@code sqs:sendMessage} target and carries the trace context as SQS message attributes. AWS SDK failures are wrapped
- * in a {@link SchedulerOperationException}.
+ * Every schedule is created in the {@code ENABLED} state, with the flexible time window turned off unless
+ * {@link ScheduleOptions#flexibleTimeWindow(Duration)} sets one, and with the AWS default retry policy. One-time
+ * schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge Scheduler deletes them after they
+ * fire. Payloads other than a {@link String} are serialized with the configured {@link JsonMapper}. With
+ * {@link ScheduleOptions#propagateTraceContext()}, a one-time SQS schedule uses the universal {@code sqs:sendMessage}
+ * target and carries the trace context as SQS message attributes. AWS SDK failures are wrapped in a
+ * {@link SchedulerOperationException}.
  * <p>
  * Every operation is recorded as a {@link SchedulerTemplateObservation} named {@code spring.aws.scheduler.template}
  * when an {@link ObservationRegistry} is set.
@@ -115,7 +116,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
 					.scheduleExpressionTimezone(schedule.expressionTimezone())
 					.actionAfterCompletion(schedule.actionAfterCompletion())
-					.flexibleTimeWindow(FLEXIBLE_TIME_WINDOW_OFF)
+					.flexibleTimeWindow(schedule.toFlexibleTimeWindow())
 					.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
 					.description(schedule.description).target(target).build();
 			return schedule.toSchedule(this.schedulerClient.createSchedule(request).scheduleArn(), target);
@@ -133,7 +134,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 					.groupName(schedule.groupName).scheduleExpression(schedule.expression())
 					.scheduleExpressionTimezone(schedule.expressionTimezone())
 					.actionAfterCompletion(schedule.actionAfterCompletion())
-					.flexibleTimeWindow(FLEXIBLE_TIME_WINDOW_OFF)
+					.flexibleTimeWindow(schedule.toFlexibleTimeWindow())
 					.state(software.amazon.awssdk.services.scheduler.model.ScheduleState.ENABLED)
 					.description(schedule.description).target(target).build();
 			return schedule.toSchedule(this.schedulerClient.updateSchedule(request).scheduleArn(), target);
@@ -188,7 +189,16 @@ public class SchedulerTemplate implements SchedulerOperations {
 				: ScheduleState.ENABLED;
 		return new Schedule(response.name(), response.groupName(), response.arn(), response.scheduleExpression(),
 				timezone != null ? ZoneId.of(timezone) : null, response.target().arn(), response.target().input(),
-				state, response.description());
+				state, maximumWindow(response.flexibleTimeWindow()), response.description());
+	}
+
+	@Nullable
+	private static Duration maximumWindow(@Nullable FlexibleTimeWindow window) {
+		if (window == null || window.mode() != FlexibleTimeWindowMode.FLEXIBLE
+				|| window.maximumWindowInMinutes() == null) {
+			return null;
+		}
+		return Duration.ofMinutes(window.maximumWindowInMinutes());
 	}
 
 	private ScheduleOptionsImpl prepare(Consumer<ScheduleOptions> options) {
@@ -406,6 +416,9 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 		private boolean propagateTraceContext;
 
+		@Nullable
+		private Duration maximumWindow;
+
 		private ScheduleOptionsImpl(String groupName, @Nullable String roleArn) {
 			this.groupName = groupName;
 			this.roleArn = roleArn;
@@ -455,6 +468,19 @@ public class SchedulerTemplate implements SchedulerOperations {
 		public ScheduleOptions timezone(ZoneId timezone) {
 			Assert.notNull(timezone, "timezone must not be null");
 			this.timezone = timezone;
+			return this;
+		}
+
+		@Override
+		public ScheduleOptions flexibleTimeWindow(Duration maximumWindow) {
+			Assert.notNull(maximumWindow, "maximumWindow must not be null");
+			Assert.isTrue(
+					maximumWindow.compareTo(Duration.ofMinutes(1)) >= 0
+							&& maximumWindow.compareTo(Duration.ofDays(1)) <= 0 && maximumWindow.toSecondsPart() == 0
+							&& maximumWindow.toNanosPart() == 0,
+					() -> "maximumWindow must be a whole number of minutes between 1 minute and 24 hours, but was "
+							+ maximumWindow);
+			this.maximumWindow = maximumWindow;
 			return this;
 		}
 
@@ -563,11 +589,19 @@ public class SchedulerTemplate implements SchedulerOperations {
 			return this.at != null ? ActionAfterCompletion.DELETE : ActionAfterCompletion.NONE;
 		}
 
+		private FlexibleTimeWindow toFlexibleTimeWindow() {
+			if (this.maximumWindow == null) {
+				return FLEXIBLE_TIME_WINDOW_OFF;
+			}
+			return FlexibleTimeWindow.builder().mode(FlexibleTimeWindowMode.FLEXIBLE)
+					.maximumWindowInMinutes((int) this.maximumWindow.toMinutes()).build();
+		}
+
 		private Schedule toSchedule(String arn, Target target) {
 			String expressionTimezone = expressionTimezone();
 			return new Schedule(this.name, this.groupName, arn, expression(),
 					expressionTimezone != null ? ZoneId.of(expressionTimezone) : null, target.arn(), target.input(),
-					ScheduleState.ENABLED, this.description);
+					ScheduleState.ENABLED, this.maximumWindow, this.description);
 		}
 
 	}
