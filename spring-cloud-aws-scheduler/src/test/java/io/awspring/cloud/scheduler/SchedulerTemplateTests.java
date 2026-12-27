@@ -21,12 +21,15 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,6 +81,9 @@ class SchedulerTemplateTests {
 	private final SchedulerClient client = mock(SchedulerClient.class);
 
 	private final SchedulerTemplate template = SchedulerTemplate.builder().schedulerClient(this.client)
+			.defaultRoleArn(ROLE_ARN).queueResolver(SchedulerTemplateTests::resolve).build();
+
+	private final SchedulerTemplate templateWithoutResolver = SchedulerTemplate.builder().schedulerClient(this.client)
 			.defaultRoleArn(ROLE_ARN).build();
 
 	@BeforeEach
@@ -190,12 +196,48 @@ class SchedulerTemplateTests {
 		assertThat(request.target().sqsParameters().messageGroupId()).isEqualTo("cleanup");
 	}
 
-	@Test
-	void sqsTargetThatIsNotAnArnFailsWithoutResolver() {
-		assertThatThrownBy(() -> this.template
-				.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}")))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders");
+	static Stream<Consumer<ScheduleOptions>> sqsTargetsOfEveryForm() {
+		Instant time = Instant.parse("2027-01-05T09:00:00Z");
+		return Stream.<Consumer<ScheduleOptions>> of(
+				s -> s.name("n").rate(Duration.ofDays(1)).sqsTarget("reminders").payload("{}"),
+				s -> s.name("n").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL).payload("{}"),
+				s -> s.name("n").rate(Duration.ofDays(1)).sqsTarget(QUEUE_ARN).payload("{}"),
+				s -> s.name("n").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL).messageAttribute("tenant", "acme")
+						.payload("{}"),
+				s -> s.name("n").at(time).sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}"));
+	}
+
+	@ParameterizedTest
+	@MethodSource("sqsTargetsOfEveryForm")
+	void sqsTargetNeedsAResolverWhateverTheQueueForm(Consumer<ScheduleOptions> options) {
+		assertThatThrownBy(() -> this.templateWithoutResolver.schedule(options))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("needs an SqsQueueResolver")
+				.hasMessageContaining("target(String)");
 		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void queueArnsAndUrlsAreLookedUpToo() {
+		SqsQueue resolved = new SqsQueue("arn:aws:sqs:eu-west-1:123456789012:resolved",
+				"https://sqs.eu-west-1.amazonaws.com/123456789012/resolved");
+		List<String> lookedUp = new ArrayList<>();
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
+					lookedUp.add(queue);
+					return resolved;
+				}).build();
+
+		resolvingTemplate.schedule(s -> s.name("plain").rate(Duration.ofDays(1)).sqsTarget(QUEUE_ARN).payload("{}"));
+		resolvingTemplate.schedule(s -> s.name("attributed").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute("tenant", "acme").payload("{}"));
+
+		ArgumentCaptor<CreateScheduleRequest> requests = ArgumentCaptor.forClass(CreateScheduleRequest.class);
+		verify(this.client, times(2)).createSchedule(requests.capture());
+		assertThat(lookedUp).containsExactly(QUEUE_ARN, QUEUE_URL);
+		assertThat(requests.getAllValues().get(0).target().arn()).isEqualTo(resolved.arn());
+		assertThat(
+				new JsonMapper().readTree(requests.getAllValues().get(1).target().input()).get("QueueUrl").asString())
+				.isEqualTo(resolved.url());
 	}
 
 	@Test
@@ -506,18 +548,6 @@ class SchedulerTemplateTests {
 	}
 
 	@Test
-	void sqsTargetArnSkipsTheResolver() {
-		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
-				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
-					throw new AssertionError("resolver must not be called for an ARN");
-				}).build();
-
-		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_ARN).payload("{}"));
-
-		assertThat(capturedCreateRequest().target().arn()).isEqualTo(QUEUE_ARN);
-	}
-
-	@Test
 	void resolverFailureIsWrapped() {
 		QueueDoesNotExistException missing = QueueDoesNotExistException.builder().message("missing").build();
 		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
@@ -578,25 +608,6 @@ class SchedulerTemplateTests {
 		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
 		verify(this.client).updateSchedule(captor.capture());
 		assertThat(captor.getValue().target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
-	}
-
-	@Test
-	void propagatingScheduleWithAQueueArnNeedsAResolver() {
-		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder")
-				.at(Instant.parse("2027-01-05T09:00:00Z")).sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}")))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining(QUEUE_ARN)
-				.hasMessageContaining("SqsQueueResolver");
-		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
-	}
-
-	@Test
-	void propagatingScheduleWithAQueueNameNeedsAResolver() {
-		assertThatThrownBy(
-				() -> this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
-						.sqsTarget("reminders").propagateTraceContext().payload("{}")))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders")
-				.hasMessageContaining("propagateTraceContext");
-		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 
 	static Stream<Consumer<ScheduleOptions>> scheduleTypes() {
@@ -694,30 +705,6 @@ class SchedulerTemplateTests {
 	}
 
 	@Test
-	void queueUrlSkipsTheResolverForTheUniversalTarget() {
-		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
-				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
-					throw new AssertionError("resolver must not be called for a URL");
-				}).build();
-
-		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
-				.messageAttribute("tenant", "acme").payload("{}"));
-
-		assertThat(new JsonMapper().readTree(capturedCreateRequest().target().input()).get("QueueUrl").asString())
-				.isEqualTo(QUEUE_URL);
-	}
-
-	@Test
-	void propagatingScheduleUsesAQueueUrlWithoutAResolver() {
-		this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z")).sqsTarget(QUEUE_URL)
-				.propagateTraceContext().payload("{}"));
-
-		CreateScheduleRequest request = capturedCreateRequest();
-		assertThat(request.target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
-		assertThat(new JsonMapper().readTree(request.target().input()).get("QueueUrl").asString()).isEqualTo(QUEUE_URL);
-	}
-
-	@Test
 	void messageAttributesResolveAQueueNameForItsUrl() {
 		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
 				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> new SqsQueue(QUEUE_ARN, QUEUE_URL)).build();
@@ -727,15 +714,6 @@ class SchedulerTemplateTests {
 
 		assertThat(new JsonMapper().readTree(capturedCreateRequest().target().input()).get("QueueUrl").asString())
 				.isEqualTo(QUEUE_URL);
-	}
-
-	@Test
-	void messageAttributesWithAQueueNameNeedAResolver() {
-		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
-				.sqsTarget("reminders").messageAttribute("tenant", "acme").payload("{}")))
-				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders")
-				.hasMessageContaining("messageAttribute or propagateTraceContext");
-		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 
 	@Test
@@ -759,6 +737,13 @@ class SchedulerTemplateTests {
 
 	private static Arguments invalid(String message, Consumer<ScheduleOptions> options) {
 		return arguments(message, options);
+	}
+
+	// Stands in for SqsAsyncClientQueueResolver: a queue name, URL or ARN maps to the queue of that name in eu-west-1
+	private static SqsQueue resolve(String queue) {
+		String name = queue.substring(Math.max(queue.lastIndexOf(':'), queue.lastIndexOf('/')) + 1);
+		return new SqsQueue("arn:aws:sqs:eu-west-1:123456789012:" + name,
+				"https://sqs.eu-west-1.amazonaws.com/123456789012/" + name);
 	}
 
 	record Reminder(int orderId) {

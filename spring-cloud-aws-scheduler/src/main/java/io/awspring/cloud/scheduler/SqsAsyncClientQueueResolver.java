@@ -66,7 +66,7 @@ public class SqsAsyncClientQueueResolver implements SqsQueueResolver {
 		if (queue.startsWith("arn:")) {
 			return new SqsQueue(queue, lookUpUrlOfArn(queue));
 		}
-		String queueUrl = SqsQueue.isUrl(queue) ? queue
+		String queueUrl = isUrl(queue) ? queue
 				: join(this.sqsAsyncClient.getQueueUrl(GetQueueUrlRequest.builder().queueName(queue).build()))
 						.queueUrl();
 		String queueArn = join(this.sqsAsyncClient.getQueueAttributes(GetQueueAttributesRequest.builder()
@@ -84,6 +84,10 @@ public class SqsAsyncClientQueueResolver implements SqsQueueResolver {
 		return join(this.sqsAsyncClient
 				.getQueueUrl(GetQueueUrlRequest.builder().queueName(parts[5]).queueOwnerAWSAccountId(parts[4]).build()))
 				.queueUrl();
+	}
+
+	private static boolean isUrl(String queue) {
+		return queue.startsWith("https://") || queue.startsWith("http://");
 	}
 
 	private static <T> T join(CompletableFuture<T> future) {

@@ -210,18 +210,9 @@ public class SchedulerTemplate implements SchedulerOperations {
 		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
 		options.accept(schedule);
 		schedule.validate();
-		String queue = schedule.sqsTarget;
-		if (queue != null && schedule.usesSendMessageTarget()) {
-			Assert.state(SqsQueue.isUrl(queue) || this.queueResolver != null,
-					() -> "sqsTarget '" + queue + "' needs an SqsQueueResolver to look up the queue URL for "
-							+ "messageAttribute or propagateTraceContext; pass the queue URL or configure an "
-							+ "SqsAsyncClientQueueResolver");
-		}
-		else if (queue != null) {
-			Assert.state(queue.startsWith("arn:") || this.queueResolver != null,
-					() -> "sqsTarget '" + queue + "' is not a queue ARN and no SqsQueueResolver is configured; "
-							+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
-		}
+		Assert.state(schedule.sqsTarget == null || this.queueResolver != null,
+				() -> "sqsTarget '" + schedule.sqsTarget + "' needs an SqsQueueResolver; configure an "
+						+ "SqsAsyncClientQueueResolver, or target the queue ARN with target(String)");
 		return schedule;
 	}
 
@@ -241,7 +232,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 	private Target sendMessageTarget(ScheduleOptionsImpl schedule, Map<String, String> propagationHeaders) {
 		String queue = schedule.sqsTarget;
 		ObjectNode request = this.jsonMapper.createObjectNode();
-		request.put("QueueUrl", SqsQueue.isUrl(queue) ? queue : this.queueResolver.resolve(queue).url());
+		request.put("QueueUrl", this.queueResolver.resolve(queue).url());
 		request.put("MessageBody", serialize(schedule.payload));
 		if (schedule.messageGroupId != null) {
 			request.put("MessageGroupId", schedule.messageGroupId);
@@ -261,11 +252,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		if (schedule.targetArn != null) {
 			return schedule.targetArn;
 		}
-		String queue = schedule.sqsTarget;
-		if (queue.startsWith("arn:")) {
-			return queue;
-		}
-		return this.queueResolver.resolve(queue).arn();
+		return this.queueResolver.resolve(schedule.sqsTarget).arn();
 	}
 
 	private String serialize(Object payload) {
@@ -331,9 +318,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 		}
 
 		/**
-		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, an SQS target must be a
-		 * queue ARN, or a queue URL for schedules with {@link ScheduleOptions#messageAttribute(String, String)} or
-		 * {@link ScheduleOptions#propagateTraceContext()}.
+		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}, which needs it. Without it, target a
+		 * queue by ARN with {@link ScheduleOptions#target(String)}.
 		 */
 		public Builder queueResolver(SqsQueueResolver queueResolver) {
 			Assert.notNull(queueResolver, "queueResolver must not be null");
