@@ -254,6 +254,12 @@ class SchedulerTemplateTests {
 						s -> s.name("n").rate(daily).sqsTarget(QUEUE_ARN).propagateTraceContext().payload("{}")),
 				invalid("propagateTraceContext can only be used with sqsTarget",
 						s -> s.name("n").at(time).target(QUEUE_ARN).propagateTraceContext().payload("{}")),
+				invalid("messageAttribute can only be used with sqsTarget",
+						s -> s.name("n").rate(daily).target(QUEUE_ARN).messageAttribute("tenant", "acme")
+								.payload("{}")),
+				invalid("clashes with the trace context",
+						s -> s.name("n").at(time).sqsTarget(QUEUE_URL).messageAttribute("traceparent", "00-x")
+								.propagateTraceContext().payload("{}")),
 				invalid("without the cron(...) wrapper",
 						s -> s.name("n").cron("cron(0 2 * * ? *)").target(QUEUE_ARN).payload("{}")));
 	}
@@ -582,6 +588,158 @@ class SchedulerTemplateTests {
 				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders")
 				.hasMessageContaining("propagateTraceContext");
 		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	static Stream<Consumer<ScheduleOptions>> scheduleTypes() {
+		return Stream.of(s -> s.at(Instant.parse("2027-01-05T09:00:00Z")), s -> s.cron("0 2 * * ? *"),
+				s -> s.rate(Duration.ofDays(1)));
+	}
+
+	@ParameterizedTest
+	@MethodSource("scheduleTypes")
+	void messageAttributesUseTheUniversalSendMessageTarget(Consumer<ScheduleOptions> timing) {
+		Schedule schedule = this.template.schedule(timing.andThen(
+				s -> s.name("reminder").sqsTarget(QUEUE_URL).messageGroupId("orders").messageAttribute("tenant", "acme")
+						.messageAttribute("priority", "high").payload(new Reminder(42))));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+		assertThat(request.target().roleArn()).isEqualTo(ROLE_ARN);
+		assertThat(request.target().sqsParameters()).isNull();
+		JsonNode input = new JsonMapper().readTree(request.target().input());
+		assertThat(input.get("QueueUrl").asString()).isEqualTo(QUEUE_URL);
+		assertThat(input.get("MessageBody").asString()).isEqualTo("{\"orderId\":42}");
+		assertThat(input.get("MessageGroupId").asString()).isEqualTo("orders");
+		JsonNode attributes = input.get("MessageAttributes");
+		assertThat(attributes.size()).isEqualTo(2);
+		assertThat(attributes.get("tenant").get("DataType").asString()).isEqualTo("String");
+		assertThat(attributes.get("tenant").get("StringValue").asString()).isEqualTo("acme");
+		assertThat(attributes.get("priority").get("StringValue").asString()).isEqualTo("high");
+		assertThat(schedule.targetArn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+		assertThat(schedule.input()).isEqualTo(request.target().input());
+	}
+
+	@Test
+	void messageAttributeWithTheSameNameReplacesTheValue() {
+		this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute("tenant", "acme").messageAttribute("tenant", "globex").payload("{}"));
+
+		JsonNode attributes = new JsonMapper().readTree(capturedCreateRequest().target().input())
+				.get("MessageAttributes");
+		assertThat(attributes.size()).isEqualTo(1);
+		assertThat(attributes.get("tenant").get("StringValue").asString()).isEqualTo("globex");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "tenant", "Tenant-ID_1", "a.b.c", "AWSome", "Amazonia" })
+	void validMessageAttributeNamesAreAccepted(String name) {
+		this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute(name, "value").payload("{}"));
+
+		assertThat(
+				new JsonMapper().readTree(capturedCreateRequest().target().input()).get("MessageAttributes").has(name))
+				.isTrue();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "", "has space", "AWS.trace", "aws.lower", "Amazon.id", "AMAZON.upper", ".leading",
+			"trailing.", "two..periods", "ümlaut" })
+	void invalidMessageAttributeNamesAreRejected(String name) {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+				.sqsTarget(QUEUE_URL).messageAttribute(name, "value").payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("messageAttribute name");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void messageAttributeNameOf256CharactersIsAcceptedButNotLonger() {
+		String longest = "a".repeat(256);
+		this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute(longest, "value").payload("{}"));
+		assertThat(new JsonMapper().readTree(capturedCreateRequest().target().input()).get("MessageAttributes")
+				.has(longest)).isTrue();
+
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+				.sqsTarget(QUEUE_URL).messageAttribute(longest + "a", "value").payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("messageAttribute name");
+	}
+
+	@Test
+	void emptyMessageAttributeValueIsRejected() {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+				.sqsTarget(QUEUE_URL).messageAttribute("tenant", "").payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("must have a value");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void traceHeaderNamesAreAllowedWithoutPropagation() {
+		this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z")).sqsTarget(QUEUE_URL)
+				.messageAttribute("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+				.payload("{}"));
+
+		JsonNode attributes = new JsonMapper().readTree(capturedCreateRequest().target().input())
+				.get("MessageAttributes");
+		assertThat(attributes.get("traceparent").get("StringValue").asString())
+				.isEqualTo("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+	}
+
+	@Test
+	void queueUrlSkipsTheResolverForTheUniversalTarget() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> {
+					throw new AssertionError("resolver must not be called for a URL");
+				}).build();
+
+		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute("tenant", "acme").payload("{}"));
+
+		assertThat(new JsonMapper().readTree(capturedCreateRequest().target().input()).get("QueueUrl").asString())
+				.isEqualTo(QUEUE_URL);
+	}
+
+	@Test
+	void propagatingScheduleUsesAQueueUrlWithoutAResolver() {
+		this.template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z")).sqsTarget(QUEUE_URL)
+				.propagateTraceContext().payload("{}"));
+
+		CreateScheduleRequest request = capturedCreateRequest();
+		assertThat(request.target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
+		assertThat(new JsonMapper().readTree(request.target().input()).get("QueueUrl").asString()).isEqualTo(QUEUE_URL);
+	}
+
+	@Test
+	void messageAttributesResolveAQueueNameForItsUrl() {
+		SchedulerTemplate resolvingTemplate = SchedulerTemplate.builder().schedulerClient(this.client)
+				.defaultRoleArn(ROLE_ARN).queueResolver(queue -> new SqsQueue(QUEUE_ARN, QUEUE_URL)).build();
+
+		resolvingTemplate.schedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget("reminders")
+				.messageAttribute("tenant", "acme").payload("{}"));
+
+		assertThat(new JsonMapper().readTree(capturedCreateRequest().target().input()).get("QueueUrl").asString())
+				.isEqualTo(QUEUE_URL);
+	}
+
+	@Test
+	void messageAttributesWithAQueueNameNeedAResolver() {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("reminder").rate(Duration.ofDays(1))
+				.sqsTarget("reminders").messageAttribute("tenant", "acme").payload("{}")))
+				.isInstanceOf(IllegalStateException.class).hasMessageContaining("reminders")
+				.hasMessageContaining("messageAttribute or propagateTraceContext");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
+	@Test
+	void messageAttributesOnRescheduleAlsoUseTheUniversalTarget() {
+		when(this.client.updateSchedule(any(UpdateScheduleRequest.class)))
+				.thenReturn(UpdateScheduleResponse.builder().scheduleArn(SCHEDULE_ARN).build());
+
+		this.template.reschedule(s -> s.name("reminder").rate(Duration.ofDays(1)).sqsTarget(QUEUE_URL)
+				.messageAttribute("tenant", "acme").payload("{}"));
+
+		ArgumentCaptor<UpdateScheduleRequest> captor = ArgumentCaptor.forClass(UpdateScheduleRequest.class);
+		verify(this.client).updateSchedule(captor.capture());
+		assertThat(captor.getValue().target().arn()).isEqualTo(SEND_MESSAGE_TARGET_ARN);
 	}
 
 	private CreateScheduleRequest capturedCreateRequest() {

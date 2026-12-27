@@ -18,8 +18,8 @@ package io.awspring.cloud.scheduler;
 /**
  * Resolves an SQS queue, given as a queue name, URL or ARN, to its ARN and URL. {@link SchedulerTemplate} uses it for
  * {@link ScheduleOptions#sqsTarget(String)}: the ARN for templated targets, the URL when
- * {@link ScheduleOptions#propagateTraceContext()} sends the message through EventBridge Scheduler's universal
- * {@code sqs:sendMessage} target.
+ * {@link ScheduleOptions#messageAttribute(String, String)} or {@link ScheduleOptions#propagateTraceContext()} sends the
+ * message through EventBridge Scheduler's universal {@code sqs:sendMessage} target.
  *
  * @author Dominik Kovács
  * @since 4.3.0

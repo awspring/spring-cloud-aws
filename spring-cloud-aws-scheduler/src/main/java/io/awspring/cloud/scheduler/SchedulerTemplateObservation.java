@@ -117,7 +117,7 @@ public final class SchedulerTemplateObservation {
 	 */
 	public static final class Context extends SenderContext<Map<String, String>> {
 
-		private static final Set<String> PROPAGATION_HEADERS = Set.of("traceparent", "tracestate", "b3", "baggage");
+		static final Set<String> PROPAGATION_HEADERS = Set.of("traceparent", "tracestate", "b3", "baggage");
 
 		private final String operation;
 

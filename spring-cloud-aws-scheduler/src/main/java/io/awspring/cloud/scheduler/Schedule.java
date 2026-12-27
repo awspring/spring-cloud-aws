@@ -29,8 +29,9 @@ import org.jspecify.annotations.Nullable;
  * or {@code rate(1 day)}
  * @param timezone the timezone the expression is evaluated in, or {@code null} if none was set and AWS uses UTC
  * @param targetArn the ARN of the target the schedule invokes
- * @param input the input passed to the target; {@code null} only for schedules created without input outside
- * {@link SchedulerOperations}
+ * @param input the input passed to the target: for schedules with message attributes or trace propagation, the
+ * {@code SendMessage} request of the universal {@code sqs:sendMessage} target; {@code null} only for schedules
+ * created without input outside {@link SchedulerOperations}
  * @param state whether the schedule invokes its target
  * @param flexibleTimeWindow the window after the scheduled time within which the target is invoked, or {@code null}
  * if the flexible time window is off

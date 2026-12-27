@@ -32,4 +32,11 @@ public record SqsQueue(String arn, String url) {
 		Assert.hasText(url, "url must not be empty");
 	}
 
+	/**
+	 * Whether the given queue reference is a queue URL rather than a name or ARN.
+	 */
+	static boolean isUrl(String queue) {
+		return queue.startsWith("https://") || queue.startsWith("http://");
+	}
+
 }

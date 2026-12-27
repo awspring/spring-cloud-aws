@@ -21,11 +21,14 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.Assert;
@@ -50,9 +53,10 @@ import tools.jackson.databind.node.ObjectNode;
  * Every schedule is created in the {@code ENABLED} state, with the flexible time window turned off unless
  * {@link ScheduleOptions#flexibleTimeWindow(Duration)} sets one, and with the AWS default retry policy. One-time
  * schedules are created with {@code ActionAfterCompletion.DELETE}, so EventBridge Scheduler deletes them after they
- * fire. Payloads other than a {@link String} are serialized with the configured {@link JsonMapper}. With
- * {@link ScheduleOptions#propagateTraceContext()}, a one-time SQS schedule uses the universal {@code sqs:sendMessage}
- * target and carries the trace context as SQS message attributes. AWS SDK failures are wrapped in a
+ * fire. Payloads other than a {@link String} are serialized with the configured {@link JsonMapper}. SQS schedules with
+ * {@link ScheduleOptions#messageAttribute(String, String)}, and one-time SQS schedules with
+ * {@link ScheduleOptions#propagateTraceContext()}, use the universal {@code sqs:sendMessage} target, which carries the
+ * attributes and the trace context as SQS message attributes. AWS SDK failures are wrapped in a
  * {@link SchedulerOperationException}.
  * <p>
  * Every operation is recorded as a {@link SchedulerTemplateObservation} named {@code spring.aws.scheduler.template}
@@ -206,19 +210,25 @@ public class SchedulerTemplate implements SchedulerOperations {
 		ScheduleOptionsImpl schedule = new ScheduleOptionsImpl(this.defaultGroupName, this.defaultRoleArn);
 		options.accept(schedule);
 		schedule.validate();
-		Assert.state(!schedule.propagateTraceContext || this.queueResolver != null,
-				() -> "sqsTarget '" + schedule.sqsTarget + "' needs an SqsQueueResolver to look up the queue URL "
-						+ "for propagateTraceContext; configure an SqsAsyncClientQueueResolver");
-		Assert.state(schedule.sqsTarget == null || schedule.sqsTarget.startsWith("arn:") || this.queueResolver != null,
-				() -> "sqsTarget '" + schedule.sqsTarget
-						+ "' is not a queue ARN and no SqsQueueResolver is configured; "
-						+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
+		String queue = schedule.sqsTarget;
+		if (queue != null && schedule.usesSendMessageTarget()) {
+			Assert.state(SqsQueue.isUrl(queue) || this.queueResolver != null,
+					() -> "sqsTarget '" + queue + "' needs an SqsQueueResolver to look up the queue URL for "
+							+ "messageAttribute or propagateTraceContext; pass the queue URL or configure an "
+							+ "SqsAsyncClientQueueResolver");
+		}
+		else if (queue != null) {
+			Assert.state(queue.startsWith("arn:") || this.queueResolver != null,
+					() -> "sqsTarget '" + queue + "' is not a queue ARN and no SqsQueueResolver is configured; "
+							+ "pass the queue ARN or configure an SqsAsyncClientQueueResolver");
+		}
 		return schedule;
 	}
 
 	private Target target(ScheduleOptionsImpl schedule, Map<String, String> propagationHeaders) {
-		if (schedule.propagateTraceContext) {
-			return sendMessageTarget(schedule, propagationHeaders);
+		if (schedule.usesSendMessageTarget()) {
+			// The observation collects trace headers whenever a tracer is present; send them only on opt-in
+			return sendMessageTarget(schedule, schedule.propagateTraceContext ? propagationHeaders : Map.of());
 		}
 		Target.Builder target = Target.builder().arn(targetArn(schedule)).roleArn(schedule.roleArn)
 				.input(serialize(schedule.payload));
@@ -229,15 +239,18 @@ public class SchedulerTemplate implements SchedulerOperations {
 	}
 
 	private Target sendMessageTarget(ScheduleOptionsImpl schedule, Map<String, String> propagationHeaders) {
+		String queue = schedule.sqsTarget;
 		ObjectNode request = this.jsonMapper.createObjectNode();
-		request.put("QueueUrl", this.queueResolver.resolve(schedule.sqsTarget).url());
+		request.put("QueueUrl", SqsQueue.isUrl(queue) ? queue : this.queueResolver.resolve(queue).url());
 		request.put("MessageBody", serialize(schedule.payload));
 		if (schedule.messageGroupId != null) {
 			request.put("MessageGroupId", schedule.messageGroupId);
 		}
-		if (!propagationHeaders.isEmpty()) {
-			ObjectNode attributes = request.putObject("MessageAttributes");
-			propagationHeaders.forEach((header, value) -> attributes.putObject(header).put("DataType", "String")
+		Map<String, String> attributes = new LinkedHashMap<>(schedule.messageAttributes);
+		attributes.putAll(propagationHeaders);
+		if (!attributes.isEmpty()) {
+			ObjectNode messageAttributes = request.putObject("MessageAttributes");
+			attributes.forEach((name, value) -> messageAttributes.putObject(name).put("DataType", "String")
 					.put("StringValue", value));
 		}
 		return Target.builder().arn(SQS_SEND_MESSAGE_TARGET_ARN).roleArn(schedule.roleArn)
@@ -318,8 +331,9 @@ public class SchedulerTemplate implements SchedulerOperations {
 		}
 
 		/**
-		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, SQS targets must be
-		 * queue ARNs, and {@link ScheduleOptions#propagateTraceContext()} cannot be used.
+		 * Resolves SQS queues passed to {@link ScheduleOptions#sqsTarget(String)}. Without it, an SQS target must be a
+		 * queue ARN, or a queue URL for schedules with {@link ScheduleOptions#messageAttribute(String, String)} or
+		 * {@link ScheduleOptions#propagateTraceContext()}.
 		 */
 		public Builder queueResolver(SqsQueueResolver queueResolver) {
 			Assert.notNull(queueResolver, "queueResolver must not be null");
@@ -379,6 +393,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 
 		private static final long MINUTES_PER_DAY = 24 * MINUTES_PER_HOUR;
 
+		private static final Pattern MESSAGE_ATTRIBUTE_NAME = Pattern.compile("[A-Za-z0-9_.-]{1,256}");
+
 		@Nullable
 		private String name;
 
@@ -415,6 +431,8 @@ public class SchedulerTemplate implements SchedulerOperations {
 		private Object payload;
 
 		private boolean propagateTraceContext;
+
+		private final Map<String, String> messageAttributes = new LinkedHashMap<>();
 
 		@Nullable
 		private Duration maximumWindow;
@@ -513,6 +531,25 @@ public class SchedulerTemplate implements SchedulerOperations {
 		}
 
 		@Override
+		public ScheduleOptions messageAttribute(String name, String value) {
+			Assert.isTrue(isValidMessageAttributeName(name), () -> "messageAttribute name '" + name
+					+ "' is invalid: SQS allows 1 to 256 letters, digits, '_', '-' and '.', no 'AWS.' or 'Amazon.' "
+					+ "prefix, and no leading, trailing or consecutive periods");
+			Assert.hasLength(value, () -> "messageAttribute '" + name + "' must have a value");
+			this.messageAttributes.put(name, value);
+			return this;
+		}
+
+		private static boolean isValidMessageAttributeName(@Nullable String name) {
+			if (name == null || !MESSAGE_ATTRIBUTE_NAME.matcher(name).matches()) {
+				return false;
+			}
+			String lowerCase = name.toLowerCase(Locale.ROOT);
+			return !lowerCase.startsWith("aws.") && !lowerCase.startsWith("amazon.") && !name.startsWith(".")
+					&& !name.endsWith(".") && !name.contains("..");
+		}
+
+		@Override
 		public ScheduleOptions roleArn(String roleArn) {
 			Assert.hasText(roleArn, "roleArn must not be empty");
 			this.roleArn = roleArn;
@@ -539,6 +576,13 @@ public class SchedulerTemplate implements SchedulerOperations {
 					"exactly one of sqsTarget or target must be set");
 			Assert.isTrue(this.messageGroupId == null || this.sqsTarget != null,
 					"messageGroupId can only be used with sqsTarget");
+			Assert.isTrue(this.messageAttributes.isEmpty() || this.sqsTarget != null,
+					"messageAttribute can only be used with sqsTarget");
+			String reserved = this.propagateTraceContext ? this.messageAttributes.keySet().stream()
+					.filter(SchedulerTemplateObservation.Context.PROPAGATION_HEADERS::contains).findFirst().orElse(null)
+					: null;
+			Assert.isTrue(reserved == null, () -> "messageAttribute '" + reserved
+					+ "' clashes with the trace context that propagateTraceContext sends");
 			Assert.isTrue(this.timezone == null || this.cron != null, "timezone can only be used with cron");
 			Assert.isTrue(!this.propagateTraceContext || this.at != null,
 					"propagateTraceContext can only be used with at");
@@ -546,6 +590,10 @@ public class SchedulerTemplate implements SchedulerOperations {
 					"propagateTraceContext can only be used with sqsTarget");
 			Assert.notNull(this.payload, "payload must be set");
 			Assert.notNull(this.roleArn, "roleArn must be set, on the options or as the template's default role ARN");
+		}
+
+		private boolean usesSendMessageTarget() {
+			return this.propagateTraceContext || !this.messageAttributes.isEmpty();
 		}
 
 		private static long countSet(@Nullable Object... values) {

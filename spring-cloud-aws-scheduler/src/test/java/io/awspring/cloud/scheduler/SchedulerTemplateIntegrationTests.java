@@ -116,6 +116,18 @@ class SchedulerTemplateIntegrationTests {
 	}
 
 	@Test
+	void scheduleWithMessageAttributesDeliversItsBodyThroughTheUniversalTarget() {
+		String queueUrl = createQueue("attributed", Map.of());
+
+		Schedule schedule = template.schedule(s -> s.name("attributed-once").at(Instant.now().plusSeconds(10))
+				.sqsTarget(queueUrl).messageAttribute("tenant", "acme").payload("hello"));
+
+		assertThat(schedule.targetArn()).isEqualTo("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
+		// Floci drops the message attributes of universal targets, so only the body is checked here.
+		assertThat(awaitMessage(queueUrl).body()).isEqualTo("hello");
+	}
+
+	@Test
 	void recurringScheduleCanBeFoundReplacedAndCancelled() {
 		String queueArn = queueArn(createQueue("nightly", Map.of()));
 

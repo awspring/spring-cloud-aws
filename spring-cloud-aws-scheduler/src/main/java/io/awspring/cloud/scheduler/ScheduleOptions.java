@@ -73,8 +73,10 @@ public interface ScheduleOptions {
 	ScheduleOptions description(String description);
 
 	/**
-	 * Targets an SQS queue, given as a queue ARN, or as a queue name or URL if the template has an
-	 * {@link SqsQueueResolver}.
+	 * Targets an SQS queue, given as a queue ARN, URL or name. The templated SQS target needs the queue ARN, so a name
+	 * or URL is looked up through the template's {@link SqsQueueResolver}. With
+	 * {@link #messageAttribute(String, String)} or {@link #propagateTraceContext()}, the universal target needs the
+	 * queue URL instead, so a name or ARN is looked up.
 	 */
 	ScheduleOptions sqsTarget(String queue);
 
@@ -87,6 +89,16 @@ public interface ScheduleOptions {
 	 * Message group ID for a FIFO queue. Only valid with {@link #sqsTarget(String)}.
 	 */
 	ScheduleOptions messageGroupId(String messageGroupId);
+
+	/**
+	 * Adds a message attribute of type String to the SQS message. Only valid with {@link #sqsTarget(String)}; setting
+	 * the same name again replaces the value. The name must follow SQS's rules: 1 to 256 letters, digits, {@code _},
+	 * {@code -} and {@code .}, not starting with {@code AWS.} or {@code Amazon.}, and without leading, trailing or
+	 * consecutive periods. The schedule then uses EventBridge Scheduler's universal {@code sqs:sendMessage} target,
+	 * which needs the queue URL: a queue name or ARN is looked up through the {@link SqsQueueResolver}, a URL is used
+	 * as is.
+	 */
+	ScheduleOptions messageAttribute(String name, String value);
 
 	/**
 	 * IAM role EventBridge Scheduler assumes to invoke the target. Defaults to the template's default role.
@@ -103,8 +115,8 @@ public interface ScheduleOptions {
 	 * supported for one-time SQS schedules only, together with {@link #at(Instant)} and {@link #sqsTarget(String)}: the
 	 * trace context is sent as SQS message attributes, so an observed {@code @SqsListener} continues the trace as a
 	 * child of the schedule's client span, and the schedule uses EventBridge Scheduler's universal
-	 * {@code sqs:sendMessage} target. Requires an {@link SqsQueueResolver} and observation with a tracer on the
-	 * template; without a tracer, no trace context is sent.
+	 * {@code sqs:sendMessage} target. Requires an {@link SqsQueueResolver}, unless the queue is given as a URL, and
+	 * observation with a tracer on the template; without a tracer, no trace context is sent.
 	 */
 	ScheduleOptions propagateTraceContext();
 
