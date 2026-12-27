@@ -72,9 +72,9 @@ A schedule name is unique within its group, so creating a second schedule with t
 
 `sqsTarget(String)` targets an SQS queue by ARN, URL or name.
 A URL or name is resolved to the queue ARN with the `SqsAsyncClient` bean, which `spring-cloud-aws-starter-sqs` provides; resolved queues are cached.
-Without an `SqsAsyncClient` bean, SQS targets must be queue ARNs.
+Without an `SqsAsyncClient` bean, give the queue ARN, or the queue URL for schedules with message attributes or trace propagation.
 `messageGroupId(String)` sets the message group ID for a FIFO queue.
-`messageAttribute(String, String)` adds an SQS message attribute, see <<scheduler-message-attributes,Message attributes>>.
+`messageAttribute(String, String)` adds an SQS message attribute (see <<scheduler-message-attributes,Message attributes>>).
 
 `target(String)` targets any other https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-targets-templated.html[templated target], such as an SNS topic or a Lambda function, by ARN.
 
@@ -95,11 +95,19 @@ schedulerOperations.schedule(s -> s
 
 An `@SqsListener` receives the attribute as a message header, for example with `@Header("tenant") String tenant`.
 
-* Attributes work with every schedule type. Setting the same name again replaces the value.
-* The name follows SQS's rules: 1 to 256 letters, digits, `_`, `-` and `.`, not starting with `AWS.` or `Amazon.`, and without leading, trailing or consecutive periods. The value must not be empty. Invalid attributes throw an `IllegalArgumentException` before AWS is called.
-* The templated SQS target cannot carry message attributes, so the schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request. `find` returns that target ARN and input. A queue given by URL is used as is; a name or ARN needs an `SqsQueueResolver`.
-* SQS checks the number of attributes and the message size only when the schedule fires, and such errors do not reach the application. A dead-letter queue on the schedule's target, configured through the `SchedulerClient`, receives messages EventBridge Scheduler could not deliver.
-* Local emulators may not support it fully: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
+* Attributes work with every schedule type.
+  Setting the same name again replaces the value.
+* The name follows SQS's rules: 1 to 256 letters, digits, `_`, `-` and `.`, not starting with `AWS.` or `Amazon.` in any casing, and without leading, trailing or consecutive periods.
+  The value must not be empty.
+  Invalid attributes throw an `IllegalArgumentException` before AWS is called.
+* The templated SQS target cannot carry message attributes, so the schedule uses EventBridge Scheduler's universal target `arn:aws:scheduler:::aws-sdk:sqs:sendMessage`, whose input is the `SendMessage` request.
+  `find` returns that target ARN and input.
+  A queue given by URL is used as is; a name or ARN needs an `SqsQueueResolver`.
+* The whole `SendMessage` request, including the JSON-escaped body and the attributes, must fit EventBridge Scheduler's 256 KB input limit; a larger one throws a `SchedulerOperationException`.
+* SQS validates the message, for example the number of attributes, only when the schedule fires, and such errors do not reach the application.
+  EventBridge Scheduler counts them in the CloudWatch metrics `TargetErrorCount` and `InvocationDroppedCount` of the `AWS/Scheduler` namespace.
+* A FIFO queue needs content-based deduplication, which hashes only the body, so two schedules with the same payload and different attributes that fire within five minutes deliver one message.
+* Local emulators may not deliver message attributes: Floci delivers the message body of a universal `sendMessage` target but drops its message attributes.
 
 ==== Payload
 
@@ -159,7 +167,8 @@ boolean cancelled = schedulerOperations.cancel("order-42-reminder");
 A `Schedule`, as returned by `schedule`, `reschedule` and `find`, carries the name, group, ARN, expression, timezone, target ARN, input, state, flexible time window and description.
 
 Invalid options throw an `IllegalArgumentException` before AWS is called.
-Without an `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists, an SQS queue given by name or URL throws an `IllegalStateException`, and so does a queue given by name or ARN together with `messageAttribute(...)` or `propagateTraceContext()`.
+SQS schedules without `messageAttribute(...)` and `propagateTraceContext()` need the queue ARN, the others need the queue URL.
+A queue given in another form is looked up with the `SqsQueueResolver`, which the auto-configuration provides when an `SqsAsyncClient` bean exists; without one, the schedule throws an `IllegalStateException`.
 Failed AWS calls throw a `SchedulerOperationException` with the AWS SDK exception as its cause.
 
 For anything `SchedulerTemplate` does not cover, such as listing schedules or managing schedule groups, use the auto-configured `SchedulerClient`.
@@ -177,7 +186,8 @@ SchedulerTemplate schedulerTemplate = SchedulerTemplate.builder()
     .build();
 ----
 
-`queueResolver` is needed to target queues by name or URL, and for queues given by name or ARN together with `messageAttribute(...)` or `propagateTraceContext()`. It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
+`queueResolver` is needed when a queue has to be looked up: SQS schedules without `messageAttribute(...)` and `propagateTraceContext()` need the queue ARN, the others the queue URL.
+It requires the `software.amazon.awssdk:sqs` dependency, which `spring-cloud-aws-scheduler` declares as optional.
 
 === Observability
 

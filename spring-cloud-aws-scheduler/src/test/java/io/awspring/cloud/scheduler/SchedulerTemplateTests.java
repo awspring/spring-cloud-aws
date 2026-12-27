@@ -272,6 +272,15 @@ class SchedulerTemplateTests {
 		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "traceparent", "tracestate", "b3", "baggage" })
+	void traceContextAttributeNamesAreRejectedWithPropagation(String name) {
+		assertThatThrownBy(() -> this.template.schedule(s -> s.name("n").at(Instant.parse("2027-01-05T09:00:00Z"))
+				.sqsTarget(QUEUE_URL).messageAttribute(name, "x").propagateTraceContext().payload("{}")))
+				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("clashes with the trace context");
+		verify(this.client, never()).createSchedule(any(CreateScheduleRequest.class));
+	}
+
 	@Test
 	void awsFailureIsWrappedWithTheScheduleItConcerns() {
 		ConflictException conflict = ConflictException.builder().message("Schedule already exists").build();

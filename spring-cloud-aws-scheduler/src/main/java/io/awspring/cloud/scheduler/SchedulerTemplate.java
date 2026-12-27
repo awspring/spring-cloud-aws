@@ -534,7 +534,7 @@ public class SchedulerTemplate implements SchedulerOperations {
 		public ScheduleOptions messageAttribute(String name, String value) {
 			Assert.isTrue(isValidMessageAttributeName(name), () -> "messageAttribute name '" + name
 					+ "' is invalid: SQS allows 1 to 256 letters, digits, '_', '-' and '.', no 'AWS.' or 'Amazon.' "
-					+ "prefix, and no leading, trailing or consecutive periods");
+					+ "prefix in any casing, and no leading, trailing or consecutive periods");
 			Assert.hasLength(value, () -> "messageAttribute '" + name + "' must have a value");
 			this.messageAttributes.put(name, value);
 			return this;

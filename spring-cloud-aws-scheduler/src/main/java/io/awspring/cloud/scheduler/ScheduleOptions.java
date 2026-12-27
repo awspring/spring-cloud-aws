@@ -93,10 +93,11 @@ public interface ScheduleOptions {
 	/**
 	 * Adds a message attribute of type String to the SQS message. Only valid with {@link #sqsTarget(String)}; setting
 	 * the same name again replaces the value. The name must follow SQS's rules: 1 to 256 letters, digits, {@code _},
-	 * {@code -} and {@code .}, not starting with {@code AWS.} or {@code Amazon.}, and without leading, trailing or
-	 * consecutive periods. The schedule then uses EventBridge Scheduler's universal {@code sqs:sendMessage} target,
-	 * which needs the queue URL: a queue name or ARN is looked up through the {@link SqsQueueResolver}, a URL is used
-	 * as is.
+	 * {@code -} and {@code .}, not starting with {@code AWS.} or {@code Amazon.} in any casing, and without leading,
+	 * trailing or consecutive periods. The value must not be empty. With {@link #propagateTraceContext()}, the names
+	 * {@code traceparent}, {@code tracestate}, {@code b3} and {@code baggage} are rejected. The schedule then uses
+	 * EventBridge Scheduler's universal {@code sqs:sendMessage} target, which needs the queue URL: a queue name or ARN
+	 * is looked up through the {@link SqsQueueResolver}, a URL is used as is.
 	 */
 	ScheduleOptions messageAttribute(String name, String value);
 
@@ -116,7 +117,8 @@ public interface ScheduleOptions {
 	 * trace context is sent as SQS message attributes, so an observed {@code @SqsListener} continues the trace as a
 	 * child of the schedule's client span, and the schedule uses EventBridge Scheduler's universal
 	 * {@code sqs:sendMessage} target. Requires an {@link SqsQueueResolver}, unless the queue is given as a URL, and
-	 * observation with a tracer on the template; without a tracer, no trace context is sent.
+	 * observation with a tracer on the template; without a tracer, no trace context is sent. Message attributes named
+	 * {@code traceparent}, {@code tracestate}, {@code b3} or {@code baggage} are rejected.
 	 */
 	ScheduleOptions propagateTraceContext();
 
