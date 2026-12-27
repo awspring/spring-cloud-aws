@@ -101,14 +101,9 @@ class SchedulerTemplateTracingTests {
 						"https://sqs.eu-west-1.amazonaws.com/123456789012/" + queue))
 				.build();
 
-		Observation parent = Observation.start("order.placed", this.registry);
-		try (Observation.Scope scope = parent.openScope()) {
-			template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
-					.sqsTarget("reminders").propagateTraceContext().payload("{}"));
-		}
-		finally {
-			parent.stop();
-		}
+		Observation.createNotStarted("order.placed", this.registry)
+				.observe(() -> template.schedule(s -> s.name("reminder").at(Instant.parse("2027-01-05T09:00:00Z"))
+						.sqsTarget("reminders").propagateTraceContext().payload("{}")));
 
 		ArgumentCaptor<CreateScheduleRequest> request = ArgumentCaptor.forClass(CreateScheduleRequest.class);
 		verify(this.client).createSchedule(request.capture());

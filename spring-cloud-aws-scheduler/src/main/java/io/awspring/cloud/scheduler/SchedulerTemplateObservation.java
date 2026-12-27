@@ -115,7 +115,7 @@ public final class SchedulerTemplateObservation {
 	 * {@code AWS EventBridge Scheduler}. The tracer injects the trace propagation headers into its carrier;
 	 * {@link ScheduleOptions#propagateTraceContext()} passes them on to the SQS message the schedule sends.
 	 */
-	public static class Context extends SenderContext<Map<String, String>> {
+	public static final class Context extends SenderContext<Map<String, String>> {
 
 		private static final Set<String> PROPAGATION_HEADERS = Set.of("traceparent", "tracestate", "b3", "baggage");
 
