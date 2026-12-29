@@ -16,6 +16,7 @@
 package io.awspring.cloud.ses;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -57,6 +58,8 @@ public class SimpleEmailServiceMailSender implements MailSender, DisposableBean 
 	@Nullable
 	private final String configurationSetName;
 
+	private final List<SesSendEmailRequestCustomizer> requestCustomizers;
+
 	public SimpleEmailServiceMailSender(SesClient sesClient) {
 		this(sesClient, null);
 	}
@@ -67,9 +70,25 @@ public class SimpleEmailServiceMailSender implements MailSender, DisposableBean 
 
 	public SimpleEmailServiceMailSender(SesClient sesClient, @Nullable String sourceArn,
 			@Nullable String configurationSetName) {
+		this(sesClient, sourceArn, configurationSetName, List.of());
+	}
+
+	/**
+	 * Creates a sender that applies the given customizers to every {@link SendEmailRequest.Builder} before the request
+	 * is sent. Customizers run in list order after the values from the message and the sender configuration are set.
+	 * @param sesClient the client used to send emails
+	 * @param sourceArn the source ARN used for sending authorization, if any
+	 * @param configurationSetName the configuration set name applied to every message, if any
+	 * @param requestCustomizers the customizers applied to every message, in order
+	 * @since 4.3.0
+	 */
+	public SimpleEmailServiceMailSender(SesClient sesClient, @Nullable String sourceArn,
+			@Nullable String configurationSetName, List<SesSendEmailRequestCustomizer> requestCustomizers) {
+		Assert.notNull(requestCustomizers, "requestCustomizers must not be null");
 		this.sesClient = sesClient;
 		this.sourceArn = sourceArn;
 		this.configurationSetName = configurationSetName;
+		this.requestCustomizers = List.copyOf(requestCustomizers);
 	}
 
 	@Override
@@ -147,6 +166,10 @@ public class SimpleEmailServiceMailSender implements MailSender, DisposableBean 
 
 		if (StringUtils.hasText(simpleMailMessage.getReplyTo())) {
 			emailRequestBuilder.replyToAddresses(simpleMailMessage.getReplyTo());
+		}
+
+		for (SesSendEmailRequestCustomizer requestCustomizer : this.requestCustomizers) {
+			requestCustomizer.customize(emailRequestBuilder);
 		}
 
 		return emailRequestBuilder.build();

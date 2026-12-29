@@ -20,6 +20,8 @@ import io.awspring.cloud.autoconfigure.core.AwsClientBuilderConfigurer;
 import io.awspring.cloud.autoconfigure.core.AwsConnectionDetails;
 import io.awspring.cloud.autoconfigure.core.CredentialsProviderAutoConfiguration;
 import io.awspring.cloud.autoconfigure.core.RegionProviderAutoConfiguration;
+import io.awspring.cloud.ses.SesSendEmailRequestCustomizer;
+import io.awspring.cloud.ses.SesSendRawEmailRequestCustomizer;
 import io.awspring.cloud.ses.SimpleEmailServiceJavaMailSender;
 import io.awspring.cloud.ses.SimpleEmailServiceMailSender;
 import org.springframework.beans.factory.ObjectProvider;
@@ -65,16 +67,19 @@ public class SesAutoConfiguration {
 
 	@Bean
 	@ConditionalOnMissingClass("jakarta.mail.Session")
-	public MailSender simpleMailSender(SesClient sesClient, SesProperties properties) {
+	public MailSender simpleMailSender(SesClient sesClient, SesProperties properties,
+			ObjectProvider<SesSendEmailRequestCustomizer> requestCustomizers) {
 		return new SimpleEmailServiceMailSender(sesClient, properties.getSourceArn(),
-				properties.getConfigurationSetName());
+				properties.getConfigurationSetName(), requestCustomizers.orderedStream().toList());
 	}
 
 	@Bean
 	@ConditionalOnClass(name = "jakarta.mail.Session")
-	public JavaMailSender javaMailSender(SesClient sesClient, SesProperties properties) {
+	public JavaMailSender javaMailSender(SesClient sesClient, SesProperties properties,
+			ObjectProvider<SesSendRawEmailRequestCustomizer> requestCustomizers) {
 		return new SimpleEmailServiceJavaMailSender(sesClient, properties.getSourceArn(),
-				properties.getConfigurationSetName());
+				properties.getConfigurationSetName(), properties.getFromArn(),
+				requestCustomizers.orderedStream().toList());
 	}
 
 }

@@ -25,6 +25,7 @@ import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import org.jspecify.annotations.Nullable;
@@ -76,6 +77,8 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 	@Nullable
 	private String fromArn;
 
+	private final List<SesSendRawEmailRequestCustomizer> requestCustomizers;
+
 	public SimpleEmailServiceJavaMailSender(SesClient sesClient) {
 		this(sesClient, null);
 	}
@@ -86,13 +89,32 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 
 	public SimpleEmailServiceJavaMailSender(SesClient sesClient, @Nullable String sourceArn,
 			@Nullable String configurationSetName) {
-		super(sesClient, sourceArn, configurationSetName);
+		this(sesClient, sourceArn, configurationSetName, null);
 	}
 
 	public SimpleEmailServiceJavaMailSender(SesClient sesClient, @Nullable String sourceArn,
 			@Nullable String configurationSetName, @Nullable String fromArn) {
+		this(sesClient, sourceArn, configurationSetName, fromArn, List.of());
+	}
+
+	/**
+	 * Creates a sender that applies the given customizers to every {@link SendRawEmailRequest.Builder} before the
+	 * request is sent. Customizers run in list order after the values from the message and the sender configuration are
+	 * set.
+	 * @param sesClient the client used to send emails
+	 * @param sourceArn the source ARN used for sending authorization, if any
+	 * @param configurationSetName the configuration set name applied to every message, if any
+	 * @param fromArn the from ARN used for sending authorization in the SendRawEmail operation, if any
+	 * @param requestCustomizers the customizers applied to every message, in order
+	 * @since 4.3.0
+	 */
+	public SimpleEmailServiceJavaMailSender(SesClient sesClient, @Nullable String sourceArn,
+			@Nullable String configurationSetName, @Nullable String fromArn,
+			List<SesSendRawEmailRequestCustomizer> requestCustomizers) {
 		super(sesClient, sourceArn, configurationSetName);
+		Assert.notNull(requestCustomizers, "requestCustomizers must not be null");
 		this.fromArn = fromArn;
+		this.requestCustomizers = List.copyOf(requestCustomizers);
 	}
 
 	/**
@@ -213,9 +235,13 @@ public class SimpleEmailServiceJavaMailSender extends SimpleEmailServiceMailSend
 			try {
 				RawMessage rawMessage = createRawMessage(mimeMessage);
 
-				SendRawEmailResponse sendRawEmailResponse = getEmailService()
-						.sendRawEmail(SendRawEmailRequest.builder().sourceArn(getSourceArn()).fromArn(this.fromArn)
-								.configurationSetName(getConfigurationSetName()).rawMessage(rawMessage).build());
+				SendRawEmailRequest.Builder requestBuilder = SendRawEmailRequest.builder().sourceArn(getSourceArn())
+						.fromArn(this.fromArn).configurationSetName(getConfigurationSetName()).rawMessage(rawMessage);
+				for (SesSendRawEmailRequestCustomizer requestCustomizer : this.requestCustomizers) {
+					requestCustomizer.customize(requestBuilder);
+				}
+
+				SendRawEmailResponse sendRawEmailResponse = getEmailService().sendRawEmail(requestBuilder.build());
 
 				if (LOGGER.isDebugEnabled()) {
 					LOGGER.debug("Message with id: {} successfully sent", sendRawEmailResponse.messageId());
