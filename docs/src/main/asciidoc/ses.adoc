@@ -189,6 +189,31 @@ There can be multiple `SesClientCustomizer` beans present in a single applicatio
 
 Note that `SesClientCustomizer` beans are applied **after** `AwsSyncClientCustomizer` beans and therefore can overwrite previously set configurations.
 
+=== Request customization
+
+To modify the final request for each message, register one or more `SesSendEmailRequestCustomizer` beans for
+`SimpleEmailServiceMailSender` and `SesSendRawEmailRequestCustomizer` beans for MIME messages sent by
+`SimpleEmailServiceJavaMailSender`. Customizers receive the AWS SDK request builder after Spring Cloud AWS has applied the values from the
+message and the configured `source-arn`, `from-arn` and `configuration-set-name`, so they can override those values for a single message or
+add other request fields such as `tags` or a configuration set.
+
+[source,java]
+----
+@Bean
+SesSendEmailRequestCustomizer emailTags() {
+	return builder -> builder.tags(MessageTag.builder().name("tenant").value("acme").build());
+}
+
+@Bean
+SesSendRawEmailRequestCustomizer rawEmailConfigurationSet() {
+	return builder -> builder.configurationSetName("ConfigSet");
+}
+----
+
+Both interfaces are functional interfaces. When multiple customizer beans are present, they run in the order defined by `@Order` or `Ordered`,
+and later customizers see the changes made by earlier ones. Customizers can also be passed to the `SimpleEmailServiceMailSender` and
+`SimpleEmailServiceJavaMailSender` constructors when constructing the mail senders directly.
+
 === IAM permissions
 The following IAM permissions are required by Spring Cloud AWS:
 

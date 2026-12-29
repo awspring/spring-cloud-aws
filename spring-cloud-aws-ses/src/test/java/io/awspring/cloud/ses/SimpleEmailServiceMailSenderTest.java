@@ -22,6 +22,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Objects;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -29,6 +30,7 @@ import org.mockito.ArgumentMatchers;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.SimpleMailMessage;
 import software.amazon.awssdk.services.ses.SesClient;
+import software.amazon.awssdk.services.ses.model.MessageTag;
 import software.amazon.awssdk.services.ses.model.SendEmailRequest;
 import software.amazon.awssdk.services.ses.model.SendEmailResponse;
 import software.amazon.awssdk.services.ses.model.SesException;
@@ -81,6 +83,32 @@ class SimpleEmailServiceMailSenderTest {
 
 		SendEmailRequest sendEmailRequest = request.getValue();
 		assertThat(sendEmailRequest.configurationSetName()).isEqualTo("Configuration Set");
+	}
+
+	@Test
+	void testSendSimpleMailAppliesRequestCustomizersInOrder() {
+		SesClient emailService = mock(SesClient.class);
+		SesSendEmailRequestCustomizer first = builder -> builder.configurationSetName("First Set");
+		SesSendEmailRequestCustomizer second = builder -> builder.configurationSetName("Per-message Set")
+				.tags(MessageTag.builder().name("tenant").value("acme").build());
+		SimpleEmailServiceMailSender mailSender = new SimpleEmailServiceMailSender(emailService,
+				"arn:aws:ses:us-east-1:00000000:identity/domain.com", "Default Set", List.of(first, second));
+
+		ArgumentCaptor<SendEmailRequest> request = ArgumentCaptor.forClass(SendEmailRequest.class);
+		when(emailService.sendEmail(request.capture()))
+				.thenReturn(SendEmailResponse.builder().messageId("123").build());
+
+		mailSender.send(createSimpleMailMessage());
+
+		SendEmailRequest sendEmailRequest = request.getValue();
+		assertThat(sendEmailRequest.configurationSetName()).isEqualTo("Per-message Set");
+		assertThat(sendEmailRequest.tags()).singleElement().satisfies(tag -> {
+			assertThat(tag.name()).isEqualTo("tenant");
+			assertThat(tag.value()).isEqualTo("acme");
+		});
+		assertThat(sendEmailRequest.sourceArn()).isEqualTo("arn:aws:ses:us-east-1:00000000:identity/domain.com");
+		assertThat(sendEmailRequest.message().subject().data()).isEqualTo("message subject");
+		assertThat(sendEmailRequest.message().body().text().data()).isEqualTo("message body");
 	}
 
 	@Test

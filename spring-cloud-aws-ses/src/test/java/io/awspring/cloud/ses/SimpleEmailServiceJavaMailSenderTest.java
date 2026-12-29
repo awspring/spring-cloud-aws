@@ -45,6 +45,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.mail.javamail.MimeMessagePreparator;
 import software.amazon.awssdk.services.ses.SesClient;
+import software.amazon.awssdk.services.ses.model.MessageTag;
 import software.amazon.awssdk.services.ses.model.SendRawEmailRequest;
 import software.amazon.awssdk.services.ses.model.SendRawEmailResponse;
 import software.amazon.awssdk.services.ses.model.SesException;
@@ -190,6 +191,30 @@ class SimpleEmailServiceJavaMailSenderTest {
 		mailSender.send(mimeMessage);
 
 		assertThat(request.getValue().fromArn()).isEqualTo("eu-west-1:123456789012:identity/example.com");
+	}
+
+	@Test
+	void testSendMimeMessageAppliesRequestCustomizersInOrder() throws MessagingException {
+		SesClient emailService = mock(SesClient.class);
+		SesSendRawEmailRequestCustomizer first = builder -> builder.configurationSetName("First Set");
+		SesSendRawEmailRequestCustomizer second = builder -> builder.configurationSetName("Per-message Set")
+				.tags(MessageTag.builder().name("tenant").value("acme").build());
+		JavaMailSender mailSender = new SimpleEmailServiceJavaMailSender(emailService,
+				"arn:aws:ses:us-east-1:00000001:identity/domain.com", "Default Set", null, List.of(first, second));
+		ArgumentCaptor<SendRawEmailRequest> request = ArgumentCaptor.forClass(SendRawEmailRequest.class);
+		when(emailService.sendRawEmail(request.capture()))
+				.thenReturn(SendRawEmailResponse.builder().messageId("123").build());
+
+		mailSender.send(createMimeMessage());
+
+		SendRawEmailRequest sendRawEmailRequest = request.getValue();
+		assertThat(sendRawEmailRequest.configurationSetName()).isEqualTo("Per-message Set");
+		assertThat(sendRawEmailRequest.tags()).singleElement().satisfies(tag -> {
+			assertThat(tag.name()).isEqualTo("tenant");
+			assertThat(tag.value()).isEqualTo("acme");
+		});
+		assertThat(sendRawEmailRequest.sourceArn()).isEqualTo("arn:aws:ses:us-east-1:00000001:identity/domain.com");
+		assertThat(toMimeMessage(sendRawEmailRequest).getSubject()).isEqualTo("subject");
 	}
 
 	@Test
