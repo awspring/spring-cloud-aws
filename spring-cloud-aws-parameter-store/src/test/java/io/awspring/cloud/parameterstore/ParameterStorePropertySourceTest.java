@@ -22,6 +22,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.util.StringUtils;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
@@ -126,5 +132,35 @@ class ParameterStorePropertySourceTest {
 		ParameterStorePropertySource copy = propertySource.copy();
 		assertThat(propertySource.getContext()).isEqualTo(copy.getContext());
 		assertThat(propertySource.getPrefix()).isEqualTo(copy.getPrefix());
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "/config/no-prefix", "/config/empty-prefix?prefix=",
+			"/config/dotted-prefix?prefix=myservice." })
+	@ExtendWith(OutputCaptureExtension.class)
+	void warnsWhenParameterPathHasNoTrailingSlash(String context, CapturedOutput output) {
+		new ParameterStorePropertySource(context, ssmClient);
+
+		assertThat(output).contains("does not end with '/'");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "/config/myservice/", "/config/myservice?extension=properties",
+			"/config/myservice?prefix=myservice" })
+	@ExtendWith(OutputCaptureExtension.class)
+	void doesNotWarnWhenPropertyNamesGetNoLeadingDot(String context, CapturedOutput output) {
+		new ParameterStorePropertySource(context, ssmClient);
+
+		assertThat(output).doesNotContain("does not end with '/'");
+	}
+
+	@Test
+	@ExtendWith(OutputCaptureExtension.class)
+	void copyDoesNotRepeatTheTrailingSlashWarning(CapturedOutput output) {
+		ParameterStorePropertySource propertySource = new ParameterStorePropertySource("/config/copied", ssmClient);
+
+		propertySource.copy();
+
+		assertThat(StringUtils.countOccurrencesOf(output.toString(), "does not end with '/'")).isOne();
 	}
 }
